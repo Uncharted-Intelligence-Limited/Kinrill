@@ -43,6 +43,7 @@ import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
+import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.domain.walletMessageSignature
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SavingsReceipt
@@ -113,6 +114,7 @@ data class WalletUiState(
     val activityDetailsIncomplete: Boolean = false,
     val pendingReceipts: List<FamilyReceipt> = emptyList(),
     val review: TransactionReview? = null,
+    val allowancePaymentFailure: AllowancePaymentFailure? = null,
     val proposals: List<FamilyProposal> = emptyList(),
     val approvalThreshold: Int = 1,
     val approvalToShare: String? = null,
@@ -202,7 +204,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
                 walletFunds = null, walletFundsLoading = false,
                 referenceCurrency = savedReferenceCurrency(address),
-                collateral = null, debt = null, review = null, limits = emptyList(), admin = false, administrators = emptyList(), market = null,
+                collateral = null, debt = null, review = null, allowancePaymentFailure = null, limits = emptyList(),
+                admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 incomingPaymentRequestId = null, budget = preferences.monthlyBudget(family),
@@ -362,8 +365,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     fun prepare(action: FamilyAction, fields: Map<String, String> = emptyMap()) {
         viewModelScope.launch {
-            perform {
-                val state = _uiState.value
+            val state = _uiState.value
+            val memberPayment = action == FamilyAction.Pay && !state.admin
+            perform(onFailure = { error ->
+                if (memberPayment) {
+                    val failure = AllowancePaymentFailure(fields["recipient"].orEmpty().trim(), fields["amount"].orEmpty().trim(),
+                        error.message ?: "Could not check this payment. Try again.")
+                    _uiState.update {
+                        if (it.address == state.address && it.family == state.family) it.copy(allowancePaymentFailure = failure) else it
+                    }
+                } else showError(error)
+            }) {
+                if (memberPayment) clearAllowancePaymentFailure()
                 val wallet = state.address ?: error("Connect a Devnet wallet to continue.")
                 check(state.admin || action in setOf(FamilyAction.Create, FamilyAction.Fund, FamilyAction.Pay)) {
                     "Switch to a family administrator wallet for this action."
@@ -639,6 +652,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
+                allowancePaymentFailure = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
                 approvalToShare = null, budget = preferences.monthlyBudget(address),
                 earningsSharePercent = preferences.earningsSharePercent(address),
@@ -854,16 +868,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     fun dismissMessage() = _uiState.update { it.copy(message = null) }
 
+    fun clearAllowancePaymentFailure() = _uiState.update { it.copy(allowancePaymentFailure = null) }
+
     fun notice(text: String) = _uiState.update { it.copy(message = text) }
 
-    private suspend fun perform(action: suspend () -> Unit) {
+    private suspend fun perform(onFailure: (Exception) -> Unit = ::showError, action: suspend () -> Unit) {
         if (_uiState.value.isLoading) return
         _uiState.update { it.copy(isLoading = true, message = null) }
         try { action() } catch (error: CancellationException) {
             throw error
         } catch (error: SeekerConnectException) {
             _uiState.update { it.copy(message = "Wallet: ${error.code}") }
-        } catch (error: Exception) { showError(error) } finally {
+        } catch (error: Exception) { onFailure(error) } finally {
             _uiState.update { it.copy(isLoading = false) }
             resolvePendingLink()
         }

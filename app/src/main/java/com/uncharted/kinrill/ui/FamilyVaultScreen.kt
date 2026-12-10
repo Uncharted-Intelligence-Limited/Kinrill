@@ -59,8 +59,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +72,7 @@ import com.uncharted.kinrill.WalletUiState
 import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.referenceMoneyFormatter
+import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
@@ -119,6 +122,7 @@ fun FamilyVaultScreen(
     onPrepare: (FamilyAction, Map<String, String>) -> Unit,
     onApprove: () -> Unit,
     onCancelReview: () -> Unit,
+    onClearAllowancePaymentFailure: () -> Unit = {},
     onClearIncoming: () -> Unit,
     onRequestApproval: (Map<String, String>) -> Unit,
     onDismissApprovals: () -> Unit,
@@ -168,6 +172,7 @@ fun FamilyVaultScreen(
         kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
         merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null,
     ) {
+        if (kind == FamilyAction.Pay && !request) onClearAllowancePaymentFailure()
         action = kind
         approvalOnly = request
         seedAddress = currentLimit?.member ?: address
@@ -196,6 +201,9 @@ fun FamilyVaultScreen(
         }
     }
     LaunchedEffect(activeTab) { if (activeTab == Page.Credit) onMarketHistory() }
+    LaunchedEffect(state.review) {
+        if (state.review?.action == FamilyAction.Pay && action == FamilyAction.Pay && !approvalOnly) action = null
+    }
     LaunchedEffect(activeTab, selectedPaymentRequestId) { pageScroll.scrollTo(0) }
     LaunchedEffect(state.incomingPaymentRequestId) {
         state.incomingPaymentRequestId?.let {
@@ -589,21 +597,24 @@ fun FamilyVaultScreen(
         QrCodeDialog(title, code) { qr = null }
     }
 
-    action?.let { kind ->
+    action?.takeUnless { it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay }?.let { kind ->
+        val allowancePayment = kind == FamilyAction.Pay && !state.admin && !approvalOnly
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
             initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
+            allowanceFailure = state.allowancePaymentFailure.takeIf { allowancePayment },
+            checkingAllowance = allowancePayment && state.isLoading,
             withdrawableSol = if (kind == FamilyAction.WithdrawSol) {
                 val spendingSol = if (state.liquidSol != null && state.savingsSol != null && state.creditSol != null) {
                     (state.liquidSol - state.savingsSol - state.creditSol).max(BigInteger.ZERO)
                 } else null
                 mapOf("spending" to spendingSol, "savings" to state.savingsSol, "credit" to state.creditSol)
             } else emptyMap(),
-            onRequestApproval = if (kind == FamilyAction.Pay && !state.admin && !approvalOnly) ({ values ->
+            onRequestApproval = if (allowancePayment) ({ values ->
                 action = null
                 onRequestApproval(values)
             }) else null,
         ) { values ->
-            action = null
+            if (!allowancePayment) action = null
             if (approvalOnly) onRequestApproval(values) else onPrepare(kind, values)
         }
     }
@@ -1113,6 +1124,8 @@ private fun ActionDialog(
     initialPeriod: SpendingPeriod,
     currentLimits: List<SpendingLimit>,
     withdrawableSol: Map<String, BigInteger?>,
+    allowanceFailure: AllowancePaymentFailure?,
+    checkingAllowance: Boolean,
     onRequestApproval: ((Map<String, String>) -> Unit)? = null,
     onSubmit: (Map<String, String>) -> Unit,
 ) {
@@ -1129,8 +1142,9 @@ private fun ActionDialog(
     val memberLimits = if (isLimit) currentLimits.filter { it.member == address.trim() } else emptyList()
     val replacedLimit = initialLimit ?: memberLimits.singleOrNull()?.address
     val ambiguousLimit = initialLimit == null && memberLimits.size > 1
+    val currentFailure = allowanceFailure?.takeIf { it.recipient == address.trim() && it.amount == amount.trim() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!checkingAllowance) onDismiss() },
         title = { Text(when {
             approvalOnly -> "Request administrator payment"
             initialLimit != null -> "Edit allowance"
@@ -1141,7 +1155,7 @@ private fun ActionDialog(
                 merchantNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 if (payment || isLimit || isAdministrator) OutlinedTextField(address, { address = it },
                     label = { Text(if (isAdministrator) "Co-admin wallet" else if (isLimit) "Member wallet" else "Recipient wallet") },
-                    singleLine = true, readOnly = merchantNote != null || initialLimit != null)
+                    singleLine = true, readOnly = checkingAllowance || merchantNote != null || initialLimit != null)
                 if (isLimit) {
                     OutlinedTextField(recipients, { recipients = it }, label = { Text("Approved recipient wallets") },
                         supportingText = { Text("Separate addresses with a comma.") })
@@ -1155,7 +1169,11 @@ private fun ActionDialog(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (!isAdministrator) OutlinedTextField(amount, { amount = it }, label = { Text(if (nativeSol) "Amount in SOL" else "Amount in USDC") },
-                    singleLine = true, readOnly = merchantNote != null && initialAmount.isNotEmpty())
+                    singleLine = true, readOnly = checkingAllowance || (merchantNote != null && initialAmount.isNotEmpty()))
+                if (checkingAllowance) Text("Checking allowance…", style = MaterialTheme.typography.bodySmall)
+                currentFailure?.let {
+                    Text(it.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                }
                 if (action == FamilyAction.WithdrawSol) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         withdrawableSol.keys.forEach { source ->
@@ -1170,13 +1188,13 @@ private fun ActionDialog(
                     }
                 }
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
-                if (onRequestApproval != null) OutlinedButton(enabled = address.isNotBlank() && amount.isNotBlank(),
+                if (onRequestApproval != null) OutlinedButton(enabled = !checkingAllowance && address.isNotBlank() && amount.isNotBlank(),
                     onClick = { onRequestApproval(mapOf("amount" to amount, "recipient" to address)) }) { Text("Request administrator payment") }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !checkingAllowance) { Text("Cancel") } },
         confirmButton = {
-            Button(enabled = (isAdministrator || amount.isNotBlank()) && (!(payment || isLimit || isAdministrator) || address.isNotBlank()) &&
+            Button(enabled = !checkingAllowance && (isAdministrator || amount.isNotBlank()) && (!(payment || isLimit || isAdministrator) || address.isNotBlank()) &&
                 (!isLimit || recipients.isNotBlank()) && !ambiguousLimit,
                 onClick = { onSubmit(buildMap {
                     if (!isAdministrator) put("amount", amount)

@@ -44,6 +44,8 @@ data class TransactionReview(
     val paymentRequestId: String? = null,
 )
 
+data class AllowancePaymentFailure(val recipient: String, val amount: String, val message: String)
+
 data class TransactionIntent(
     val amount: BigInteger? = null,
     val recipient: String? = null,

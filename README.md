@@ -71,7 +71,7 @@ For a shared trip or purchase, use a separate family vault. Settle the remaining
 
 Scanning a member’s signed payment request adds it to the administrator’s inbox for that family on the device. The funding view shows how much USDC is missing from Spending, what can move from Credit, and the remaining amount the market can supply. The administrator reviews borrowing and transfers separately. The original request stays intact throughout and leaves the inbox after its Squads proposal is confirmed.
 
-Scan or paste a static Solana Pay transfer QR for Circle Devnet USDC to fill the recipient and any requested amount. Kinrill keeps the scanned values fixed and routes the payment through the family vault with its existing allowance or administrator approval rules. If the code has no amount, the payer enters it before review. For checkout codes that need merchant reconciliation, use the merchant's supported wallet. Kinrill rejects reference, memo, redirect and hosted transaction requests.
+Scan or paste a static Solana Pay transfer QR for Circle Devnet USDC to fill the recipient and any requested amount. Kinrill keeps the scanned values fixed and routes the payment through the family vault with its existing allowance or administrator approval rules. If the code has no amount, the payer enters it before review. When an allowance payment fails preparation, the member sees the reason with the original details and can turn the same payment into a signed request for an administrator. For checkout codes that need merchant reconciliation, use the merchant's supported wallet. Kinrill rejects reference, memo, redirect and hosted transaction requests.
 
 Administrators have the family dashboard, Earn, Credit, Family and Activity. An allowance holder sees their allowance, a QR payment shortcut, payment requests and recent confirmed payments. The member activity view searches that wallet's recent transactions for receipts related to the selected family. Members can contribute USDC to the Credit vault without taking out or managing a loan. The account data on Devnet is public.
 
@@ -96,6 +96,8 @@ Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsign
 The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance on Devnet. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
 
 The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
+
+In a separate Android check against the same local Squads program, a 2.50 USDC payment under a 10 USDC allowance opened the unsigned transaction review. A 12.50 USDC payment was rejected and kept its original amount and recipient in the form. The member signed those same details as an off-chain request with Fake Wallet.
 
 ```sh
 kinrill_fixture_dir=$(mktemp -d)

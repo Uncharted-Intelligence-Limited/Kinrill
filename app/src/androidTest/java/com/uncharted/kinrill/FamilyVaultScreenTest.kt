@@ -26,6 +26,7 @@ import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReservePool
 import com.uncharted.kinrill.data.WalletFunds
+import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
@@ -410,6 +411,32 @@ class FamilyVaultScreenTest {
         compose.runOnIdle {
             assertEquals(FamilyAction.Pay to mapOf("recipient" to recipient, "amount" to "2.50"), review)
         }
+    }
+
+    @Test
+    fun rejectedAllowancePaymentCanBecomeASignedRequestWithTheScannedDetails() {
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val amount = "12.50"
+        val link = IncomingLink.parse("solana:$recipient?spl-token=$DevnetUsdcMint&amount=$amount&label=Corner%20Store") as IncomingLink.Code
+        state.value = WalletUiState(address = "member", family = "family", incoming = link.link)
+        openScreen()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Pay to mapOf("amount" to amount, "recipient" to recipient), review)
+            state.value = state.value.copy(isLoading = true)
+        }
+        compose.onNodeWithText("Checking allowance…").assertIsDisplayed()
+        compose.onNodeWithText("Review", substring = false).assertIsNotEnabled()
+        compose.onNodeWithText("Request administrator payment").assertIsNotEnabled()
+
+        val error = "Devnet rejected this payment in simulation. Spending limit exceeded."
+        compose.runOnIdle {
+            state.value = state.value.copy(isLoading = false, allowancePaymentFailure = AllowancePaymentFailure(recipient, amount, error))
+        }
+        compose.onNodeWithText(error).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Corner Store", substring = true).assertExists()
+        compose.onNodeWithText("Request administrator payment").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(mapOf("amount" to amount, "recipient" to recipient), paymentRequest) }
     }
 
     @Test
