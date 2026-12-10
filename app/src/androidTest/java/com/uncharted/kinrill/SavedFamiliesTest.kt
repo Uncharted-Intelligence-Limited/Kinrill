@@ -5,6 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
+import com.uncharted.kinrill.data.earningsSharePercent
+import com.uncharted.kinrill.data.saveEarningsSharePercent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -13,6 +15,26 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class SavedFamiliesTest {
+    @Test
+    fun savedEarningsSplitsAreScopedToEachVaultAndCanBeCleared() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val key = "earnings-splits-test-${UUID.randomUUID()}"
+        val preferences = context.getSharedPreferences(key, Context.MODE_PRIVATE)
+        try {
+            preferences.saveEarningsSharePercent("household", 65)
+            preferences.saveEarningsSharePercent("travel", 0)
+            val restored = context.getSharedPreferences(key, Context.MODE_PRIVATE)
+            assertEquals(65, restored.earningsSharePercent("household"))
+            assertEquals(0, restored.earningsSharePercent("travel"))
+            assertNull(restored.earningsSharePercent("another-vault"))
+            restored.saveEarningsSharePercent("household", null)
+            assertNull(context.getSharedPreferences(key, Context.MODE_PRIVATE).earningsSharePercent("household"))
+            assertEquals(0, restored.earningsSharePercent("travel"))
+        } finally {
+            context.deleteSharedPreferences(key)
+        }
+    }
+
     @Test
     fun carriesForwardThePreviousSelectionAndKeepsVaultNamesPerWallet() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

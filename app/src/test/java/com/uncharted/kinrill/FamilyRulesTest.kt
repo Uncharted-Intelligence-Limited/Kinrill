@@ -3,6 +3,7 @@ package com.uncharted.kinrill
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.ReservePortfolio
+import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.calculateCoverage
@@ -11,6 +12,7 @@ import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.paymentFunding
 import com.uncharted.kinrill.domain.simulateReserve
+import com.uncharted.kinrill.domain.suggestedShare
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -115,6 +117,18 @@ class FamilyRulesTest {
         assertEquals(allShared.annualEarnings, allShared.annualShared)
         assertEquals(allRetained.annualEarnings, allRetained.annualRetained)
         assertEquals("83.33", allShared.monthlyShared.toPlainString())
+    }
+
+    @Test
+    fun suggestedEarningsShareAccountsForConfirmedTransfersAndAvailableCash() {
+        val history = SavingsEarnings(complete = true, available = parseAmount("80", 6), realized = parseAmount("100", 6),
+            principal = BigInteger.ZERO, receipts = emptyList(), shared = parseAmount("20", 6))
+        assertEquals(parseAmount("40", 6), history.suggestedShare(60))
+        assertEquals(BigInteger.ZERO, history.copy(shared = parseAmount("60", 6)).suggestedShare(60))
+        assertEquals(parseAmount("15", 6), history.copy(available = parseAmount("15", 6)).suggestedShare(60))
+        assertEquals(BigInteger.ZERO, history.copy(realized = BigInteger.ONE).suggestedShare(60))
+        assertNull(history.copy(shared = null).suggestedShare(60))
+        assertNull(history.copy(complete = false).suggestedShare(60))
     }
 
     @Test

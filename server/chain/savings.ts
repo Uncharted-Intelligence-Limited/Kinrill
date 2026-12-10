@@ -40,11 +40,12 @@ export type SavingsEarnings = {
   complete: boolean
   available: bigint | null
   realized: bigint | null
+  shared: bigint | null
   principal: bigint | null
   receipts: SavingsReceipt[]
 }
 
-const unavailable: SavingsEarnings = { complete: false, available: null, realized: null, principal: null, receipts: [] }
+const unavailable: SavingsEarnings = { complete: false, available: null, realized: null, shared: null, principal: null, receipts: [] }
 
 export function calculateSavingsEarnings(events: SavingsEvent[], snapshot: { cash: bigint; shares: bigint }): SavingsEarnings {
   let cash = 0n
@@ -52,6 +53,7 @@ export function calculateSavingsEarnings(events: SavingsEvent[], snapshot: { cas
   let principal = 0n
   let realized = 0n
   let unshared = 0n
+  let shared = 0n
   const receipts: SavingsReceipt[] = []
   for (const { kind, signature, timestamp, before, after, shares: quantity } of events) {
     if (before !== cash || after < 0n) return unavailable
@@ -73,6 +75,7 @@ export function calculateSavingsEarnings(events: SavingsEvent[], snapshot: { cas
       receipts.push({ kind, signature, timestamp, amount: change, earnings })
     } else if (kind === 'share') {
       if (change >= 0n) return unavailable
+      shared -= change
       receipts.push({ kind, signature, timestamp, amount: -change })
     }
     if (change < 0n) unshared += change
@@ -80,7 +83,7 @@ export function calculateSavingsEarnings(events: SavingsEvent[], snapshot: { cas
     cash = after
   }
   if (cash !== snapshot.cash || shares !== snapshot.shares) return unavailable
-  return { complete: true, available: unshared, realized, principal, receipts: receipts.slice(-20).reverse() }
+  return { complete: true, available: unshared, realized, shared, principal, receipts: receipts.slice(-20).reverse() }
 }
 
 type TokenTransferInfo = {

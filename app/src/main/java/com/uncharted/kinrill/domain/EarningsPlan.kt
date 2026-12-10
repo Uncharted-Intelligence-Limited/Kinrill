@@ -19,3 +19,12 @@ internal fun estimateEarningsPlan(principal: BigInteger, apyPercent: BigDecimal,
     val monthly = shared.divide(12.toBigDecimal(), 2, RoundingMode.HALF_UP)
     return EarningsPlan(annual, shared, annual - shared, monthly)
 }
+
+internal fun SavingsEarnings.suggestedShare(sharePercent: Int): BigInteger? {
+    if (!complete || sharePercent !in 0..100) return null
+    val confirmedEarnings = realized ?: return null
+    val alreadyShared = shared?.takeIf { it.signum() >= 0 } ?: return null
+    val availableCash = available?.takeIf { it.signum() >= 0 } ?: return null
+    val cumulativeTarget = confirmedEarnings.max(BigInteger.ZERO) * sharePercent.toBigInteger() / 100.toBigInteger()
+    return (cumulativeTarget - alreadyShared).coerceIn(BigInteger.ZERO, availableCash)
+}

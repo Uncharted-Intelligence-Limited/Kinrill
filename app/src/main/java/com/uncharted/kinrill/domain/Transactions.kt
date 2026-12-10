@@ -84,6 +84,7 @@ data class SavingsEarnings(
     val realized: BigInteger?,
     val principal: BigInteger?,
     val receipts: List<SavingsReceipt>,
+    val shared: BigInteger? = null,
 )
 
 data class SavingsReceipt(

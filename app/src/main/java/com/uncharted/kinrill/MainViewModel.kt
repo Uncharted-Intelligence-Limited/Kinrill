@@ -23,6 +23,8 @@ import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.DefaultMonthlyBudget
 import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.monthlyBudget
+import com.uncharted.kinrill.data.earningsSharePercent
+import com.uncharted.kinrill.data.saveEarningsSharePercent
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
@@ -92,6 +94,7 @@ data class WalletUiState(
     val debt: BigInteger? = null,
     val savingsSupplied: BigInteger? = null,
     val earnings: SavingsEarnings? = null,
+    val earningsSharePercent: Int? = null,
     val creditUsdc: BigInteger? = null,
     val savingsSol: BigInteger? = null,
     val creditSol: BigInteger? = null,
@@ -196,6 +199,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 incomingPaymentRequestId = null, budget = preferences.monthlyBudget(family),
+                earningsSharePercent = preferences.earningsSharePercent(family),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
@@ -607,6 +611,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
                 approvalToShare = null, budget = preferences.monthlyBudget(address),
+                earningsSharePercent = preferences.earningsSharePercent(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 alertsEnabled = address?.let { preferences.getBoolean("alerts:$it", false) } ?: false)
@@ -683,6 +688,14 @@ class MainViewModel(application: Application, private val savedState: SavedState
         if (referenceCurrency(code) == null || (code != DefaultReferenceCurrency && state.priceSnapshot?.fiatPrices?.containsKey(code) != true)) return
         preferences.edit().putString(referenceCurrencyKey(state.address), code).apply()
         _uiState.update { it.copy(referenceCurrency = code) }
+    }
+
+    fun saveEarningsShare(percent: Int?) {
+        val state = _uiState.value
+        val family = state.family ?: return
+        if (!state.admin) return
+        preferences.saveEarningsSharePercent(family, percent)
+        _uiState.update { it.copy(earningsSharePercent = percent) }
     }
 
     private fun savedReferenceCurrency(wallet: String?): String {
@@ -845,6 +858,7 @@ private fun decodeEarnings(data: JSONObject) = SavingsEarnings(
             receipt.optLong("timestamp").takeIf { it > 0 }, receipt.getString("amount").toBigInteger(),
             receipt.optString("earnings").toBigIntegerOrNull())
     },
+    shared = data.optString("shared").toBigIntegerOrNull(),
 )
 
 private fun decodeLimit(value: JSONObject) = SpendingLimit(

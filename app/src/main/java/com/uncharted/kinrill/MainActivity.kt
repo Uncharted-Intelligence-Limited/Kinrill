@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
                     onArchiveFamily = model::archiveFamily,
                     onRefresh = model::refresh,
                     onBudget = model::saveBudget,
+                    onSaveEarningsShare = model::saveEarningsShare,
                     onReferenceCurrency = model::saveReferenceCurrency,
                     onOpenCode = model::openLink,
                     onRetryLink = model::retryLink,

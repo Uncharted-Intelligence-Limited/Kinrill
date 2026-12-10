@@ -110,6 +110,7 @@ fun FamilyVaultScreen(
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
     onBudget: (String) -> Unit,
+    onSaveEarningsShare: (Int?) -> Unit = {},
     onReferenceCurrency: (String) -> Unit = {},
     onOpenCode: (String) -> Unit,
     onScanCode: () -> Unit,
@@ -138,6 +139,7 @@ fun FamilyVaultScreen(
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var shareEarnings by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
     var showSettlement by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showAdministrators by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
@@ -353,9 +355,7 @@ fun FamilyVaultScreen(
                             } else OutlinedButton(onClick = onRefresh) { Text("Refresh position") }
                         }
                         if (state.admin && (state.family != null || state.earnings != null)) {
-                            SavingsHistory(state.earnings, state.isLoading, onRefresh) { available ->
-                                openAction(FamilyAction.ShareYield, amount = formatAmount(available, minimumDecimals = 0).replace(",", ""))
-                            }
+                            SavingsHistory(state.earnings, state.earningsSharePercent, state.isLoading, onRefresh) { shareEarnings = true }
                         }
                         if (state.admin) OutlinedButton(onClick = { earningsPlan = true }) { Text("Plan earnings sharing") }
                     }
@@ -480,7 +480,14 @@ fun FamilyVaultScreen(
         ReserveScenarioDialog(state, onRefreshLiquidity = onReserveLiquidity) { reserveScenario = false }
     }
     if (earningsPlan && state.admin) {
-        EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy")) { earningsPlan = false }
+        EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy"), state.earningsSharePercent,
+            onSaveEarningsShare.takeIf { state.family != null }) { earningsPlan = false }
+    }
+    if (shareEarnings && state.admin) state.earnings?.let { earnings ->
+        EarningsShareDialog(earnings, state.earningsSharePercent, onDismiss = { shareEarnings = false }) { amount ->
+            shareEarnings = false
+            onPrepare(FamilyAction.ShareYield, mapOf("amount" to amount))
+        }
     }
     if (showFamilyVaults && state.address != null) {
         FamilyVaultDirectoryDialog(
@@ -627,7 +634,9 @@ fun FamilyVaultScreen(
 }
 
 @Composable
-private fun SavingsHistory(earnings: SavingsEarnings?, isLoading: Boolean, onRefresh: () -> Unit, onShare: (BigInteger) -> Unit) {
+private fun SavingsHistory(
+    earnings: SavingsEarnings?, sharePercent: Int?, isLoading: Boolean, onRefresh: () -> Unit, onShare: () -> Unit,
+) {
     val openUri = LocalUriHandler.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Panel {
@@ -637,14 +646,16 @@ private fun SavingsHistory(earnings: SavingsEarnings?, isLoading: Boolean, onRef
             !earnings.complete -> Text("Savings history could not be verified. Refresh before sharing earnings.", color = muted)
             else -> {
                 Metric("Realized earnings", earnings.realized?.let(::usdc) ?: "—")
+                earnings.shared?.let { Metric("Earnings moved to Spending", usdc(it)) }
                 Metric("Redeemed earnings available to share", earnings.available?.let(::usdc) ?: "—")
                 Metric("Principal still supplied", earnings.principal?.let(::usdc) ?: "—")
                 if (earnings.receipts.isEmpty()) Text("Supply or redeem USDC to start your savings history.", color = muted)
             }
         }
+        if (sharePercent != null) Text("Saved split · $sharePercent%", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val available = earnings?.available?.takeIf { earnings.complete }
-            FilledTonalButton(onClick = { available?.let(onShare) }, enabled = !isLoading && available != null && available.signum() > 0) {
+            FilledTonalButton(onClick = onShare, enabled = !isLoading && available != null && available.signum() > 0) {
                 Text("Share earnings")
             }
             OutlinedButton(onClick = onRefresh, enabled = !isLoading) { Text("Refresh history") }

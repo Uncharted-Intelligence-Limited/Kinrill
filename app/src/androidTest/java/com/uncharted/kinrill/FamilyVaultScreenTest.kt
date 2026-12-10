@@ -457,6 +457,32 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun savedEarningsSplitPrefillsTheRemainingShareAndCapsTheReviewAtRedeemedFunds() {
+        val earnings = SavingsEarnings(complete = true, available = 80_000_000.toBigInteger(), realized = 100_000_000.toBigInteger(),
+            principal = 1_000_000_000.toBigInteger(), receipts = emptyList(), shared = 20_000_000.toBigInteger())
+        state.value = WalletUiState(admin = true, family = "family", earnings = earnings)
+        openScreen()
+        compose.onNodeWithText("Earn", substring = false).performClick()
+        compose.onNodeWithText("Plan earnings sharing").performScrollTo().performClick()
+        compose.onNodeWithText("Save split").performScrollTo().performClick()
+        compose.onNodeWithText("Saved split · 60%").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Share earnings").performScrollTo().performClick()
+        compose.onNodeWithText("40.00 USDC suggested after confirmed transfers.").assertIsDisplayed()
+        compose.onNodeWithText("Amount in USDC").performTextReplacement("80.000001")
+        compose.onNodeWithText("This exceeds available redeemed earnings.").assertIsDisplayed()
+        compose.onNodeWithText("Review").assertIsNotEnabled()
+        compose.onNodeWithText("Amount in USDC").performTextReplacement("40")
+        compose.onNodeWithText("Review").performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.ShareYield to mapOf("amount" to "40"), review) }
+
+        compose.runOnIdle { state.value = state.value.copy(earnings = earnings.copy(available = 40_000_000.toBigInteger(),
+            shared = 60_000_000.toBigInteger())) }
+        compose.onNodeWithText("Share earnings").performScrollTo().performClick()
+        compose.onNodeWithText("0.00 USDC suggested after confirmed transfers.").assertIsDisplayed()
+        compose.onNodeWithText("Review").assertIsNotEnabled()
+    }
+
+    @Test
     fun appliesObservedMarketDeclineToTheCreditPosition() {
         val peak = SolPriceSample(1_800_000_000_000, "100".toBigDecimal())
         val trough = SolPriceSample(1_800_003_600_000, "65".toBigDecimal())
@@ -503,6 +529,7 @@ class FamilyVaultScreenTest {
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onArchiveFamily = { archiveRequested = true },
                     onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
+                    onSaveEarningsShare = { state.value = state.value.copy(earningsSharePercent = it) },
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },

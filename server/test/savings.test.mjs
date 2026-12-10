@@ -21,6 +21,7 @@ test('partial redemptions realize only the amount above the proportionate cost o
   assert.equal(result.complete, true)
   assert.equal(result.realized, 50n)
   assert.equal(result.available, 30n)
+  assert.equal(result.shared, 20n)
   assert.equal(result.principal, 500n)
   assert.deepEqual(result.receipts.map(({ kind, amount, earnings }) => ({ kind, amount, earnings })), [
     { kind: 'share', amount: 20n, earnings: undefined },
@@ -28,6 +29,18 @@ test('partial redemptions realize only the amount above the proportionate cost o
     { kind: 'supply', amount: 1000n, earnings: undefined },
   ])
   assert.equal(calculateSavingsEarnings(events, { cash: 530n, shares: 51n }).complete, false)
+})
+
+test('the cumulative share total includes confirmed transfers outside the display history', () => {
+  const events = [event('transfer', 0, 100, 0), event('supply', 100, 0, 100), event('redeem', 0, 200, 100)]
+  for (let amount = 200; amount > 175; amount--) {
+    events.push(event('share', amount, amount - 1, 0, `share-${amount}`))
+  }
+  const result = calculateSavingsEarnings(events, { cash: 175n, shares: 0n })
+  assert.equal(result.complete, true)
+  assert.equal(result.available, 75n)
+  assert.equal(result.shared, 25n)
+  assert.equal(result.receipts.length, 20)
 })
 
 test('rounds the redeemed basis up and keeps funding and liquid principal outside the sharing balance', () => {
