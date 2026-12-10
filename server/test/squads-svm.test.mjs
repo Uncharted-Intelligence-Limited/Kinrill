@@ -16,7 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
-import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox } from '../approval.mjs'
+import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox, readApprovalNotifications } from '../approval.mjs'
 import { describeActivity } from '../chain/activity.ts'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
@@ -445,9 +445,11 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
         const message = [label, 'solana:devnet', ...Object.values(terms), ...consent].join('\n')
         return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
       }
-      function signedInbox(wallet, key, expiry = Math.floor(Date.now() / 1000) + 3_600) {
+      function signedInbox(wallet, key, expiry = Math.floor(Date.now() / 1000) + 3_600, notificationsOnly = false) {
         const access = { family: request.family, wallet: wallet.toBase58(), expires: String(expiry) }
-        const message = ['Kinrill family inbox access v1', 'solana:devnet', ...Object.values(access), 'Read family payment requests only.'].join('\n')
+        const label = notificationsOnly ? 'Kinrill payment request alerts v1' : 'Kinrill family inbox access v1'
+        const scope = notificationsOnly ? 'Read pending payment request identifiers only.' : 'Read family payment requests only.'
+        const message = [label, 'solana:devnet', ...Object.values(access), scope].join('\n')
         return { ...access, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), key)) }
       }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
@@ -456,6 +458,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const legacy = signedRequest('Kinrill payment approval v1')
       const unproven = signedRequest()
       const inboxAccess = signedInbox(inboxAdmin, inboxKeys.privateKey)
+      const alertAccess = signedInbox(inboxAdmin, inboxKeys.privateKey, Math.floor(Date.now() / 1000) + 7 * 86_400, true)
       const published = await publishApproval(first)
       assert.deepEqual(await publishApproval(first), published)
       await assert.rejects(publishApproval({ ...second, sharedWithAdmins: true }), /did not authorize delivery/)
@@ -465,6 +468,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [
         { id: published.id, approval: { ...first, receiptAttribution: true, sharedWithAdmins: true } },
       ])
+      assert.deepEqual(await readApprovalNotifications(alertAccess), {
+        family: request.family, wallet: inboxAdmin.toBase58(), requestIds: [published.id],
+      })
+      await assert.rejects(readApprovalNotifications(inboxAccess), /signature could not be verified/)
+      await assert.rejects(readApprovalInbox(signedInbox(inboxAdmin, inboxKeys.privateKey, Math.floor(Date.now() / 1000) + 300, true)),
+        /signature could not be verified/)
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
@@ -501,6 +510,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       persistFixtureState(runtime, created, family, transactionAddress, proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'voting', proposal: proposalAddress.toBase58() })
       assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [])
+      assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds, [])
       assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
       await assert.rejects(approvalStatus({ ...first, amount: '600001' }), /signature could not be verified/)
       const renewedCompeting = await prepareFamilyAction({ ...payment, approval: second })

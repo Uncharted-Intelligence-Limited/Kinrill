@@ -13,8 +13,12 @@ import androidx.work.workDataOf
 import com.funkatronics.encoders.Base58
 import com.uncharted.kinrill.data.FamilyAlertWorker
 import com.uncharted.kinrill.data.FamilyAlerts
+import com.uncharted.kinrill.data.PaymentInboxAlerts
+import com.uncharted.kinrill.data.PaymentInboxAlertWorker
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SharedBudgetPlan
+import com.uncharted.kinrill.domain.InboxAccess
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -31,6 +35,70 @@ import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
 class FamilyAlertsInstrumentedTest {
+    @Test
+    fun requestAlertsKeepDetailsInTheAppAndStopAfterRevocation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("kinrillAlertVerification") == "true")
+        val endpoint = URI(BuildConfig.API_URL)
+        require(endpoint.scheme == "http" && endpoint.host == "127.0.0.1" && endpoint.port > 0)
+        val context = instrumentation.targetContext
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        assertTrue(notifications.areNotificationsEnabled())
+        val work = WorkManager.getInstance(context)
+        val family = Base58.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
+        val administrator = Base58.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
+        val access = InboxAccess.forNotifications(family, administrator).copy(signature = "local-test-signature")
+        fun inboxAlert() = notifications.activeNotifications.singleOrNull { it.tag == family }
+        fun checkAgain() {
+            val request = OneTimeWorkRequestBuilder<PaymentInboxAlertWorker>().setInputData(workDataOf("family" to family)).build()
+            try {
+                work.enqueue(request).result.get(5, TimeUnit.SECONDS)
+                await("request alert worker") {
+                    work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state?.isFinished == true
+                }
+                assertEquals(WorkInfo.State.SUCCEEDED, work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state)
+            } finally {
+                work.cancelWorkById(request.id)
+            }
+        }
+
+        AlertApi(endpoint.port, administrator).use { api ->
+            try {
+                api.requestIds = listOf("a".repeat(64))
+                checkAgain()
+                assertTrue(inboxAlert() == null)
+                PaymentInboxAlerts.enable(context, access)
+                await("new request alert") { inboxAlert() != null }
+                val notification = requireNotNull(inboxAlert()).notification
+                assertEquals("New family payment request", notification.extras.getString(Notification.EXTRA_TITLE))
+                assertEquals("Open Kinrill to review your family inbox.", notification.extras.getString(Notification.EXTRA_TEXT))
+                assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
+                assertTrue(notification.contentIntent.isImmutable)
+                notifications.cancel(family, requireNotNull(inboxAlert()).id)
+
+                checkAgain()
+                assertTrue("The same request should stay quiet", inboxAlert() == null)
+                api.requestIds += "b".repeat(64)
+                checkAgain()
+                assertTrue("A second request should notify", inboxAlert() != null)
+                api.requestIds = emptyList()
+                checkAgain()
+                assertTrue("Resolving the inbox clears the notification", inboxAlert() == null)
+
+                api.requestIds = listOf("c".repeat(64))
+                checkAgain()
+                assertTrue(inboxAlert() != null)
+                api.administrator = null
+                checkAgain()
+                assertTrue("Revocation stops reminders", PaymentInboxAlerts.current(context, family) == null && inboxAlert() == null)
+            } finally {
+                PaymentInboxAlerts.disable(context, family)
+                context.getSharedPreferences("familyvault", Context.MODE_PRIVATE).edit()
+                    .remove("request-alerts-seen:$family:$administrator").commit()
+            }
+        }
+    }
+
     @Test
     fun workManagerPostsIndependentAlertsDeduplicatesAndRearmsThem() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -183,6 +251,7 @@ class FamilyAlertsInstrumentedTest {
         @Volatile var solPrice = 50
         @Volatile var staleQuotes = false
         @Volatile var sharedPlan: SharedBudgetPlan? = null
+        @Volatile var requestIds: List<String> = emptyList()
 
         private val listener = thread(isDaemon = true, name = "Kinrill alert fixture") {
             while (!server.isClosed) {
@@ -199,9 +268,27 @@ class FamilyAlertsInstrumentedTest {
             socket.soTimeout = 2_000
             val request = socket.getInputStream().bufferedReader()
             val path = request.readLine()?.split(' ', limit = 3)?.getOrNull(1)?.substringBefore('?') ?: return
+            var length = 0
             var header = request.readLine()
-            while (!header.isNullOrEmpty()) header = request.readLine()
+            while (!header.isNullOrEmpty()) {
+                if (header.startsWith("Content-Length:", ignoreCase = true)) length = header.substringAfter(':').trim().toInt()
+                header = request.readLine()
+            }
+            val input = if (length > 0) JSONObject(CharArray(length).apply {
+                var offset = 0
+                while (offset < size) {
+                    val read = request.read(this, offset, size - offset)
+                    if (read < 0) return
+                    offset += read
+                }
+            }.concatToString()) else JSONObject()
+            val forbidden = path == "/api/approval/notifications" && administrator != input.optString("wallet")
             val response = when (path) {
+                "/api/approval/notifications" -> {
+                    if (forbidden) """{"message":"This action requires a Kinrill administrator."}"""
+                    else JSONObject().put("family", input.getString("family")).put("wallet", input.getString("wallet"))
+                        .put("requestIds", org.json.JSONArray(requestIds)).toString()
+                }
                 "/api/budget" -> {
                     val plan = sharedPlan?.let { """{"amount":"${it.amount}","revision":${it.revision}}""" } ?: "null"
                     """{"startsAt":$monthStart,"spend":"$spend","plan":$plan}"""
@@ -217,7 +304,11 @@ class FamilyAlertsInstrumentedTest {
                 else -> null
             }
             val body = response ?: "{}"
-            val status = if (response == null) "404 Not Found" else "200 OK"
+            val status = when {
+                forbidden -> "403 Forbidden"
+                response == null -> "404 Not Found"
+                else -> "200 OK"
+            }
             socket.getOutputStream().apply {
                 write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".encodeToByteArray())
                 flush()

@@ -20,6 +20,9 @@ import java.net.URI
 import java.net.URLEncoder
 
 private val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
+private val paymentRequestId = Regex("[a-f0-9]{64}")
+
+internal class PaymentInboxAccessDenied(message: String) : IllegalStateException(message)
 
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 data class WalletFunds(val solLamports: BigInteger, val usdc: BigInteger, val usdcFrozen: Boolean = false)
@@ -143,6 +146,7 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     internal suspend fun publishApproval(approval: PaymentApproval): String = request("/api/approval/publish", approval.toJson()).getString("id")
 
     internal suspend fun paymentInbox(access: InboxAccess): List<ReceivedPaymentRequest> {
+        require(!access.notificationsOnly)
         val response = request("/api/approval/inbox", access.toJson())
         require(response.getString("wallet") == access.wallet && response.getString("family") == access.family) {
             "The inbox belongs to a different family."
@@ -154,6 +158,18 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
             val id = record.getString("id")
             require(approval.family == access.family && approval.sharedWithAdmins && approval.id() == id) { "The inbox request is invalid." }
             ReceivedPaymentRequest(id, approval)
+        }
+    }
+
+    internal suspend fun pendingPaymentAlertIds(access: InboxAccess): Set<String> {
+        require(access.notificationsOnly)
+        val response = request("/api/approval/notifications", access.toJson())
+        require(response.getString("wallet") == access.wallet && response.getString("family") == access.family) {
+            "The request alerts belong to a different family."
+        }
+        val ids = response.getJSONArray("requestIds")
+        return buildSet {
+            for (index in 0 until ids.length()) add(ids.getString(index).also { require(paymentRequestId.matches(it)) })
         }
     }
 
@@ -181,10 +197,14 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 connection.outputStream.use { it.write(body.toString().encodeToByteArray()) }
             }
-            val success = connection.responseCode in 200..299
+            val status = connection.responseCode
+            val success = status in 200..299
             val stream = if (success) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             val data = runCatching { JSONObject(text) }.getOrElse { error("The Kinrill API did not return a usable response.") }
+            if (status == 403 && (path == "/api/approval/inbox" || path == "/api/approval/notifications")) {
+                throw PaymentInboxAccessDenied(data.optString("message", "The family inbox is no longer available."))
+            }
             check(success) { data.optString("message", "The Kinrill API is unavailable.") }
             data
         } finally {

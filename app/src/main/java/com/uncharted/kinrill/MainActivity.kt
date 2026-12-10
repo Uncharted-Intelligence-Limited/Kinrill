@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
     }
     private val alertPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        controller.finishAlertPermission(granted)
+        controller.finishAlertPermission(this, granted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,7 +70,8 @@ class MainActivity : ComponentActivity() {
                     onDismissApprovals = model::dismissApprovals,
                     onClearIncomingPaymentRequest = model::clearIncomingPaymentRequest,
                     onRemovePaymentRequest = model::removePaymentRequest,
-                    onAlerts = ::setAlerts,
+                    onAlerts = { setAlerts(it) },
+                    onPaymentRequestAlerts = { setAlerts(it, paymentRequests = true) },
                     onAlertOpened = model::clearAlertPage,
                 )
                 SeekerConnectDialogs(model.dialogs)
@@ -95,10 +96,11 @@ class MainActivity : ComponentActivity() {
             .addOnFailureListener { model.notice("Camera scanner unavailable. Use Open QR code to paste the code.") }
     }
 
-    private fun setAlerts(enabled: Boolean) {
+    private fun setAlerts(enabled: Boolean, paymentRequests: Boolean = false) {
         if (enabled && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            if (controller.beginAlertPermission()) alertPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else controller.setAlerts(enabled)
+            if (controller.beginAlertPermission(paymentRequests)) alertPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (paymentRequests) controller.setPaymentRequestAlerts(this, enabled)
+        else controller.setAlerts(enabled)
     }
 }

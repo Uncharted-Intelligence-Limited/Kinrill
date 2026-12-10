@@ -142,7 +142,7 @@ class FamilyVaultScreenTest {
     }
 
     @Test
-    fun alertOpensCreditOrBringsTheBudgetIntoView() {
+    fun alertsOpenCreditBudgetOrFamilyRequests() {
         state.value = state.value.copy(address = "administrator", alertPage = FamilyAlertPage.Credit)
         openScreen()
         compose.onNodeWithText("SOL-backed USDC borrowing").assertIsDisplayed()
@@ -150,6 +150,10 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(alertPage = FamilyAlertPage.Budget) }
         compose.onNodeWithText("Household budget").assertIsDisplayed()
         compose.onNodeWithText("Monthly plan").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, state.value.alertPage) }
+        compose.runOnIdle { state.value = state.value.copy(alertPage = FamilyAlertPage.PaymentRequests) }
+        compose.onNodeWithText("Payment requests", substring = false).assertIsDisplayed()
+        compose.onNodeWithText("Open shared inbox").assertIsDisplayed()
         compose.runOnIdle { assertEquals(null, state.value.alertPage) }
         compose.runOnIdle {
             state.value = state.value.copy(pendingLink = PendingLinkUi(

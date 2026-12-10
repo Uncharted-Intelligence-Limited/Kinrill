@@ -61,20 +61,41 @@ export async function publishApproval(payload) {
   return { id: request.id }
 }
 
-export async function readApprovalInbox(payload) {
+export class ApprovalAccessDenied extends Error {}
+
+export function readApprovalInbox(payload) {
+  return readWaitingApprovals(payload, false)
+}
+
+export async function readApprovalNotifications(payload) {
+  const { family, wallet, requests } = await readWaitingApprovals(payload, true)
+  return { family, wallet, requestIds: requests.map(({ id }) => id) }
+}
+
+async function readWaitingApprovals(payload, notificationsOnly) {
   const { family, wallet, expires, signature } = payload ?? {}
   if (![family, wallet].every((address) => typeof address === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) ||
       typeof expires !== 'string' || !/^\d{10}$/.test(expires) ||
       typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature)) {
-    throw new Error('Sign the family inbox permission with an administrator wallet.')
+    throw new ApprovalAccessDenied('Sign the family inbox permission with an administrator wallet.')
   }
   const now = Math.floor(Date.now() / 1000)
-  if (Number(expires) <= now || Number(expires) > now + 3_720) throw new Error('The family inbox permission has expired or is invalid.')
+  const lifetime = notificationsOnly ? 7 * 86_400 : 3_600
+  if (Number(expires) <= now || Number(expires) > now + lifetime + 120) {
+    throw new ApprovalAccessDenied('The family inbox permission has expired or is invalid.')
+  }
   const admin = new PublicKey(wallet)
   const multisig = new PublicKey(family)
-  const message = ['Kinrill family inbox access v1', 'solana:devnet', family, wallet, expires, 'Read family payment requests only.'].join('\n')
-  if (!verifyWalletSignature(admin, [message], signature)) throw new Error('The inbox permission signature could not be verified.')
-  requireAdministrator(await loadSquad(multisig), admin)
+  const label = notificationsOnly ? 'Kinrill payment request alerts v1' : 'Kinrill family inbox access v1'
+  const scope = notificationsOnly ? 'Read pending payment request identifiers only.' : 'Read family payment requests only.'
+  const message = [label, 'solana:devnet', family, wallet, expires, scope].join('\n')
+  if (!verifyWalletSignature(admin, [message], signature)) throw new ApprovalAccessDenied('The inbox permission signature could not be verified.')
+  const account = await loadSquad(multisig)
+  try {
+    requireAdministrator(account, admin)
+  } catch (error) {
+    throw new ApprovalAccessDenied(error.message)
+  }
   const activeMembers = new Set((await readLimits(multisig)).map(({ member }) => member))
   const rows = storage().prepare(`
     SELECT inbox.id, inbox.requester, inbox.signed_json, approval.transaction_json

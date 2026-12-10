@@ -137,6 +137,7 @@ fun FamilyVaultScreen(
     onRefreshPaymentInbox: () -> Unit = {},
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
+    onPaymentRequestAlerts: (Boolean) -> Unit = {},
     onAlertOpened: () -> Unit = {},
     onMarketHistory: () -> Unit = {},
     onReserveLiquidity: () -> Unit = {},
@@ -244,7 +245,11 @@ fun FamilyVaultScreen(
     }
     LaunchedEffect(state.alertPage, state.admin, state.address, state.family, activeTab, selectedPaymentRequestId) {
         val alert = state.alertPage?.takeIf { state.admin } ?: return@LaunchedEffect
-        val target = if (alert == FamilyAlertPage.Budget) Page.Home else Page.Credit
+        val target = when (alert) {
+            FamilyAlertPage.Budget -> Page.Home
+            FamilyAlertPage.Credit -> Page.Credit
+            FamilyAlertPage.PaymentRequests -> Page.Family
+        }
         if (selectedPaymentRequestId != null || activeTab != target) {
             selectedPaymentRequestId = null
             tab = target
@@ -255,6 +260,7 @@ fun FamilyVaultScreen(
             budgetSection.bringIntoView()
         } else {
             pageScroll.scrollTo(0)
+            if (alert == FamilyAlertPage.PaymentRequests) onRefreshPaymentInbox()
         }
         onAlertOpened()
     }
@@ -471,7 +477,8 @@ fun FamilyVaultScreen(
                         Title("Family", "Shared spending with independent wallets")
                         if (state.admin && selectedPayment == null && state.family != null &&
                             (state.address != null || state.paymentRequests.isNotEmpty())) {
-                            PaymentRequestList(state, onOpen = { selectedPaymentRequestId = it }, onSync = onOpenPaymentInbox)
+                            PaymentRequestList(state, onOpen = { selectedPaymentRequestId = it }, onSync = onOpenPaymentInbox,
+                                onAlerts = { onPaymentRequestAlerts(!state.paymentRequestAlertsEnabled) })
                         }
                         Panel {
                             if (state.admin) Metric("Spending vault", state.spending?.let(::usdc) ?: "—")

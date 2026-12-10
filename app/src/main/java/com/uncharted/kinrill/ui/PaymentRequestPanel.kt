@@ -28,7 +28,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit, onSync: () -> Unit) {
+internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit, onSync: () -> Unit, onAlerts: () -> Unit) {
     Panel {
         Text("Payment requests", style = MaterialTheme.typography.titleLarge)
         state.paymentRequests.forEach { entry ->
@@ -53,9 +53,16 @@ internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 state.paymentRequests.isEmpty() && !state.paymentInboxLoading -> Text("No payment requests are waiting.")
             }
-            FilledTonalButton(onClick = onSync, enabled = !state.isLoading && !state.paymentInboxLoading) {
-                Text(if (state.paymentInboxEnabled) "Refresh requests" else "Open shared inbox")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onSync, enabled = !state.isLoading && !state.paymentInboxLoading) {
+                    Text(if (state.paymentInboxEnabled) "Refresh requests" else "Open shared inbox")
+                }
+                TextButton(onClick = onAlerts, enabled = !state.isLoading) {
+                    Text(if (state.paymentRequestAlertsEnabled) "Turn off request alerts" else "Turn on request alerts")
+                }
             }
+            if (!state.paymentRequestAlertsEnabled) Text("Sign for seven days of periodic Android request alerts.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

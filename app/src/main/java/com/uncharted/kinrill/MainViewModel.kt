@@ -30,6 +30,8 @@ import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.earningsSharePercent
 import com.uncharted.kinrill.data.saveEarningsSharePercent
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
+import com.uncharted.kinrill.data.PaymentInboxAccessDenied
+import com.uncharted.kinrill.data.PaymentInboxAlerts
 import com.uncharted.kinrill.data.SentPaymentRequests
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
@@ -134,6 +136,7 @@ data class WalletUiState(
     val paymentInboxEnabled: Boolean = false,
     val paymentInboxLoading: Boolean = false,
     val paymentInboxError: Boolean = false,
+    val paymentRequestAlertsEnabled: Boolean = false,
     val sentPaymentRequests: List<SentPaymentRequest> = emptyList(),
     val sentPaymentCheck: SentPaymentCheck? = null,
     val pendingPaymentRequestIds: Set<String> = emptySet(),
@@ -168,7 +171,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
     private var lastLinkAttempt: LinkAttempt? = null
     private var checkingLink = false
-    private var pendingAlertPermission: Pair<String, String>? = null
+    private var pendingAlertPermission: AlertPermissionRequest? = null
     private var boundWallet = false
     private val seekerConnect = SeekerConnect(
         SeekerConnectConfig(
@@ -233,6 +236,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
+                paymentRequestAlertsEnabled = false,
                 sentPaymentRequests = if (address != null && family != null) sentPayments.list(address, family) else emptyList(),
                 sentPaymentCheck = null,
                 incomingPaymentRequestId = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(family),
@@ -275,6 +279,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             val limits = data.getJSONArray("limits").objects().map(::decodeLimit)
             if (!isActive) return@launch
             val alertsEnabled = FamilyAlerts.syncAccess(getApplication(), family, wallet, administrators)
+            val requestAlerts = PaymentInboxAlerts.syncAccess(getApplication(), family, wallet, administrators)
             if (!admin) paymentInbox.clearAccess(wallet, family)
             updateFamily { current ->
                 current.copy(
@@ -286,6 +291,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     paymentInboxEnabled = admin && current.paymentInboxEnabled,
                     paymentInboxLoading = admin && current.paymentInboxLoading,
                     paymentInboxError = admin && current.paymentInboxError,
+                    paymentRequestAlertsEnabled = admin && requestAlerts,
                     limits = if (admin) limits else limits.filter { it.member == wallet },
                     monthlySpendingLoading = admin,
                     spending = if (admin) data.getString("spending").toBigInteger() else null,
@@ -736,6 +742,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val state = _uiState.value
         val wallet = state.address ?: return
         val family = state.family ?: return
+        val requestAlerts = PaymentInboxAlerts.current(getApplication(), family)?.wallet == wallet
+        _uiState.update { if (it.isInboxFor(wallet, family)) it.copy(paymentRequestAlertsEnabled = requestAlerts) else it }
         viewModelScope.launch { refreshPaymentInbox(wallet, family) }
     }
 
@@ -752,6 +760,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
             publishInbox(wallet, family, api.paymentInbox(access), enabled = true)
         } catch (error: CancellationException) {
             throw error
+        } catch (_: PaymentInboxAccessDenied) {
+            paymentInbox.clearAccess(wallet, family)
+            publishInbox(wallet, family, emptyList(), enabled = false)
         } catch (_: Exception) {
             publishInbox(wallet, family, emptyList(), enabled = true, unavailable = true)
         } finally {
@@ -828,20 +839,47 @@ class MainViewModel(application: Application, private val savedState: SavedState
         _uiState.update { it.copy(alertsEnabled = enabled) }
     }
 
-    fun beginAlertPermission(): Boolean {
+    fun setPaymentRequestAlerts(host: ComponentActivity, enabled: Boolean) {
+        val state = _uiState.value
+        val family = state.family ?: return
+        val wallet = state.address ?: return
+        if (!state.admin) return
+        if (!enabled) {
+            PaymentInboxAlerts.disable(getApplication(), family)
+            _uiState.update { if (it.isInboxFor(wallet, family)) it.copy(paymentRequestAlertsEnabled = false) else it }
+            return
+        }
+        host.lifecycleScope.launch {
+            perform {
+                val unsigned = InboxAccess.forNotifications(family, wallet)
+                val message = unsigned.message()
+                val signed = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                val access = unsigned.copy(signature = Base58.encodeToString(walletMessageSignature(message, signed)))
+                api.pendingPaymentAlertIds(access)
+                if (_uiState.value.isInboxFor(wallet, family)) {
+                    PaymentInboxAlerts.enable(getApplication(), access)
+                    _uiState.update { it.copy(paymentRequestAlertsEnabled = true) }
+                }
+            }
+        }
+    }
+
+    fun beginAlertPermission(paymentRequests: Boolean = false): Boolean {
         val state = _uiState.value
         val family = state.family ?: return false
         val wallet = state.address ?: return false
         if (!state.admin) return false
-        pendingAlertPermission = wallet to family
+        pendingAlertPermission = AlertPermissionRequest(wallet, family, paymentRequests)
         return true
     }
 
-    fun finishAlertPermission(granted: Boolean) {
-        val (wallet, family) = pendingAlertPermission ?: return
+    fun finishAlertPermission(host: ComponentActivity, granted: Boolean) {
+        val (wallet, family, paymentRequests) = pendingAlertPermission ?: return
         pendingAlertPermission = null
         val state = _uiState.value
-        if (granted && state.address == wallet && state.family == family) setAlerts(true)
+        if (granted && state.isInboxFor(wallet, family)) {
+            if (paymentRequests) setPaymentRequestAlerts(host, true) else setAlerts(true)
+        }
     }
 
     fun clearAlertPage() = _uiState.update { it.copy(alertPage = null) }
@@ -862,6 +900,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 allowancePaymentFailure = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
                 sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
+                paymentRequestAlertsEnabled = false,
                 sentPaymentRequests = address?.let { sentPayments.list(wallet, it) }.orEmpty(), sentPaymentCheck = null,
                 approvalToShare = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(address),
                 budgetRevision = sharedBudget?.revision ?: 0,
@@ -921,6 +960,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 check(_uiState.value.address == wallet && _uiState.value.family == family) { "The selected vault changed." }
                 families.archive(wallet, family)
                 FamilyAlerts.setEnabled(getApplication(), family, null)
+                PaymentInboxAlerts.disable(getApplication(), family)
                 showFamily(wallet, null)
                 _uiState.update { it.copy(message = "Vault archived on this device.") }
                 refresh()
@@ -1144,6 +1184,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
 private const val PendingLinkKey = "pending-family-link"
 private data class LinkAttempt(val request: IncomingLink, val wallet: String, val family: String?)
+private data class AlertPermissionRequest(val wallet: String, val family: String, val paymentRequests: Boolean)
 
 private fun JSONArray.strings() = (0 until length()).map(::getString)
 private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)

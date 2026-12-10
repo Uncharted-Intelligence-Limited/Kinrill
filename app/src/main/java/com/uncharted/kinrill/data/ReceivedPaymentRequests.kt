@@ -25,12 +25,13 @@ internal class ReceivedPaymentRequests(private val preferences: SharedPreference
                 ReceivedPaymentRequest(key.removePrefix(prefix), approval)
             }.getOrNull()
         }
-        val visible = shared.filter { entry ->
-            entry.approval.family == family && preferences.getString(key(wallet, family, entry.id), null) != Handled &&
-                !preferences.getBoolean(dismissedKey(wallet, family, entry.id), false)
-        }
+        val visible = shared.filter { entry -> entry.approval.family == family && !isHidden(wallet, family, entry.id) }
         return (local + visible).distinctBy { it.id }.sortedWith(compareBy({ it.approval.expires }, { it.id }))
     }
+
+    fun isHidden(wallet: String, family: String, id: String) =
+        preferences.getString(key(wallet, family, id), null) == Handled ||
+            preferences.getBoolean(dismissedKey(wallet, family, id), false)
 
     fun remove(wallet: String, family: String, id: String, shared: Boolean = false) {
         preferences.edit().remove(key(wallet, family, id)).apply {
@@ -46,13 +47,14 @@ internal class ReceivedPaymentRequests(private val preferences: SharedPreference
         val key = accessKey(wallet, family)
         val stored = preferences.getString(key, null) ?: return null
         val access = runCatching { InboxAccess.fromJson(JSONObject(stored)) }.getOrNull()?.takeIf {
-            it.wallet == wallet && it.family == family && it.expires > System.currentTimeMillis() / 1000
+            !it.notificationsOnly && it.wallet == wallet && it.family == family && it.expires > System.currentTimeMillis() / 1000
         }
         if (access == null) preferences.edit().remove(key).apply()
         return access
     }
 
     fun saveAccess(access: InboxAccess) {
+        require(!access.notificationsOnly)
         preferences.edit().putString(accessKey(access.wallet, access.family), access.toJson().toString()).apply()
     }
 

@@ -72,15 +72,23 @@ data class SentPaymentRequest(val id: String, val approval: PaymentApproval, val
 
 internal data class InboxAccess(
     val family: String, val wallet: String, val expires: Long = System.currentTimeMillis() / 1000 + 3_600, val signature: String = "",
+    val notificationsOnly: Boolean = false,
 ) {
-    fun message() = listOf("Kinrill family inbox access v1", Devnet, family, wallet, expires.toString(), "Read family payment requests only.")
-        .joinToString("\n").encodeToByteArray()
+    fun message(): ByteArray {
+        val label = if (notificationsOnly) "Kinrill payment request alerts v1" else "Kinrill family inbox access v1"
+        val scope = if (notificationsOnly) "Read pending payment request identifiers only." else "Read family payment requests only."
+        return listOf(label, Devnet, family, wallet, expires.toString(), scope).joinToString("\n").encodeToByteArray()
+    }
 
     fun toJson() = JSONObject().put("family", family).put("wallet", wallet).put("expires", expires.toString()).put("signature", signature)
+        .put("notificationsOnly", notificationsOnly)
 
     companion object {
+        fun forNotifications(family: String, wallet: String) =
+            InboxAccess(family, wallet, System.currentTimeMillis() / 1000 + 7 * 86_400, notificationsOnly = true)
+
         fun fromJson(value: JSONObject) = InboxAccess(value.getString("family"), value.getString("wallet"),
-            value.getString("expires").toLong(), value.getString("signature"))
+            value.getString("expires").toLong(), value.getString("signature"), value.optBoolean("notificationsOnly"))
     }
 }
 

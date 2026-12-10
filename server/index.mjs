@@ -108,17 +108,19 @@ createServer(async (request, response) => {
         { message: error instanceof Error ? error.message : 'The family budget could not be saved.' })
     }
   }
-  if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/inbox'].includes(path) && request.method === 'POST') {
+  if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/inbox', '/api/approval/notifications'].includes(path) &&
+      request.method === 'POST') {
+    const { ApprovalAccessDenied, approvalStatus, publishApproval, readApprovalInbox, readApprovalNotifications, verifyApproval } = await import('./approval.mjs')
     try {
       const { verifyDevnet } = await import('./chain/transactions.ts')
-      const { approvalStatus, publishApproval, readApprovalInbox, verifyApproval } = await import('./approval.mjs')
       await verifyDevnet()
       const payload = await readJson(request)
       const actions = { '/api/approval/verify': verifyApproval, '/api/approval/status': approvalStatus,
-        '/api/approval/publish': publishApproval, '/api/approval/inbox': readApprovalInbox }
+        '/api/approval/publish': publishApproval, '/api/approval/inbox': readApprovalInbox, '/api/approval/notifications': readApprovalNotifications }
       return json(response, 200, await actions[path](payload))
     } catch (error) {
-      return json(response, 422, { message: error instanceof Error ? error.message : 'Invalid approval request.' })
+      return json(response, error instanceof ApprovalAccessDenied ? 403 : 422,
+        { message: error instanceof Error ? error.message : 'Invalid approval request.' })
     }
   }
   if (path.startsWith('/api/kamino/')) {
