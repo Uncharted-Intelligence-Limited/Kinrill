@@ -60,7 +60,7 @@ NO_DNA=1 solana --url devnet program dump SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj
 KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" node --test server/test/squads-svm.test.mjs
 ```
 
-The optional Kamino test loads the deployed KLend and Farms programs alongside Squads V4. It reads public Devnet reserve and oracle accounts and creates a synthetic family in LiteSVM. It checks the Savings vault's USDC deposit and redemption. It then posts SOL collateral, borrows USDC, moves the proceeds to Spending and pays a recipient from a member wallet. The program rejects a second payment after the allowance runs out. The suite verifies that a member can contribute USDC toward repayment and that the family can repay the full debt and release its collateral. Each step uses the application's transaction preparation path and applies only the simulated local state. It requires a usable Devnet market with current oracle data and available borrow liquidity.
+The optional Kamino test loads the deployed KLend and Farms programs alongside Squads V4. It reads public Devnet reserve and oracle accounts and creates a synthetic family in LiteSVM. It checks the Savings vault's USDC deposit and partial and full redemptions. It then posts SOL collateral, borrows USDC, moves the proceeds to Spending and pays a recipient from a member wallet. The program rejects a second payment after the allowance runs out. The suite verifies that a member can contribute USDC toward repayment and that the family can repay the full debt and release collateral in parts or all at once. Each step uses the application's transaction preparation path and applies only the simulated local state. It requires a usable Devnet market with current oracle data and available borrow liquidity.
 
 ```sh
 NO_DNA=1 solana --url devnet program dump KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD "$kinrill_fixture_dir/kamino-klend.so"
@@ -70,6 +70,8 @@ KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" \
   KINRILL_FARMS_PROGRAM="$kinrill_fixture_dir/kamino-farms.so" \
   node --test server/test/*.test.mjs
 ```
+
+Android's unit tests feed the unsigned transactions accepted by those simulations to the same Kotlin verifier the app runs before wallet signing. To regenerate the Android fixture, add `KINRILL_WALLET_REVIEW_FIXTURE=app/src/test/resources/kamino-wallet-review.tsv` to the command above. Then run `./gradlew :app:testDebugUnitTest`.
 
 After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import test from 'node:test'
 import { address } from '@solana/kit'
 import { AccountLayout, AccountState, NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
@@ -21,6 +21,11 @@ const familyKey = new PublicKey(new Uint8Array(32).fill(145))
 const [family, familyBump] = squads.getMultisigPda({ createKey: familyKey })
 const usdc = new PublicKey(USDC_MINT)
 const all = (1n << 64n) - 1n
+const walletFixturePath = process.env.KINRILL_WALLET_REVIEW_FIXTURE
+const walletFixtureColumns = [
+  'action', 'wallet', 'family', 'transaction', 'feeLamports', 'minContextSlot', 'lastValidBlockHeight', 'proposalIndex',
+  'amount', 'vault', 'index', 'market', 'member', 'recipient', 'recipients', 'period', 'activeAllowance',
+]
 
 function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), lamports) {
   runtime.setAccount({
@@ -80,28 +85,45 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   const tokens = (key) => AccountLayout.decode(Buffer.from(account(key).data)).amount
   const positions = () => getKaminoPositions(family.toBase58())
   const action = { family: family.toBase58(), wallet: owner.toBase58() }
-  let index = 0
-  async function submitProposal(fields) {
-    const proposal = await prepareFamilyAction({ ...action, ...fields })
-    assert.equal(proposal.cluster, 'solana:devnet')
-    assert.equal(proposal.proposalIndex, String(++index))
-    sim.adoptSimulation()
-    await prepareFamilyAction({ ...action, kind: 'execute', index: proposal.proposalIndex })
-    sim.adoptSimulation()
-  }
-  const execute = (operation, amount) => submitProposal({ kind: 'kamino', operation, amount: String(amount) })
-
+  const walletReviews = []
   t.diagnostic(`Devnet clock slot ${sim.slot}`)
   const initial = await positions()
   assert.deepEqual([initial.supplied, initial.collateral, initial.debt], ['0', '0', '0'])
 
-  await t.test('deposit and full redemption reconcile the Savings vault and Kamino obligation', async () => {
+  async function prepareReview(fields, activeAllowance) {
+    const input = { ...action, ...fields }
+    const prepared = await prepareFamilyAction(input)
+    if (walletFixturePath) {
+      const reviewAction = input.operation ?? input.kind
+      walletReviews.push({ ...prepared, ...input, action: reviewAction, market: input.operation ? initial.market : undefined, activeAllowance })
+    }
+    return prepared
+  }
+
+  let index = 0
+  async function submitProposal(fields) {
+    const proposal = await prepareReview(fields)
+    assert.equal(proposal.cluster, 'solana:devnet')
+    assert.equal(proposal.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    await prepareReview({ kind: 'execute', index: proposal.proposalIndex })
+    sim.adoptSimulation()
+  }
+  const execute = (operation, amount) => submitProposal({ kind: 'kamino', operation, amount: String(amount) })
+
+  await t.test('deposit and partial and full redemptions reconcile the Savings vault', async () => {
     const deposit = 250_000n
     await execute('supply', deposit)
     assert.equal(tokens(savingsUsdc), 1_000_000n - deposit)
     const supplied = await positions()
     assert.ok(BigInt(supplied.supplied) >= deposit - 2n, `Unexpected supplied amount ${supplied.supplied}`)
     assert.equal(supplied.debt, '0')
+
+    await execute('redeem', 100_000n)
+    const partial = await positions()
+    const remaining = BigInt(partial.supplied)
+    assert.ok(remaining >= 149_998n && remaining <= 150_002n)
+    assert.ok(tokens(savingsUsdc) >= 849_998n && tokens(savingsUsdc) <= 850_002n)
 
     await execute('redeem', all)
     const redeemed = await positions()
@@ -130,13 +152,14 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.equal(tokens(creditUsdc), 0n)
     assert.equal(tokens(getUsdcAccount(spending)), proceeds)
     const allowance = proceeds / 2n
-    await prepareFamilyAction({ ...action, kind: 'limit', member: member.toBase58(), recipients: [merchant.toBase58()],
+    await prepareReview({ kind: 'limit', member: member.toBase58(), recipients: [merchant.toBase58()],
       period: 'Month', amount: String(allowance) })
     sim.adoptSimulation()
     index += 1
 
-    const payment = { ...action, wallet: member.toBase58(), kind: 'pay', recipient: merchant.toBase58() }
-    const paid = await prepareFamilyAction({ ...payment, amount: String(allowance) })
+    const payment = { wallet: member.toBase58(), kind: 'pay', recipient: merchant.toBase58() }
+    const beforePayment = await getFamily(action.family)
+    const paid = await prepareReview({ ...payment, amount: String(allowance) }, beforePayment.limits[0].address)
     assert.equal(paid.feePayer, member.toBase58())
     assert.equal(paid.remainingAfter, '0')
     sim.adoptSimulation()
@@ -144,10 +167,10 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     const afterPayment = await getFamily(action.family)
     assert.equal(afterPayment.spending, proceeds - allowance)
     assert.equal(afterPayment.limits[0].remaining, 0n)
-    await assert.rejects(prepareFamilyAction({ ...payment, amount: '1' }), /Devnet rejected.*spending limit/i)
+    await assert.rejects(prepareFamilyAction({ ...action, ...payment, amount: '1' }), /Devnet rejected.*spending limit/i)
     assert.equal(tokens(getUsdcAccount(merchant)), allowance)
 
-    await prepareFamilyAction({ ...action, kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '100000' })
+    await prepareReview({ kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '100000' })
     sim.adoptSimulation()
     assert.equal(tokens(creditUsdc), 100_000n)
     await execute('repay', all)
@@ -155,11 +178,27 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.ok(tokens(creditUsdc) <= 100_000n - borrow)
 
     const solBeforeRelease = account(credit).lamports
+    const ataRent = account(creditWsol).lamports
+    await execute('release', 5_000_000n)
+    const partial = await positions()
+    const remaining = BigInt(partial.collateral)
+    assert.ok(remaining >= 14_999_998n && remaining <= 15_000_002n)
+    assert.ok(account(credit).lamports >= solBeforeRelease + ataRent + 4_999_998n)
+    assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
+
+    const solBeforeFullRelease = account(credit).lamports
     await execute('release', all)
     const released = await positions()
     assert.equal(released.collateral, '0')
     assert.equal(released.debt, '0')
-    assert.ok(account(credit).lamports >= solBeforeRelease + collateral - 2n)
+    assert.ok(account(credit).lamports >= solBeforeFullRelease + remaining - 2n)
     assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
   })
+
+  if (walletFixturePath) {
+    assert.equal(walletReviews.length, 21, 'The Android fixture requires every accepted transaction in the scenario.')
+    const records = walletReviews.map((review) => walletFixtureColumns.map((key) => review[key] ?? '-').join('\t'))
+    await writeFile(walletFixturePath, [`# Unsigned transactions accepted by the Devnet program simulations at slot ${sim.slot}.`,
+      walletFixtureColumns.join('\t'), ...records, ''].join('\n'))
+  }
 })
