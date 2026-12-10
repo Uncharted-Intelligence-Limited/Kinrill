@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import kamino from '@kamino-finance/klend-sdk'
-import { getBase58Encoder } from '@solana/kit'
+import { createSolanaRpc, getBase58Encoder } from '@solana/kit'
 import { TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
 import { PublicKey } from '@solana/web3.js'
 import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta } from '@solana/web3.js'
@@ -9,6 +9,7 @@ import { connection } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 const base58 = getBase58Encoder()
+const rpc = createSolanaRpc(connection.rpcEndpoint)
 const kaminoProgram = new PublicKey(kamino.PROGRAM_ID)
 const obligationType = new kamino.VanillaObligation(kamino.PROGRAM_ID)
 
@@ -83,7 +84,9 @@ export function calculateSavingsEarnings(events: SavingsEvent[], snapshot: { cas
     cash = after
   }
   if (cash !== snapshot.cash || shares !== snapshot.shares) return unavailable
-  return { complete: true, available: unshared, realized, shared, principal, receipts: receipts.slice(-20).reverse() }
+  const netAfterSharing = realized - shared
+  const available = unshared < netAfterSharing ? unshared : netAfterSharing
+  return { complete: true, available: available < 0n ? 0n : available, realized, shared, principal, receipts: receipts.slice(-20).reverse() }
 }
 
 type TokenTransferInfo = {
@@ -188,8 +191,8 @@ export async function loadSavingsEarnings(multisig: PublicKey, market: string, r
   if (balanceEntries.length >= limit || positionEntries.length >= limit ||
       [...seen.values()].some(({ slot }) => slot > context.slot)) return unavailable
   const entries = [...seen.values()].filter(({ err }) => !err).sort((left, right) => right.slot - left.slot)
-  const events: SavingsEvent[] = []
   try {
+    const eventsBySlot = new Map<number, SavingsEvent[]>()
     for (let offset = 0; offset < entries.length; offset += 4) {
       const batch = entries.slice(offset, offset + 4)
       const details = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
@@ -199,10 +202,31 @@ export async function loadSavingsEarnings(multisig: PublicKey, market: string, r
         const transaction = details[index]
         if (!transaction || transaction.slot !== entry.slot) return unavailable
         const event = savingsEvent(entry, transaction, { owner, obligation, liquidity, spending, market, reserve })
-        if (event) events.push(event)
+        if (!event) continue
+        const group = eventsBySlot.get(entry.slot)
+        if (group) group.push(event)
+        else eventsBySlot.set(entry.slot, [event])
       }
     }
-    return calculateSavingsEarnings(events.reverse(), { cash, shares })
+    const ordered: SavingsEvent[] = []
+    for (const [slot, events] of [...eventsBySlot].reverse()) {
+      if (events.length === 1) {
+        ordered.push(events[0])
+        continue
+      }
+      // The address indexes can return different orders for transactions in the same block.
+      const block = await rpc.getBlock(BigInt(slot), { commitment: 'confirmed', transactionDetails: 'signatures', rewards: false }).send()
+      if (!block) return unavailable
+      const unmatched = new Map(events.map((event) => [event.signature, event]))
+      for (const signature of block.signatures) {
+        const event = unmatched.get(signature)
+        if (!event) continue
+        ordered.push(event)
+        unmatched.delete(signature)
+      }
+      if (unmatched.size) return unavailable
+    }
+    return calculateSavingsEarnings(ordered, { cash, shares })
   } catch {
     return unavailable
   }

@@ -713,6 +713,13 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Share earnings").performScrollTo().assertIsNotEnabled()
 
         compose.runOnIdle {
+            state.value = state.value.copy(earnings = earnings.copy(complete = true, available = BigInteger.ZERO, realized = (-250_000).toBigInteger()))
+        }
+        compose.onNodeWithText("Net realized earnings").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("-0.25 USDC").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Share earnings").performScrollTo().assertIsNotEnabled()
+
+        compose.runOnIdle {
             val amount = BigInteger.valueOf(250_000)
             state.value = state.value.copy(earnings = earnings.copy(complete = true, available = amount, realized = amount))
         }

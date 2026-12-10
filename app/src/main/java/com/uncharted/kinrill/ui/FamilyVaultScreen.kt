@@ -836,7 +836,7 @@ private fun SavingsHistory(
             earnings == null -> Text("Checking savings history…", color = muted)
             !earnings.complete -> Text("Savings history could not be verified. Refresh before sharing earnings.", color = muted)
             else -> {
-                Metric("Realized earnings", earnings.realized?.let(::usdc) ?: "—")
+                Metric("Net realized earnings", earnings.realized?.let(::usdc) ?: "—")
                 earnings.shared?.let { Metric("Earnings moved to Spending", usdc(it)) }
                 Metric("Redeemed earnings available to share", earnings.available?.let(::usdc) ?: "—")
                 Metric("Principal still supplied", earnings.principal?.let(::usdc) ?: "—")
