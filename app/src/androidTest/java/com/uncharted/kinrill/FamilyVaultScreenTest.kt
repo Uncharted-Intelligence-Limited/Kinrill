@@ -2,6 +2,8 @@ package com.uncharted.kinrill
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -18,6 +20,8 @@ import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyReceipt
+import com.uncharted.kinrill.domain.DevnetUsdcMint
+import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
@@ -206,6 +210,21 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Review", substring = false).performClick()
         compose.runOnIdle {
             assertEquals(FamilyAction.DirectPay to mapOf("recipient" to recipient, "amount" to "1.25"), review)
+        }
+    }
+
+    @Test
+    fun staticSolanaPayCodeKeepsTheScannedMemberPaymentFixed() {
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val link = IncomingLink.parse("solana:$recipient?spl-token=$DevnetUsdcMint&amount=2.50&label=Corner%20Store") as IncomingLink.Code
+        state.value = WalletUiState(address = "member", family = "family", incoming = link.link)
+        openScreen()
+        compose.onNodeWithText("Corner Store", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Recipient wallet").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        compose.onNodeWithText("Amount in USDC").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Pay to mapOf("recipient" to recipient, "amount" to "2.50"), review)
         }
     }
 

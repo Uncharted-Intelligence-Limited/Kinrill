@@ -127,6 +127,7 @@ fun FamilyVaultScreen(
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
+    var merchantNote by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var vault by rememberSaveable { mutableStateOf("spending") }
     var qr by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -136,11 +137,17 @@ fun FamilyVaultScreen(
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
-    fun openAction(kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false) {
+    fun openAction(
+        kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
+        merchant: FamilyLink.MerchantDetails? = null,
+    ) {
         action = kind
         approvalOnly = request
         seedAddress = address
         seedAmount = amount
+        merchantNote = merchant?.let {
+            listOfNotNull("Solana Pay QR · Devnet USDC", it.label, it.message).joinToString("\n")
+        }
         vault = target
     }
     LaunchedEffect(state.incoming) {
@@ -150,6 +157,7 @@ fun FamilyVaultScreen(
                 FamilyLink.Kind.Member -> openAction(FamilyAction.Limit, address = link.address)
                 FamilyLink.Kind.Pay -> openAction(
                     if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay, address = link.address, amount = link.amount.orEmpty(),
+                    merchant = link.merchant,
                 )
                 FamilyLink.Kind.Family -> Unit
             }
@@ -400,7 +408,7 @@ fun FamilyVaultScreen(
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
         AlertDialog(
             onDismissRequest = { input = null },
-            title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "Kinrill code"; Input.Request -> "Payment request QR" }) },
+            title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "Open QR code"; Input.Request -> "Payment request QR" }) },
             text = {
                 if (type == Input.Wallet) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -447,7 +455,7 @@ fun FamilyVaultScreen(
     }
 
     action?.let { kind ->
-        ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly,
+        ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
             onRequestApproval = if (kind == FamilyAction.Pay && !state.admin && !approvalOnly) ({ values ->
                 action = null
                 onRequestApproval(values)
@@ -926,6 +934,7 @@ private fun ActionDialog(
     initialAmount: String,
     onDismiss: () -> Unit,
     approvalOnly: Boolean,
+    merchantNote: String?,
     onRequestApproval: ((Map<String, String>) -> Unit)? = null,
     onSubmit: (Map<String, String>) -> Unit,
 ) {
@@ -943,8 +952,10 @@ private fun ActionDialog(
         title = { Text(if (approvalOnly) "Request administrator payment" else action.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                merchantNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 if (payment || isLimit || isAdministrator) OutlinedTextField(address, { address = it },
-                    label = { Text(if (isAdministrator) "Co-admin wallet" else if (isLimit) "Member wallet" else "Recipient wallet") }, singleLine = true)
+                    label = { Text(if (isAdministrator) "Co-admin wallet" else if (isLimit) "Member wallet" else "Recipient wallet") },
+                    singleLine = true, readOnly = merchantNote != null)
                 if (isLimit) {
                     OutlinedTextField(recipients, { recipients = it }, label = { Text("Approved recipient wallets") },
                         supportingText = { Text("Separate addresses with a comma.") })
@@ -954,7 +965,8 @@ private fun ActionDialog(
                         }
                     }
                 }
-                if (!isAdministrator) OutlinedTextField(amount, { amount = it }, label = { Text(if (nativeSol) "Amount in SOL" else "Amount in USDC") }, singleLine = true)
+                if (!isAdministrator) OutlinedTextField(amount, { amount = it }, label = { Text(if (nativeSol) "Amount in SOL" else "Amount in USDC") },
+                    singleLine = true, readOnly = merchantNote != null && initialAmount.isNotEmpty())
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
                 if (onRequestApproval != null) OutlinedButton(enabled = address.isNotBlank() && amount.isNotBlank(),
                     onClick = { onRequestApproval(mapOf("amount" to amount, "recipient" to address)) }) { Text("Request administrator payment") }

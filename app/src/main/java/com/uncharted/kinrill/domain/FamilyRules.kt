@@ -86,8 +86,15 @@ fun calculateCoverage(
     return BudgetCoverage(net, months, gap)
 }
 
-data class FamilyLink(val kind: Kind, val address: String, val amount: String? = null) {
+data class FamilyLink(
+    val kind: Kind,
+    val address: String,
+    val amount: String? = null,
+    val merchant: MerchantDetails? = null,
+) {
     enum class Kind(val segment: String) { Member("member"), Family("family"), Pay("pay") }
+
+    data class MerchantDetails(val label: String?, val message: String?)
 
     fun encode(): String {
         require(addressPattern.matches(address)) { "Enter a Solana wallet address." }

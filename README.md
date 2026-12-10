@@ -59,6 +59,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 
 Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. Switching to another authorized wallet rechecks an invitation or approval request that could not open with the previous wallet.
 
+Scan or paste a static Solana Pay transfer QR for Circle Devnet USDC to fill the recipient and any requested amount. Kinrill keeps the scanned values fixed and routes the payment through the family vault with its existing allowance or administrator approval rules. If the code has no amount, the payer enters it before review. For checkout codes that need merchant reconciliation, use the merchant's supported wallet. Kinrill rejects reference, memo, redirect and hosted transaction requests.
+
 Administrators have the family dashboard, Earn, Credit, Family and Activity. An allowance holder sees their allowance, a QR payment shortcut, payment requests and recent confirmed payments. The member activity view searches that wallet's recent transactions for receipts related to the selected family. Members can contribute USDC to the Credit vault without taking out or managing a loan. The account data on Devnet is public.
 
 ## How CoinGecko is used
