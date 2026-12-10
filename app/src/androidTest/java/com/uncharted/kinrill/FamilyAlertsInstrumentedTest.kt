@@ -1,0 +1,151 @@
+package com.uncharted.kinrill
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.funkatronics.encoders.Base58
+import com.uncharted.kinrill.data.FamilyAlertWorker
+import com.uncharted.kinrill.data.FamilyAlerts
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.URI
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+@RunWith(AndroidJUnit4::class)
+class FamilyAlertsInstrumentedTest {
+    @Test
+    fun workManagerPostsIndependentAlertsDeduplicatesAndRearmsThem() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("kinrillAlertVerification") == "true")
+        val endpoint = URI(BuildConfig.API_URL)
+        require(endpoint.scheme == "http" && endpoint.host == "127.0.0.1" && endpoint.port > 0)
+        val context = instrumentation.targetContext
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        assertTrue("Allow notifications on the dedicated test emulator", notifications.areNotificationsEnabled())
+        val work = WorkManager.getInstance(context)
+        val family = Base58.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
+        val preferences = context.getSharedPreferences("familyvault", Context.MODE_PRIVATE)
+        val monthly = "Monthly spending reached the plan"
+        val collateral = "Collateral buffer is low"
+        val reserves = "Family reserves cover less than one month"
+        fun familyNotifications() = notifications.activeNotifications.filter { it.tag == family }
+        fun titles() = familyNotifications().map { it.notification.extras.getString(Notification.EXTRA_TITLE) }.toSet()
+        fun clearVisibleAlerts() = familyNotifications().forEach { notifications.cancel(it.tag, it.id) }
+        fun checkAgain() {
+            val request = OneTimeWorkRequestBuilder<FamilyAlertWorker>().setInputData(workDataOf("family" to family)).build()
+            try {
+                work.enqueue(request).result.get(5, TimeUnit.SECONDS)
+                await("one-time alert evaluation") { work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state?.isFinished == true }
+                assertEquals(WorkInfo.State.SUCCEEDED, work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state)
+            } finally {
+                work.cancelWorkById(request.id)
+            }
+        }
+
+        AlertApi(endpoint.port).use { api ->
+            try {
+                preferences.edit().putString("budget:$family", "300000000").commit()
+                FamilyAlerts.setEnabled(context, family, true)
+                await("three separate Android notifications") {
+                    titles() == setOf(monthly, collateral, reserves) && preferences.getString("risk:$family", null) == "1:1"
+                }
+                val periodicId = work.getWorkInfosForUniqueWork("alerts:$family").get(2, TimeUnit.SECONDS).single().id
+                assertEquals(3, familyNotifications().size)
+                clearVisibleAlerts()
+                checkAgain()
+                assertTrue("The same budget period and risk states should stay quiet", familyNotifications().isEmpty())
+
+                api.monthStart += 31 * 86_400
+                checkAgain()
+                assertEquals(setOf(monthly), titles())
+                clearVisibleAlerts()
+
+                api.atRisk = false
+                checkAgain()
+                assertTrue(familyNotifications().isEmpty())
+                api.atRisk = true
+                checkAgain()
+                assertEquals(setOf(collateral, reserves), titles())
+
+                FamilyAlerts.setEnabled(context, family, false)
+                await("the family's work to cancel and notifications to clear") {
+                    familyNotifications().isEmpty() && work.getWorkInfoById(periodicId).get(2, TimeUnit.SECONDS)?.state == WorkInfo.State.CANCELLED
+                }
+                checkAgain()
+                assertTrue("A disabled family should stay quiet", familyNotifications().isEmpty())
+            } finally {
+                FamilyAlerts.setEnabled(context, family, false)
+                preferences.edit().remove("alerts:$family").remove("budget:$family").remove("risk:$family")
+                    .remove("budget-alert:$family").commit()
+            }
+        }
+    }
+
+    private fun await(description: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 20_000
+        while (!condition()) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting for $description." }
+            SystemClock.sleep(100)
+        }
+    }
+
+    private class AlertApi(port: Int) : AutoCloseable {
+        private val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
+        @Volatile var monthStart = 1_796_083_200L
+        @Volatile var atRisk = true
+
+        private val listener = thread(isDaemon = true, name = "Kinrill alert fixture") {
+            while (!server.isClosed) {
+                val client = try {
+                    server.accept()
+                } catch (error: SocketException) {
+                    if (server.isClosed) break else throw error
+                }
+                client.use(::respond)
+            }
+        }
+
+        private fun respond(socket: Socket) {
+            socket.soTimeout = 2_000
+            val request = socket.getInputStream().bufferedReader()
+            val path = request.readLine()?.split(' ', limit = 3)?.getOrNull(1)?.substringBefore('?') ?: return
+            var header = request.readLine()
+            while (!header.isNullOrEmpty()) header = request.readLine()
+            val response = when (path) {
+                "/api/budget" -> """{"startsAt":$monthStart,"spend":"300000000"}"""
+                "/api/kamino/positions" -> """{"debt":"${if (atRisk) 200_000_000 else 0}","protocolLtv":0.75,
+                    "liquidationLtv":0.8,"oraclePrices":{},"collateral":"0","supplied":"0"}"""
+                "/api/family" -> """{"spending":"${if (atRisk) 100_000_000 else 500_000_000}","savings":"0","credit":"0","liquidSol":"0"}"""
+                "/api/quotes" -> """{"quotes":[{"asset":"USDC","usd":"1","updatedAt":${System.currentTimeMillis()}}],"stale":false}"""
+                else -> null
+            }
+            val body = response ?: "{}"
+            val status = if (response == null) "404 Not Found" else "200 OK"
+            socket.getOutputStream().apply {
+                write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".encodeToByteArray())
+                flush()
+            }
+        }
+
+        override fun close() {
+            server.close()
+            listener.join(3_000)
+        }
+    }
+}

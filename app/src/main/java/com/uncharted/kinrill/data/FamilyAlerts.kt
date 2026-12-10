@@ -29,6 +29,9 @@ import java.util.concurrent.TimeUnit
 
 private const val channelId = "familyvault-balances"
 private const val preferencesId = "familyvault"
+private const val monthlySpendingId = 1
+private const val creditRiskId = 2
+private const val reserveCoverageId = 3
 
 object FamilyAlerts {
     fun setEnabled(context: Context, family: String, enabled: Boolean) {
@@ -40,7 +43,13 @@ object FamilyAlerts {
             val request = PeriodicWorkRequestBuilder<FamilyAlertWorker>(1, TimeUnit.HOURS)
                 .setConstraints(connection).setInputData(workDataOf("family" to family)).build()
             manager.enqueueUniquePeriodicWork("alerts:$family", ExistingPeriodicWorkPolicy.UPDATE, request)
-        } else manager.cancelUniqueWork("alerts:$family")
+        } else {
+            manager.cancelUniqueWork("alerts:$family")
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            for (id in monthlySpendingId..reserveCoverageId) notifications.cancel(family, id)
+            notifications.cancel(family.hashCode())
+            notifications.cancel("budget-alert:$family".hashCode())
+        }
     }
 }
 
@@ -67,16 +76,16 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
             fun saveRisks(credit: Boolean, budget: Boolean) {
                 prefs.edit().putString("risk:$family", "${if (credit) 1 else 0}:${if (budget) 1 else 0}").apply()
             }
-            val creditChanged = creditRisk == true && !hadCreditRisk
-            if (creditChanged) notify(family, "Collateral buffer is low", "Open Kinrill to review the Kamino position.")
-            if (creditRisk != null) saveRisks(creditRisk, hadBudgetRisk)
+            val creditAlert = creditRisk != true || hadCreditRisk || postNotification(prefs, family, creditRiskId,
+                "Collateral buffer is low", "Open Kinrill to review the Kamino position.")
+            val savedCreditRisk = creditRisk?.takeIf { creditAlert } ?: hadCreditRisk
+            if (creditRisk != null) saveRisks(savedCreditRisk, hadBudgetRisk)
 
             val budgetRisk = checkBudget(api, family, prefs, debt, positions.getString("supplied").toBigInteger(),
                 positions.getString("collateral").toBigInteger())
-            if (budgetRisk == true && !hadBudgetRisk && !creditChanged) {
-                notify(family, "Family reserves cover less than one month", "Coverage uses CoinGecko reference prices.")
-            }
-            if (budgetRisk != null) saveRisks(creditRisk ?: hadCreditRisk, budgetRisk)
+            val reserveAlert = budgetRisk != true || hadBudgetRisk || postNotification(prefs, family, reserveCoverageId,
+                "Family reserves cover less than one month", "Coverage uses CoinGecko reference prices.")
+            if (budgetRisk != null && reserveAlert) saveRisks(savedCreditRisk, budgetRisk)
             if (creditRisk == null || budgetRisk == null) Result.retry() else Result.success()
         } catch (error: CancellationException) {
             throw error
@@ -95,8 +104,9 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         } ?: return
         val key = "budget-alert:$family"
         if (monthly.spend < prefs.monthlyBudget(family) || prefs.getLong(key, 0) == monthly.startsAt) return
-        notify(family, "Monthly spending reached the plan", "Open Kinrill to review confirmed payments.", key.hashCode())
-        prefs.edit().putLong(key, monthly.startsAt).apply()
+        if (postNotification(prefs, family, monthlySpendingId, "Monthly spending reached the plan", "Open Kinrill to review confirmed payments.")) {
+            prefs.edit().putLong(key, monthly.startsAt).apply()
+        }
     }
 
     private suspend fun checkBudget(
@@ -118,9 +128,11 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
     private fun hasPermission() = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun notify(family: String, title: String, detail: String, notificationId: Int = family.hashCode()) {
+    private fun postNotification(prefs: SharedPreferences, family: String, id: Int, title: String, detail: String): Boolean {
+        if (!prefs.getBoolean("alerts:$family", false) || !hasPermission()) return false
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
+        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val open = Intent(applicationContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
             .setData(Uri.parse(FamilyLink(FamilyLink.Kind.Family, family).encode()))
         val pending = PendingIntent.getActivity(applicationContext, family.hashCode(), open,
@@ -129,6 +141,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
             .setContentText(detail)
             .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
-        if (hasPermission()) manager.notify(notificationId, alert)
+        manager.notify(family, id, alert)
+        return true
     }
 }
