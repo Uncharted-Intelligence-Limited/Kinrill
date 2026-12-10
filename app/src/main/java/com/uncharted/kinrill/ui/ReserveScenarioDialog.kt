@@ -35,6 +35,7 @@ import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.referenceMoneyFormatter
 import com.uncharted.kinrill.domain.ReservePortfolio
+import com.uncharted.kinrill.domain.SkrDecimals
 import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.formatAmount
@@ -63,8 +64,11 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
     val priceFormat = remember(code) { referenceMoneyFormatter(code, tokenPrice = true) }
     val holdings = state.reserveHoldings()
     val initialSol = if (state.liquidSol != null && state.collateral != null) holdings.getValue("SOL").stripTrailingZeros().toPlainString() else ""
-    val initialUsdc = if (state.spending != null && state.savingsSupplied != null) holdings.getValue("USDC").stripTrailingZeros().toPlainString() else ""
+    val initialUsdc = if (state.spending != null && state.savings != null && state.creditUsdc != null && state.savingsSupplied != null) {
+        holdings.getValue("USDC").stripTrailingZeros().toPlainString()
+    } else ""
     var sol by rememberSaveable { mutableStateOf(initialSol) }
+    var liquidSol by rememberSaveable { mutableStateOf(state.liquidSol?.toBigDecimal(SolDecimals)?.stripTrailingZeros()?.toPlainString() ?: "0") }
     var skr by rememberSaveable { mutableStateOf("0") }
     var totalUsdc by rememberSaveable { mutableStateOf(initialUsdc) }
     var spendableUsdc by rememberSaveable { mutableStateOf(state.spending?.toBigDecimal(UsdcDecimals)?.stripTrailingZeros()?.toPlainString().orEmpty()) }
@@ -80,12 +84,13 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
         val portfolio = ReservePortfolio(
             holdings = mapOf(
                 "SOL" to parseAmount(sol, SolDecimals, allowZero = true).toBigDecimal(SolDecimals),
-                "SKR" to parseAmount(skr, SolDecimals, allowZero = true).toBigDecimal(SolDecimals),
+                "SKR" to parseAmount(skr, SkrDecimals, allowZero = true).toBigDecimal(SkrDecimals),
                 "USDC" to cash.toBigDecimal(UsdcDecimals),
             ),
             spendableUsdc = spendable,
             monthlyUsdc = parseAmount(monthlyUsdc, UsdcDecimals),
             debtUsdc = parseAmount(debt, UsdcDecimals, allowZero = true),
+            liquidSol = parseAmount(liquidSol, SolDecimals, allowZero = true).toBigDecimal(SolDecimals),
         )
         portfolio to simulateReserve(portfolio, prices, mapOf(
             "SOL" to solPriceChange.value.roundToInt(),
@@ -97,7 +102,7 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
         title = { Text("Reserve scenario") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Explore how SOL and SKR prices affect your family’s monthly purchasing power.")
+                Text("Use mainnet prices to explore the purchasing power of Devnet and hypothetical balances.")
                 result.getOrNull()?.let { (portfolio, scenario) ->
                     Panel {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -112,10 +117,27 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
                 val scenario = result.getOrNull()?.second
                 ShockSlider("SOL", solPriceChange, scenario?.projectedPrices?.get("SOL")?.let(priceFormat::format))
                 ShockSlider("SKR", skrPriceChange, scenario?.projectedPrices?.get("SKR")?.let(priceFormat::format))
+                if (scenario != null && scenario.conversions.isNotEmpty()) Panel {
+                    Text("Conversion estimate", style = MaterialTheme.typography.titleMedium)
+                    if (quote?.stale == true) Text("Uses saved quotes", style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                    val gap = scenario.projected.spendingGap
+                    scenario.conversions.forEach { (asset, estimate) ->
+                        Text(if (estimate.usdcValue >= gap) {
+                            val units = estimate.neededUnits.stripTrailingZeros().toPlainString()
+                            "$units $asset to cover the gap"
+                        } else "${usdc(estimate.usdcValue)} from available $asset")
+                    }
+                    if (scenario.conversions.values.none { it.usdcValue >= gap }) scenario.gapAfterConversion?.let { remaining ->
+                        Text(if (remaining.signum() > 0) "${usdc(remaining)} still unfunded" else "Combined reserves cover the gap at these prices.",
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { editing = !editing }) { Text(if (editing) "Hide amounts" else "Edit amounts") }
                     TextButton(onClick = {
                         sol = "5"
+                        liquidSol = "5"
                         skr = "5000"
                         totalUsdc = "100"
                         spendableUsdc = "100"
@@ -128,16 +150,17 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
                 if (editing) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ReserveField("SOL held", sol, { sol = it }, Modifier.weight(1f))
+                        ReserveField("Liquid SOL", liquidSol, { liquidSol = it }, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ReserveField("SKR held", skr, { skr = it }, Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ReserveField("Total USDC", totalUsdc, { totalUsdc = it }, Modifier.weight(1f))
-                        ReserveField("Spendable USDC", spendableUsdc, { spendableUsdc = it }, Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReserveField("Spendable USDC", spendableUsdc, { spendableUsdc = it }, Modifier.weight(1f))
                         ReserveField("Monthly plan", monthlyUsdc, { monthlyUsdc = it }, Modifier.weight(1f))
-                        ReserveField("USDC debt", debt, { debt = it }, Modifier.weight(1f))
                     }
+                    ReserveField("USDC debt", debt, { debt = it }, Modifier.fillMaxWidth())
                 }
                 result.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
                 val status = when {
@@ -147,7 +170,7 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
                     else -> "Mainnet reference prices · $code"
                 }
                 Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                Text("Scenario only. Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text("Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 ReserveLiquidityPanel(state.reserveLiquidity, state.liquidityLoading, onRefreshLiquidity)
             }
         },

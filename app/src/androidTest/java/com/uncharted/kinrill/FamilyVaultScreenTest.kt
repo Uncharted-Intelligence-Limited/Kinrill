@@ -370,6 +370,7 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Test reserve coverage").performScrollTo().performClick()
         compose.onNodeWithText("Use example amounts").performScrollTo().performClick()
         compose.onNodeWithText("2.33 months of reserve coverage").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("2 SOL to cover the gap").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("SOL price change").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) {
             it(-30f)
         }
@@ -379,6 +380,8 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("1.67 months of reserve coverage").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("200.00 USDC funding gap").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("100.00 USDC ready to spend").assertExists()
+        compose.onNodeWithText("2.857142858 SOL to cover the gap").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("50.00 USDC from available SKR").performScrollTo().assertIsDisplayed()
     }
 
     @Test

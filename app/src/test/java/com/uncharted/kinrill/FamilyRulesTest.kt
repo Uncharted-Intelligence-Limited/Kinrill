@@ -156,6 +156,30 @@ class FamilyRulesTest {
     }
 
     @Test
+    fun conversionUsesLiquidSolAndTheUsdcQuoteWithoutCountingCollateral() {
+        val portfolio = ReservePortfolio(
+            holdings = mapOf("SOL" to "5".toBigDecimal(), "SKR" to "5000".toBigDecimal(), "USDC" to "100".toBigDecimal()),
+            spendableUsdc = parseAmount("100", 6), monthlyUsdc = parseAmount("300", 6), debtUsdc = BigInteger.ZERO,
+            liquidSol = "1".toBigDecimal(),
+        )
+        val prices = mapOf("SOL" to "100".toBigDecimal(), "SKR" to "0.02".toBigDecimal(), "USDC" to "0.90".toBigDecimal())
+        val shocks = mapOf("SOL" to -30, "SKR" to -50)
+        val scenario = simulateReserve(portfolio, prices, shocks)
+        assertEquals("2.571428572", scenario.conversions.getValue("SOL").neededUnits.toPlainString())
+        assertEquals(parseAmount("77.777777", 6), scenario.conversions.getValue("SOL").usdcValue)
+        assertEquals(parseAmount("55.555555", 6), scenario.conversions.getValue("SKR").usdcValue)
+        assertEquals(parseAmount("66.666668", 6), scenario.gapAfterConversion)
+        assertEquals(parseAmount("200", 6), scenario.projected.spendingGap)
+
+        val missing = simulateReserve(portfolio, prices - "SKR", shocks)
+        assertEquals(setOf("SOL"), missing.conversions.keys)
+        assertNull(missing.gapAfterConversion)
+        val noLiquidSol = simulateReserve(portfolio.copy(liquidSol = "0".toBigDecimal()), prices, shocks)
+        assertEquals(setOf("SKR"), noLiquidSol.conversions.keys)
+        assertThrows(IllegalArgumentException::class.java) { simulateReserve(portfolio.copy(liquidSol = "6".toBigDecimal()), prices, shocks) }
+    }
+
+    @Test
     fun localReferencesUseTheUsdcQuoteAndLeaveMissingPricesUnknown() {
         val prices = MarketPrices(prices = mapOf("USDC" to "0.97".toBigDecimal()), asOf = 1, stale = false,
             fiatPrices = mapOf("EUR" to mapOf("USDC" to "0.873".toBigDecimal())))

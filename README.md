@@ -7,8 +7,9 @@ Kinrill is a native Android app for family spending allowances, savings and cred
 <img src="docs/screenshots/home-devnet.png" width="300" alt="Kinrill Devnet household dashboard with independent wallet connected">
 <img src="docs/screenshots/family-allowance-funding.png" width="300" alt="Kinrill Family screen showing an allowance funding shortfall with simulated balances">
 <img src="docs/screenshots/credit-history.png" width="300" alt="Kinrill credit screen showing the 30-day SOL drawdown with CoinGecko attribution">
+<img src="docs/screenshots/reserve-conversion.png" width="300" alt="Kinrill reserve scenario showing how SOL and SKR price changes affect the amount needed to cover a USDC shortfall">
 
-The Family screenshot uses simulated balances.
+The Family and reserve scenario screenshots use example balances. The reserve scenario applies hypothetical price changes to CoinGecko quotes.
 
 ## Run locally
 
@@ -104,7 +105,7 @@ Administrators have the family dashboard, Earn, Credit, Family and Activity. An 
 
 Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Each wallet can save a reference currency on this device and use it to see the local value of the portfolio or a member’s USDC allowance. The app labels saved quotes and reports missing prices for the selected currency. Allowances, monthly plans and payments are denominated in Devnet USDC. The API shares a price cache and keeps API keys in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
 
-The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets and budget coverage. Spendable USDC and its funding gap stay tied to the entered cash balance and plan. SKR entered here represents a hypothetical reserve.
+The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets, budget coverage and the amount of reserve assets that could cover the USDC gap. The conversion estimate uses liquid SOL and the entered hypothetical SKR balance. SOL collateral counts toward valuation only. Spendable USDC stays tied to the entered cash balance. The estimates use mainnet reference prices before fees and slippage.
 
 The simulator also shows the largest direct USDC pool by liquidity among the top Solana pools returned for wrapped SOL and SKR. It displays each pool's total liquidity and 24-hour volume in USD, with a link to its mainnet pool. The backend caches each pool lookup separately. A configured CoinGecko Analyst or higher plan supplies the pool data. Local builds also work with the public GeckoTerminal feed. Pool liquidity values include both assets, and swaps depend on trade size, pricing and fees.
 
