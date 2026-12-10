@@ -13,6 +13,7 @@ import com.solanamobile.seekerconnect.SeekerConnect
 import com.solanamobile.seekerconnect.SeekerConnectConfig
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.SeekerSignAndSendOptions
+import com.solanamobile.seekerconnect.WalletAvailability
 import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
@@ -99,6 +100,7 @@ data class PendingLinkUi(
 data class WalletUiState(
     val address: String? = null,
     val accounts: List<String> = emptyList(),
+    val walletSetupRequired: Boolean = false,
     val walletFunds: WalletFunds? = null,
     val walletFundsLoading: Boolean = false,
     val family: String? = null,
@@ -203,8 +205,16 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     fun connect(host: ComponentActivity) {
-        host.lifecycleScope.launch { perform { seekerConnect.connect(host) } }
+        host.lifecycleScope.launch {
+            perform {
+                if (seekerConnect.walletAvailability() == WalletAvailability.NONE) {
+                    _uiState.update { it.copy(walletSetupRequired = true) }
+                } else seekerConnect.connect(host)
+            }
+        }
     }
+
+    fun dismissWalletSetup() = _uiState.update { it.copy(walletSetupRequired = false) }
 
     fun disconnect() {
         viewModelScope.launch { perform { seekerConnect.disconnect() } }

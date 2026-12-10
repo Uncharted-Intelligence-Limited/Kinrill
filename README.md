@@ -30,7 +30,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 node --test server/test/*.test.mjs
 ```
 
-The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
+The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development. If no compatible wallet is installed, **Connect wallet** shows setup instructions and keeps the current invitation available.
 
 For a two-wallet demo, open Wallet in Kinrill to copy the selected address and check its confirmed Devnet SOL and Circle USDC balances. Both wallets need test SOL for fees and account rent. The funding wallet also needs test USDC. The wallet dialog links to the Solana Foundation and Circle faucets. Select Solana Devnet and USDC on Circle's faucet. After receiving test funds, tap Refresh balances and repeat for the second wallet.
 
@@ -64,6 +64,8 @@ python3 scripts/verify_review.py app/build/outputs/apk/review/app-review.apk --s
 The check reads the APK's package, signature, API URL and wallet identity from the built artifact. It verifies Devnet wallet reads, CoinGecko market data, the identity icon, all four browser fallback routes and the published Digital Asset Links certificate. Use `--apk-only` for a build with a placeholder host. After deployment, pass `--wallet ADDRESS` twice to include the two demo wallets' confirmed SOL and Circle test USDC balances. Preserve the `kinrill-approvals` volume across updates so an existing payment request retains its original proposal reservation.
 
 Device acceptance uses the same APK. Check that Android reports the identity domain as verified, then open a family link, connect both wallets and complete the review and signing flow. Record the confirmed Devnet transaction signatures for the allowance payment and any savings and credit operations shown in the demo. Save the simulation result for the rejected over-limit payment.
+
+A clean Android API 35 profile was used to install the signed review build. The app kept a pending family invite while showing the wallet setup guide, then connected Devnet accounts using Fake Wallet. Switching accounts and restoring the selection after a cold restart worked. The APK used a placeholder identity, which Fake Wallet reported as unverified. Public identity verification and transaction signing remain part of device acceptance.
 
 ## How Solana Mobile is used
 

@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
                     onArchiveFamily = model::archiveFamily,
                     onRefresh = model::refresh,
                     onRefreshWalletFunds = model::refreshWalletFunds,
+                    onDismissWalletSetup = model::dismissWalletSetup,
                     onBudget = { amount, revision -> model.saveBudget(this, amount, revision) },
                     onSaveEarningsShare = model::saveEarningsShare,
                     onReferenceCurrency = model::saveReferenceCurrency,

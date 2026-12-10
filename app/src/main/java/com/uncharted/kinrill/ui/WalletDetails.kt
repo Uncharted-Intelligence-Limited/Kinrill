@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -22,6 +23,27 @@ import com.uncharted.kinrill.WalletUiState
 import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.formatAmount
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun WalletSetupDialog(onDismiss: () -> Unit) {
+    val links = LocalUriHandler.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Set up a Devnet wallet") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Install a Solana wallet that supports Mobile Wallet Adapter and Devnet, then return to Kinrill to connect.")
+                Text("On a Seeker, set up Seed Vault Wallet. On an emulator, use Solana Mobile’s test wallet.")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = {
+            TextButton(onClick = {
+                links.openUri("https://docs.solanamobile.com/get-started/development-setup#install-a-development-wallet-app")
+            }) { Text("Wallet setup guide") }
+        },
+    )
+}
 
 @Composable
 internal fun WalletDetails(state: WalletUiState, onCurrency: () -> Unit, onSwitchWallet: (String) -> Unit, onRefresh: () -> Unit) {

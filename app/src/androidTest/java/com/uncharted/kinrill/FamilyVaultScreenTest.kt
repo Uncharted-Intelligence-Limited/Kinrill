@@ -222,6 +222,19 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun walletSetupGuideKeepsThePendingInvitationAfterClosing() {
+        state.value = WalletUiState(walletSetupRequired = true, pendingLink = PendingLinkUi(
+            "Family invitation", "Connect a wallet to continue.", connecting = true,
+        ))
+        openScreen()
+        compose.onNodeWithText("Set up a Devnet wallet").assertIsDisplayed()
+        compose.onNodeWithText("Wallet setup guide").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Set up a Devnet wallet").assertDoesNotExist()
+        compose.onNodeWithText("Family invitation").assertIsDisplayed()
+    }
+
+    @Test
     fun memberCanShowTheirWalletFromAnInviteWithoutStartingATransaction() {
         val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
         val family = "2z8RWK6y8K2HHa7Foa8EvasnuyMMcXzRmpxyeaxxFBDX"
@@ -991,6 +1004,7 @@ class FamilyVaultScreenTest {
                         state.value = state.value.copy(address = it, walletFunds = null, walletFundsLoading = true)
                     },
                     onRefreshWalletFunds = { walletBalanceRefreshes++ },
+                    onDismissWalletSetup = { state.value = state.value.copy(walletSetupRequired = false) },
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onArchiveFamily = { archiveRequested = true },
                     onRefresh = {}, onDismissMessage = {}, onBudget = { amount, revision -> budgetRequest = amount to revision },

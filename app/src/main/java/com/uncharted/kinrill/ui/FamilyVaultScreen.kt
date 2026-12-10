@@ -130,6 +130,7 @@ fun FamilyVaultScreen(
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
     onRefreshWalletFunds: () -> Unit = {},
+    onDismissWalletSetup: () -> Unit = {},
     onBudget: (String, Long) -> Unit,
     onSaveEarningsShare: (Int?) -> Unit = {},
     onReferenceCurrency: (String) -> Unit = {},
@@ -602,6 +603,7 @@ fun FamilyVaultScreen(
         }
     }
 
+    if (state.walletSetupRequired) WalletSetupDialog(onDismissWalletSetup)
     selectedReceipt?.let { ReceiptDialog(it) { selectedReceiptSignature = null } }
     visibleAllowances.firstOrNull { it.address == recipientListAllowance }?.let { allowance ->
         AlertDialog(
