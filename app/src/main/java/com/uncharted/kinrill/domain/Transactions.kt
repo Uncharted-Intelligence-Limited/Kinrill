@@ -72,7 +72,19 @@ data class FamilyReceipt(
     val member: String? = null,
     val timestampSeconds: Long? = null,
     val feePayer: String? = null,
-)
+    val recipient: String? = null,
+) {
+    fun explorerUrl(): String? = signature.takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
+        ?.let { "https://explorer.solana.com/tx/$it?cluster=devnet" }
+
+    fun paymentShareText(): String? {
+        val debit = amount?.takeIf { it.signum() < 0 } ?: return null
+        val destination = recipient?.takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{32,44}").matches(it) } ?: return null
+        val link = explorerUrl() ?: return null
+        if (status != "Confirmed") return null
+        return "Kinrill payment receipt\nConfirmed on Solana Devnet\n${formatAmount(debit.abs())} USDC\nRecipient $destination\n$link"
+    }
+}
 
 data class FamilyProposal(
     val index: String,

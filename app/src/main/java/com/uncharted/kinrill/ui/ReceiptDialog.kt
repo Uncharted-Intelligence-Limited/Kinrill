@@ -1,0 +1,57 @@
+package com.uncharted.kinrill.ui
+
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import com.uncharted.kinrill.domain.FamilyReceipt
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val uri = LocalUriHandler.current
+    val explorer = receipt.explorerUrl()
+    val shareText = receipt.paymentShareText()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(receipt.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Metric("${receipt.status} · Solana Devnet", receipt.amount?.let(::usdc) ?: "—")
+                receipt.recipient?.let { recipient ->
+                    Text("Recipient wallet", style = MaterialTheme.typography.labelLarge)
+                    SelectionContainer { Text(recipient, style = MaterialTheme.typography.bodyMedium) }
+                }
+                receipt.timestampSeconds?.let { timestamp ->
+                    Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(timestamp * 1_000)),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+                Text("Transaction signature", style = MaterialTheme.typography.labelLarge)
+                SelectionContainer { Text(receipt.signature, style = MaterialTheme.typography.bodySmall) }
+                explorer?.let { TextButton(onClick = { uri.openUri(it) }) { Text("Open Solana Explorer") } }
+            }
+        },
+        dismissButton = { if (shareText != null) TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = {
+            if (shareText == null) TextButton(onClick = onDismiss) { Text("Close") }
+            else Button(onClick = {
+                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shareText)
+                context.startActivity(Intent.createChooser(share, "Share payment receipt"))
+            }) { Text("Share receipt") }
+        },
+    )
+}

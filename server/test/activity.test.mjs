@@ -22,9 +22,9 @@ const creditVault = getVault(family, 'credit')
 const credit = getUsdcAccount(creditVault)
 const encode = getBase58Decoder()
 
-function transaction({ instructions = [], inner = [], accounts, before, after, error = null }) {
+function transaction({ instructions = [], inner = [], accounts, before, after, owners = {}, error = null }) {
   const balances = (amounts) => amounts.map((amount, accountIndex) => ({
-    accountIndex, mint: USDC_MINT, uiTokenAmount: { amount: String(amount) },
+    accountIndex, mint: USDC_MINT, uiTokenAmount: { amount: String(amount) }, owner: owners[accountIndex]?.toBase58(),
   }))
   return {
     transaction: { message: { instructions, accountKeys: accounts.map((pubkey) => ({ pubkey })) } },
@@ -32,20 +32,49 @@ function transaction({ instructions = [], inner = [], accounts, before, after, e
   }
 }
 
+function fromSpending(recipient, amount) {
+  return { programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
+    source: spending.toBase58(), authority: spendingVault.toBase58(), mint: USDC_MINT,
+    destination: getUsdcAccount(recipient).toBase58(), tokenAmount: { amount: String(amount) },
+  } } }
+}
+
 test('reads the member and USDC debit from a family allowance payment', () => {
   const member = publicKey(2)
-  const [, allowance] = payWithAllowance(member, family, publicKey(3), publicKey(4), 250_000n).instructions
+  const recipient = publicKey(4)
+  const [, allowance] = payWithAllowance(member, family, publicKey(3), recipient, 250_000n).instructions
   const instruction = {
     programId: allowance.programId, data: encode.decode(allowance.data),
     accounts: allowance.keys.map(({ pubkey }) => pubkey),
   }
-  const parsed = transaction({
+  const input = {
     instructions: [instruction], accounts: [spending], before: [1_000_000], after: [750_000],
-  })
-  assert.deepEqual(describeActivity(parsed, family), {
-    title: 'Allowance payment', amount: -250_000n, member: member.toBase58(),
-  })
+  }
+  const attributes = { title: 'Allowance payment', amount: -250_000n, member: member.toBase58() }
+  assert.deepEqual(describeActivity(transaction(input), family), attributes)
+  const transfer = fromSpending(recipient, 250_000)
+  const parsed = transaction({ ...input, inner: [transfer] })
+  assert.deepEqual(describeActivity(parsed, family), { ...attributes, recipient: recipient.toBase58() })
   assert.deepEqual(describeActivity(parsed, publicKey(9)), { title: 'Family account transaction' })
+  assert.deepEqual(describeActivity(transaction({ ...input, inner: [fromSpending(publicKey(5), 250_000)] }), family), attributes)
+  assert.deepEqual(describeActivity(transaction({ ...input, inner: [fromSpending(recipient, 249_999)] }), family), attributes)
+  assert.deepEqual(describeActivity(transaction({ ...input, inner: [transfer], error: {} }), family), attributes)
+})
+
+test('direct payments require a successful Squads execution and a canonical USDC account owner', () => {
+  const recipient = publicKey(4)
+  const ata = getUsdcAccount(recipient)
+  const parent = {
+    programId: squads.PROGRAM_ID, data: encode.decode(Uint8Array.from(squads.generated.vaultTransactionExecuteInstructionDiscriminator)),
+    accounts: [family, publicKey(7), publicKey(8), publicKey(9)],
+  }
+  const input = { instructions: [parent], inner: [fromSpending(recipient, 250_000)], accounts: [spending, ata],
+    before: [500_000, 0], after: [250_000, 250_000], owners: { 1: recipient } }
+  const attributes = { title: 'Spending vault payment', amount: -250_000n }
+  assert.deepEqual(describeActivity(transaction(input), family), { ...attributes, recipient: recipient.toBase58() })
+  for (const change of [{ owners: {} }, { owners: { 1: publicKey(6) } }, { error: {} }, { instructions: [] }]) {
+    assert.deepEqual(describeActivity(transaction({ ...input, ...change }), family), attributes)
+  }
 })
 
 test('classifies a Kamino borrow executed inside the Squads proposal for the credit vault', () => {
@@ -159,16 +188,13 @@ test('attributes an executed request only when the stored consent and exact CPI 
     programId: squads.PROGRAM_ID, data: encode.decode(Uint8Array.from(squads.generated.vaultTransactionExecuteInstructionDiscriminator)),
     accounts: [family, proposal, payment, admin],
   }
-  const transfer = { programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
-    source: spending.toBase58(), authority: getVault(family, 'spending').toBase58(), mint: USDC_MINT,
-    destination: getUsdcAccount(merchant).toBase58(), tokenAmount: { amount: request.amount },
-  } } }
+  const transfer = fromSpending(merchant, request.amount)
   const marker = (id = request.id) => ({ programId: MEMO_PROGRAM, parsed: `Kinrill request ${id}` })
   const input = {
     instructions: [parent], inner: [transfer, marker()], accounts: [admin, spending, family], before: [0, 500_000], after: [0, 250_000],
   }
   const confirmed = transaction(input)
-  const attributed = { title: 'Approved payment request', amount: -250_000n, member: member.toBase58() }
+  const attributed = { title: 'Approved payment request', amount: -250_000n, member: member.toBase58(), recipient: merchant.toBase58() }
   assert.deepEqual(describeActivity(confirmed, family), attributed)
   for (const change of [
     { instructions: [parent, marker()], inner: [transfer] },

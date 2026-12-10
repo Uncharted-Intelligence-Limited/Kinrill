@@ -2,6 +2,7 @@ package com.uncharted.kinrill
 
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SpendingLimit
@@ -35,6 +36,18 @@ class FamilyRulesTest {
         assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, different + signature) }
         assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, message + signature.copyOf(63)) }
         assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, message + signature + signature) }
+    }
+
+    @Test
+    fun onlyConfirmedPaymentsWithAVerifiedRecipientProduceShareText() {
+        val signature = "2".repeat(88)
+        val payment = FamilyReceipt(signature, "Allowance payment", "Confirmed", -5_500_000.toBigInteger(), recipient = recipient)
+        assertEquals("Kinrill payment receipt\nConfirmed on Solana Devnet\n5.50 USDC\nRecipient $recipient\n" +
+            "https://explorer.solana.com/tx/$signature?cluster=devnet", payment.paymentShareText())
+        assertNull(payment.copy(status = "Failed").paymentShareText())
+        assertNull(payment.copy(recipient = null).paymentShareText())
+        assertNull(payment.copy(signature = "invalid").paymentShareText())
+        assertNull(payment.copy(amount = BigInteger.ONE).paymentShareText())
     }
 
     @Test

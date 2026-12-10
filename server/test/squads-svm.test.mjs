@@ -17,6 +17,7 @@ import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
 import { approvalStatus, findPaymentReceipt } from '../approval.mjs'
+import { describeActivity } from '../chain/activity.ts'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
 const program = squads.PROGRAM_ID
@@ -332,6 +333,32 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     const transaction = VersionedTransaction.deserialize(Buffer.from(prepared.transaction, 'base64'))
     assert.ok(transaction.signatures.every((signature) => signature.every((byte) => byte === 0)))
     assert.equal(prepared.remainingAfter, '300000')
+    const paid = succeeds(runtime.simulateTransaction(transactionDecoder.decode(transaction.serialize())))
+    const keys = transaction.message.staticAccountKeys
+    const parsed = {
+      transaction: { message: { accountKeys: keys.map((pubkey) => ({ pubkey })),
+        instructions: transaction.message.compiledInstructions.map((ix) => ({
+          programId: keys[ix.programIdIndex], accounts: ix.accountKeyIndexes.map((index) => keys[index]), data: getBase58Decoder().decode(ix.data),
+        })) } },
+      meta: {
+        err: null,
+        innerInstructions: paid.meta().innerInstructions().map((group, index) => ({ index, instructions: group.flatMap((entry) => {
+          const ix = entry.instruction()
+          const data = Buffer.from(ix.data())
+          if (!keys[ix.programIdIndex()].equals(TOKEN_PROGRAM_ID) || data[0] !== 12 || data.length !== 10) return []
+          const [source, mint, destination, authority] = [...ix.accounts()].map((accountIndex) => keys[accountIndex].toBase58())
+          return [{ programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
+            source, mint, destination, authority, tokenAmount: { amount: String(data.readBigUInt64LE(1)) },
+          } } }]
+        }) })),
+        preTokenBalances: [{ accountIndex: keys.findIndex((key) => key.equals(vaultToken)), mint: USDC_MINT,
+          uiTokenAmount: { amount: String(initialBalance) } }],
+        postTokenBalances: [{ accountIndex: keys.findIndex((key) => key.equals(vaultToken)), mint: USDC_MINT,
+          uiTokenAmount: { amount: String(tokenAmount(post(paid, vaultToken))) } }],
+      },
+    }
+    assert.deepEqual(describeActivity(parsed, family), { title: 'Allowance payment', amount: -200_000n,
+      member: member.toBase58(), recipient: merchant.toBase58() })
     await assert.rejects(prepareFamilyAction({ ...request, amount: '500001' }), /Devnet rejected.*spending limit/i)
     await assert.rejects(prepareFamilyAction({ ...request, recipient: other.toBase58(), amount: '1' }),
       /Devnet rejected.*destination/i)

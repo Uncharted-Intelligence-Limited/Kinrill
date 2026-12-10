@@ -4,11 +4,11 @@ import { getBase58Encoder } from '@solana/kit'
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { generated, getProposalPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
 import { PublicKey } from '@solana/web3.js'
-import type { ParsedTransactionWithMeta } from '@solana/web3.js'
+import type { ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
 import { getUsdcAccount, getVault } from './squads.ts'
 import { connection } from './transactions.ts'
-import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
+import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 export type ActivityItem = {
   signature: string
@@ -17,6 +17,7 @@ export type ActivityItem = {
   title: string
   failed: boolean
   member?: string
+  recipient?: string
   feePayer?: string
   detailsAvailable: boolean
 }
@@ -25,6 +26,7 @@ const base58 = getBase58Encoder()
 const allowanceUse = Buffer.from(generated.spendingLimitUseInstructionDiscriminator).toString('hex')
 const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDiscriminator).toString('hex')
 const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
+type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient'>
 const lendingActions = new Map(Object.entries({
   deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: NATIVE_MINT.toBase58() },
   withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: NATIVE_MINT.toBase58() },
@@ -78,7 +80,7 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): 
     if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) return []
     const details = describeActivity(transaction ?? null, multisigPda, vaults)
     if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) return []
-    return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!entry.err,
+    return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!(entry.err ?? transaction?.meta?.err),
       feePayer, detailsAvailable: !!transaction, ...details }]
   }).slice(0, 16)
   return { activity, detailsIncomplete: familyHistoryUnavailable || entries.some((_entry, index) => !transactions[index]) }
@@ -88,7 +90,7 @@ export function describeActivity(
   transaction: ParsedTransactionWithMeta | null,
   multisig: PublicKey,
   vaults = vaultAccounts(multisig),
-): Pick<ActivityItem, 'title' | 'amount' | 'member'> {
+): ActivityDetails {
   if (!transaction) return { title: 'Family account transaction' }
   const { meta, transaction: { message } } = transaction
   const delta = (account: PublicKey) => {
@@ -102,17 +104,24 @@ export function describeActivity(
   const savings = delta(vaults.savingsUsdc)
   const credit = delta(vaults.creditUsdc)
   const instructions = [...message.instructions, ...(meta?.innerInstructions?.flatMap(({ instructions }) => instructions) ?? [])]
-  const actions: Pick<ActivityItem, 'title' | 'amount' | 'member'>[] = []
-  for (const instruction of instructions) {
+  const actions: ActivityDetails[] = []
+  for (const [index, instruction] of instructions.entries()) {
     if (!('data' in instruction)) continue
     const program = instruction.programId
     if (!program.equals(SQUADS_PROGRAM) && program.toBase58() !== kamino.PROGRAM_ID) continue
-    const discriminator = Buffer.from(base58.encode(instruction.data).slice(0, 8)).toString('hex')
-    const [first, member, , spendingVault, , , mint] = instruction.accounts
+    const data = Buffer.from(base58.encode(instruction.data))
+    const discriminator = data.subarray(0, 8).toString('hex')
+    const [first, member, , spendingVault, recipient, , mint, source, destination, tokenProgram] = instruction.accounts
     if (program.equals(SQUADS_PROGRAM)) {
       if (discriminator === allowanceUse && first?.equals(multisig) && spendingVault?.equals(vaults.spending) &&
           mint?.toBase58() === USDC_MINT && member) {
-        actions.push({ title: 'Allowance payment', amount: spending || undefined, member: member.toBase58() })
+        const inner = meta?.innerInstructions?.find((group) => group.index === index)?.instructions ?? []
+        const verifiedRecipient = recipient && destination && meta?.err === null && index < message.instructions.length && spending < 0n &&
+          data.length >= 17 && data.readBigUInt64LE(8) === -spending && data[16] === USDC_DECIMALS && source?.equals(vaults.spendingUsdc) &&
+          destination.equals(getUsdcAccount(recipient)) && tokenProgram?.equals(TOKEN_PROGRAM_ID) &&
+          inner.filter((ix) => exactPaymentDestination(ix, vaults, -spending) === destination.toBase58()).length === 1
+        actions.push({ title: 'Allowance payment', amount: spending || undefined, member: member.toBase58(),
+          ...(verifiedRecipient ? { recipient: recipient.toBase58() } : {}) })
       }
       continue
     }
@@ -128,8 +137,11 @@ export function describeActivity(
   if (actions.length === 1) return actions[0]
   if (actions.length > 1) return { title: 'Family account operations' }
   if (spending < 0n && meta?.err === null) {
-    const member = requestedPaymentMember(transaction, multisig, vaults, -spending)
-    if (member) return { title: 'Approved payment request', amount: spending, member }
+    const groups = executedVaultGroups(transaction, multisig)
+    const request = requestedPaymentReceipt(groups, multisig, vaults, -spending)
+    if (request) return { title: 'Approved payment request', amount: spending, ...request }
+    const recipient = directPaymentRecipient(groups, transaction, vaults, -spending)
+    if (recipient) return { title: 'Spending vault payment', amount: spending, recipient }
   }
   const balances = [
     { name: 'spending', account: vaults.spendingUsdc.toBase58(), owner: vaults.spending.toBase58(), delta: spending },
@@ -158,14 +170,32 @@ export function describeActivity(
   return { title: 'Family account transaction' }
 }
 
-function requestedPaymentMember(
-  transaction: ParsedTransactionWithMeta, family: PublicKey, vaults: ReturnType<typeof vaultAccounts>, amount: bigint,
-) {
-  const matches: string[] = []
-  for (const { index, instructions } of transaction.meta?.innerInstructions ?? []) {
+function executedVaultGroups(transaction: ParsedTransactionWithMeta, family: PublicKey) {
+  return (transaction.meta?.innerInstructions ?? []).flatMap(({ index, instructions }) => {
     const parent = transaction.transaction.message.instructions[index]
     if (!parent || !('data' in parent) || !parent.programId.equals(SQUADS_PROGRAM) ||
-        Buffer.from(base58.encode(parent.data)).toString('hex') !== vaultExecute || !parent.accounts[0]?.equals(family)) continue
+        Buffer.from(base58.encode(parent.data)).toString('hex') !== vaultExecute || !parent.accounts[0]?.equals(family)) return []
+    return [{ parent, instructions }]
+  })
+}
+
+function exactPaymentDestination(
+  instruction: ParsedInstruction | PartiallyDecodedInstruction, vaults: ReturnType<typeof vaultAccounts>, amount: bigint,
+): string | undefined {
+  if (!instruction.programId.equals(TOKEN_PROGRAM_ID) || !('parsed' in instruction)) return undefined
+  const { type, info } = instruction.parsed
+  if (type === 'transferChecked' && info?.source === vaults.spendingUsdc.toBase58() && info?.authority === vaults.spending.toBase58() &&
+      info?.mint === USDC_MINT && info?.tokenAmount?.amount === amount.toString() && typeof info?.destination === 'string') {
+    return info.destination
+  }
+  return undefined
+}
+
+function requestedPaymentReceipt(
+  groups: ReturnType<typeof executedVaultGroups>, family: PublicKey, vaults: ReturnType<typeof vaultAccounts>, amount: bigint,
+) {
+  const matches: { member: string; recipient: string }[] = []
+  for (const { parent, instructions } of groups) {
     const memos = instructions.flatMap((instruction) => {
       if (!instruction.programId.equals(MEMO_PROGRAM) || !('parsed' in instruction) || typeof instruction.parsed !== 'string') return []
       const id = requestMemo.exec(instruction.parsed)?.[1]
@@ -178,15 +208,28 @@ function requestedPaymentMember(
     const [proposal] = getProposalPda({ multisigPda: family, transactionIndex: proposalIndex })
     const [payment] = getTransactionPda({ multisigPda: family, index: proposalIndex })
     if (!parent.accounts[1]?.equals(proposal) || !parent.accounts[2]?.equals(payment)) continue
-    const destination = getUsdcAccount(new PublicKey(receipt.recipient))
-    const transfers = instructions.filter((instruction) => {
-      if (!instruction.programId.equals(TOKEN_PROGRAM_ID) || !('parsed' in instruction)) return false
-      const { type, info } = instruction.parsed
-      return type === 'transferChecked' && info?.source === vaults.spendingUsdc.toBase58() &&
-        info?.authority === vaults.spending.toBase58() && info?.mint === USDC_MINT &&
-        info?.destination === destination.toBase58() && info?.tokenAmount?.amount === amount.toString()
-    })
-    if (transfers.length === 1) matches.push(receipt.requester)
+    const destination = getUsdcAccount(new PublicKey(receipt.recipient)).toBase58()
+    const transfers = instructions.filter((ix) => exactPaymentDestination(ix, vaults, amount) === destination)
+    if (transfers.length === 1) matches.push({ member: receipt.requester, recipient: receipt.recipient })
   }
   return matches.length === 1 ? matches[0] : undefined
+}
+
+function directPaymentRecipient(
+  groups: ReturnType<typeof executedVaultGroups>, transaction: ParsedTransactionWithMeta, vaults: ReturnType<typeof vaultAccounts>, amount: bigint,
+) {
+  const destinations = groups.flatMap(({ instructions }) =>
+    instructions.map((ix) => exactPaymentDestination(ix, vaults, amount)).filter((account) => account !== undefined))
+  if (destinations.length !== 1) return undefined
+  const [destination] = destinations
+  if ([vaults.spendingUsdc, vaults.savingsUsdc, vaults.creditUsdc].some((ata) => ata.toBase58() === destination)) return undefined
+  const index = transaction.transaction.message.accountKeys.findIndex(({ pubkey }) => pubkey.toBase58() === destination)
+  if (index < 0) return undefined
+  const owner = transaction.meta?.postTokenBalances?.find(({ accountIndex, mint }) => accountIndex === index && mint === USDC_MINT)?.owner
+  if (!owner) return undefined
+  try {
+    return getUsdcAccount(new PublicKey(owner)).toBase58() === destination ? owner : undefined
+  } catch {
+    return undefined
+  }
 }

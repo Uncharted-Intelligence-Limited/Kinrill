@@ -501,6 +501,31 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun showsAndSharesOnlyConfirmedReceiptsWithAVerifiedRecipient() {
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val member = "member-a"
+        val confirmed = FamilyReceipt("2".repeat(88), "Allowance payment", "Confirmed", -5_500_000.toBigInteger(),
+            member = member, recipient = recipient)
+        val pending = FamilyReceipt("3".repeat(88), "Submitted payment", "Awaiting confirmation", null)
+        state.value = WalletUiState(address = member, family = "family", receipts = listOf(confirmed), pendingReceipts = listOf(pending))
+        openScreen()
+
+        compose.onNodeWithText("Allowance payment").performScrollTo().performClick()
+        compose.onNodeWithText("Confirmed · Solana Devnet").assertIsDisplayed()
+        compose.onNodeWithText(recipient).assertIsDisplayed()
+        compose.onNodeWithText(confirmed.signature).assertIsDisplayed()
+        compose.onNodeWithText("Open Solana Explorer").assertExists()
+        compose.onNodeWithText("Share receipt").assertIsEnabled()
+        compose.onNodeWithText("Close").performClick()
+
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Submitted payment").performScrollTo().performClick()
+        compose.onNodeWithText("Awaiting confirmation · Solana Devnet").assertIsDisplayed()
+        compose.onNodeWithText("Share receipt").assertDoesNotExist()
+        compose.onNodeWithText("Recipient wallet").assertDoesNotExist()
+    }
+
+    @Test
     fun memberActivityShowsTheirPaymentAndPendingReceipt() {
         state.value = WalletUiState(
             address = "wallet-a",

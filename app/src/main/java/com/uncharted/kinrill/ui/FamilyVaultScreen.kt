@@ -162,6 +162,7 @@ fun FamilyVaultScreen(
     var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var selectedReceiptSignature by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
@@ -186,6 +187,7 @@ fun FamilyVaultScreen(
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
+    val selectedReceipt = (activity + state.pendingReceipts).firstOrNull { it.signature == selectedReceiptSignature }
     val budgetDraftAvailable = state.address == budgetDraftWallet && state.family == budgetDraftFamily &&
         (state.family == null || state.admin)
     LaunchedEffect(budgetDraftAvailable) {
@@ -383,6 +385,7 @@ fun FamilyVaultScreen(
                             prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
                             onOpenFamily = { tab = Page.Family }, onActivity = { tab = Page.Activity }, onRefresh = onRefresh,
+                            onReceipt = { selectedReceiptSignature = it },
                         )
                     } else {
                         Home(
@@ -563,7 +566,7 @@ fun FamilyVaultScreen(
                             }
                             if (state.family != null || state.pendingReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
                         }
-                        receipts.forEach { ReceiptRow(it, state.address) }
+                        receipts.forEach { receipt -> ReceiptRow(receipt, state.address) { selectedReceiptSignature = receipt.signature } }
                     }
                 }
                 Spacer(Modifier.size(2.dp))
@@ -571,6 +574,7 @@ fun FamilyVaultScreen(
         }
     }
 
+    selectedReceipt?.let { ReceiptDialog(it) { selectedReceiptSignature = null } }
     visibleAllowances.firstOrNull { it.address == recipientListAllowance }?.let { allowance ->
         AlertDialog(
             onDismissRequest = { recipientListAllowance = null },
@@ -842,6 +846,7 @@ private fun MemberHome(
     limits: List<SpendingLimit>, chainTime: Long, loading: Boolean, payments: List<FamilyReceipt>, sentRequestCount: Int,
     prices: MarketPrices?, currencyCode: String, onCurrency: () -> Unit,
     onScan: () -> Unit, onRequest: () -> Unit, onOpenFamily: () -> Unit, onActivity: () -> Unit, onRefresh: () -> Unit,
+    onReceipt: (String) -> Unit,
 ) {
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = forest, contentColor = softWhite)) {
         Box {
@@ -892,7 +897,7 @@ private fun MemberHome(
             TextButton(onClick = onActivity) { Text("View activity") }
         }
         if (payments.isEmpty()) Panel { Text("No confirmed family payments yet.") }
-        payments.forEach { ReceiptRow(it, it.member) }
+        payments.forEach { receipt -> ReceiptRow(receipt, receipt.member) { onReceipt(receipt.signature) } }
     }
 }
 
@@ -917,16 +922,16 @@ private fun AllowanceUsage(
 }
 
 @Composable
-private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?) {
-    val uri = LocalUriHandler.current
+private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = { uri.openUri("https://explorer.solana.com/tx/${receipt.signature}?cluster=devnet") },
+    Surface(onClick = onOpen,
         color = colors.surfaceContainer, shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Text(receipt.title, style = MaterialTheme.typography.titleMedium)
             Text("${receipt.status} · ${receipt.amount?.let(::usdc) ?: shorten(receipt.signature)}", style = MaterialTheme.typography.bodyMedium)
             val details = listOfNotNull(
                 receipt.member?.let { if (it == wallet) "Your wallet" else "Wallet ${shorten(it)}" },
+                receipt.recipient?.let { "To ${shorten(it)}" },
                 receipt.timestampSeconds?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1_000)) },
             )
             if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
