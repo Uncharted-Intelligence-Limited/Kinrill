@@ -67,6 +67,11 @@ createServer(async (request, response) => {
         const family = new URL(request.url, 'http://localhost').searchParams.get('family')
         return json(response, 200, await getKaminoPositions(family))
       }
+      if (path === '/api/kamino/earnings' && request.method === 'GET') {
+        const { getEarnings } = await import('./family.mjs')
+        const family = new URL(request.url, 'http://localhost').searchParams.get('family')
+        return json(response, 200, await getEarnings(family))
+      }
       if (path === '/api/kamino/action' && request.method === 'POST') {
         const { family, operation, amount } = await readJson(request)
         return json(response, 200, await buildKaminoAction(family, operation, amount))
@@ -77,4 +82,4 @@ createServer(async (request, response) => {
     }
   }
   return json(response, 404, { message: 'Route not found.' })
-}).listen(port, host, () => console.info(`FamilyVault API listening on ${host}:${port}`))
+}).listen(port, host, () => console.info(`Kinrill API listening on ${host}:${port}`))

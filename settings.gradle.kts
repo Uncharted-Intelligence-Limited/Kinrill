@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FamilyVault"
+rootProject.name = "Kinrill"
 include(":app")

@@ -104,10 +104,10 @@ data class FamilyLink(val kind: Kind, val address: String, val amount: String? =
         fun decode(value: String): FamilyLink {
             val uri = URI(value.trim())
             require(uri.scheme == "familyvault" && uri.userInfo == null && uri.port == -1 && uri.path.isNullOrEmpty() && uri.fragment == null) {
-                "Scan a FamilyVault invitation or payment code."
+                "Scan a Kinrill invitation or payment code."
             }
             val kind = Kind.entries.firstOrNull { it.segment == uri.host }
-                ?: error("Unknown FamilyVault code.")
+                ?: error("Unknown Kinrill code.")
             val fields = uri.rawQuery.orEmpty().split('&').mapNotNull { field ->
                 val parts = field.split('=', limit = 2)
                 if (parts.size != 2) null else parts[0] to URLDecoder.decode(parts[1], Charsets.UTF_8.name())

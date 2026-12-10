@@ -1,6 +1,7 @@
 import kamino from '@kamino-finance/klend-sdk'
 import { address, createNoopSigner, createSolanaRpc, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit'
 import { loadUsableOraclePrices } from './kamino-oracles.mjs'
+import { loadSavingsEarnings } from './chain/savings.ts'
 
 const { KaminoAction, KaminoMarket, VanillaObligation, getCurrentLedgerInstant, PROGRAM_ID } = kamino
 const SQUADS = address('SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf')
@@ -52,6 +53,10 @@ async function loadMarket() {
 
 function amountOf(positions, reserve, mode) {
   return positions?.find((position) => position.reserveAddress === reserve)?.amount[mode]().toFixed(0) ?? '0'
+}
+
+export function getSavingsEarnings(multisig) {
+  return loadSavingsEarnings(multisig, MARKET, USDC_RESERVE)
 }
 
 export async function getKaminoPositions(family) {

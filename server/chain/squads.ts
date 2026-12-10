@@ -5,7 +5,7 @@ import BN from 'bn.js'
 import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, TransactionMessage } from '@solana/web3.js'
 import type { TransactionInstruction } from '@solana/web3.js'
 import type { SpendingLimit, SpendingPeriod } from './types.ts'
-import { USDC_MINT, USDC_DECIMALS } from './types.ts'
+import { MEMO_PROGRAM, USDC_MINT, USDC_DECIMALS, YIELD_SHARE_MEMO } from './types.ts'
 import { connection, type TransactionPlan } from './transactions.ts'
 
 export const vaultIndexes = { spending: 0, savings: 1, credit: 2 } as const
@@ -41,7 +41,7 @@ export async function createFamily(payer: PublicKey) {
     treasury, creator: payer, multisigPda, createKey: createKey.publicKey,
     configAuthority: null, threshold: 1, timeLock: 0, rentCollector: payer,
     members: [{ key: payer, permissions: squads.types.Permissions.all() }],
-    memo: 'FamilyVault',
+    memo: 'Kinrill',
   })
   return { multisigPda, plan: { payer, instructions: [instruction], signers: [createKey] } satisfies TransactionPlan }
 }
@@ -53,17 +53,20 @@ export async function readFamily(multisigPda: PublicKey) {
   return { ...assets, limits, proposals, administrators: squad.members.map((member) => member.key.toBase58()), threshold: squad.threshold }
 }
 
-async function readProposals(multisigPda: PublicKey) {
+async function activeProposals(multisigPda: PublicKey) {
   const accounts = await connection.getProgramAccounts(squads.PROGRAM_ID, {
     commitment: 'confirmed', filters: [
       { memcmp: { offset: 0, bytes: getBase58Decoder().decode(Uint8Array.from(squads.generated.proposalDiscriminator)) } },
       { memcmp: { offset: 8, bytes: multisigPda.toBase58() } },
     ],
   })
-  const pending = accounts.map(({ account }) => squads.accounts.Proposal.fromAccountInfo(account)[0])
+  return accounts.map(({ account }) => squads.accounts.Proposal.fromAccountInfo(account)[0])
     .filter((proposal) => ['Active', 'Approved'].includes(proposal.status.__kind))
     .sort((first, second) => Number(BigInt(second.transactionIndex.toString()) - BigInt(first.transactionIndex.toString())))
-    .slice(0, 16)
+}
+
+async function readProposals(multisigPda: PublicKey) {
+  const pending = (await activeProposals(multisigPda)).slice(0, 16)
   if (!pending.length) return []
   const transactionAccounts = await connection.getMultipleAccountsInfo(pending.map((proposal) =>
     squads.getTransactionPda({ multisigPda, index: BigInt(proposal.transactionIndex.toString()) })[0]), 'confirmed')
@@ -87,8 +90,14 @@ async function readProposals(multisigPda: PublicKey) {
       description = describeVaultAction(vault)
     }
     return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind,
-      approved: proposal.approved.map((key) => key.toBase58()), description }
+      approved: proposal.approved.map((key) => key.toBase58()),
+      cancelled: proposal.cancelled.map((key) => key.toBase58()), description }
   })
+}
+
+function hasEarningsMemo(vault: squads.generated.VaultTransaction) {
+  return vault.message.instructions.some((ix) => vault.message.accountKeys[ix.programIdIndex]?.equals(MEMO_PROGRAM) &&
+    Buffer.from(ix.data).toString() === YIELD_SHARE_MEMO)
 }
 
 function describeVaultAction(vault: squads.generated.VaultTransaction) {
@@ -106,7 +115,8 @@ function describeVaultAction(vault: squads.generated.VaultTransaction) {
     const label = labels[data.subarray(0, 8).toString('hex')]
     return label && data.length === 16 ? [`${label}: ${data.readBigUInt64LE(8)} base units`] : []
   })
-  return [`Vault ${vault.vaultIndex} · ${vault.creator.toBase58()}`, ...description].join('\n')
+  return [hasEarningsMemo(vault) ? 'Move redeemed earnings to family spending' : null,
+    `Vault ${vault.vaultIndex} · ${vault.creator.toBase58()}`, ...description].filter(Boolean).join('\n')
 }
 
 async function readVaultBalances(multisigPda: PublicKey) {
@@ -213,7 +223,7 @@ async function buildConfig(
   const transactionIndex = BigInt(account.transactionIndex.toString()) + 1n
   const immediate = account.threshold === 1 && account.timeLock === 0
   const instructions = [
-    squads.instructions.configTransactionCreate({ multisigPda, transactionIndex, creator: payer, actions, memo: 'FamilyVault' }),
+    squads.instructions.configTransactionCreate({ multisigPda, transactionIndex, creator: payer, actions, memo: 'Kinrill' }),
     squads.instructions.proposalCreate({ multisigPda, transactionIndex, creator: payer }),
     squads.instructions.proposalApprove({ multisigPda, transactionIndex, member: payer }),
   ]
@@ -232,16 +242,34 @@ export function payWithAllowance(payer: PublicKey, multisigPda: PublicKey, spend
       multisig: multisigPda, member: payer, spendingLimit, vault, destination: recipient,
       systemProgram: SystemProgram.programId, mint: stableMint, vaultTokenAccount: getUsdcAccount(vault),
       destinationTokenAccount, tokenProgram: TOKEN_PROGRAM_ID,
-    }, { args: { amount: new BN(amount.toString()), decimals: USDC_DECIMALS, memo: 'FamilyVault payment' } }),
+    }, { args: { amount: new BN(amount.toString()), decimals: USDC_DECIMALS, memo: 'Kinrill payment' } }),
   ] }
 }
 
 export async function proposeVaultAction(
   payer: PublicKey, multisigPda: PublicKey, vault: VaultName, instructions: TransactionInstruction[], memo: string,
+  shareEarnings = false,
 ) {
   const account = await loadSquad(multisigPda)
   requireAdministrator(account, payer)
   const transactionIndex = BigInt(account.transactionIndex.toString()) + 1n
+  if (vault === 'savings') {
+    const staleIndex = BigInt(account.staleTransactionIndex.toString())
+    const active = (await activeProposals(multisigPda))
+      .map((proposal) => BigInt(proposal.transactionIndex.toString()))
+      .filter((index) => index >= staleIndex)
+    for (let offset = 0; offset < active.length; offset += 100) {
+      const proposals = await connection.getMultipleAccountsInfo(active.slice(offset, offset + 100).map((index) =>
+        squads.getTransactionPda({ multisigPda, index })[0]), 'confirmed')
+      for (const record of proposals) {
+        if (!record?.owner.equals(squads.PROGRAM_ID) || !hasDiscriminator(record.data, squads.generated.vaultTransactionDiscriminator)) continue
+        const [pending] = squads.accounts.VaultTransaction.fromAccountInfo(record)
+        if (pending.vaultIndex === vaultIndexes.savings && (shareEarnings || hasEarningsMemo(pending))) {
+          throw new Error('Resolve the pending Savings proposal before moving redeemed earnings.')
+        }
+      }
+    }
+  }
   const { blockhash } = await connection.getLatestBlockhash('confirmed')
   const transactionMessage = new TransactionMessage({ payerKey: getVault(multisigPda, vault), recentBlockhash: blockhash, instructions })
   const plan: TransactionPlan = { payer, instructions: [
@@ -255,7 +283,10 @@ export async function proposeVaultAction(
   return { plan, transactionIndex }
 }
 
-export async function executeVaultAction(payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint): Promise<TransactionPlan> {
+export async function executeVaultAction(
+  payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint,
+  validateYieldShare: (amount: bigint) => Promise<void>,
+): Promise<TransactionPlan> {
   const [proposalAddress] = squads.getProposalPda({ multisigPda, transactionIndex })
   const [transactionAddress] = squads.getTransactionPda({ multisigPda, index: transactionIndex })
   const [proposal, transaction] = await Promise.all([
@@ -274,6 +305,23 @@ export async function executeVaultAction(payer: PublicKey, multisigPda: PublicKe
     })
     return { payer, instructions: [squads.instructions.configTransactionExecute({ multisigPda, transactionIndex, member: payer, rentPayer: payer, spendingLimits })] }
   }
+  const [vault] = squads.accounts.VaultTransaction.fromAccountInfo(transaction)
+  if (hasEarningsMemo(vault)) {
+    const instructions = vault.message.instructions.filter((ix) =>
+      vault.message.accountKeys[ix.programIdIndex]?.equals(TOKEN_PROGRAM_ID),
+    )
+    const transfer = instructions[0]
+    const data = transfer && Buffer.from(transfer.data)
+    const owner = getVault(multisigPda, 'savings')
+    const destination = getUsdcAccount(getVault(multisigPda, 'spending'))
+    const keys = transfer && Array.from(transfer.accountIndexes, (index) => vault.message.accountKeys[index])
+    if (vault.vaultIndex !== vaultIndexes.savings || instructions.length !== 1 || data?.length !== 10 ||
+        data[0] !== 12 || data[9] !== USDC_DECIMALS || !keys?.[0]?.equals(getUsdcAccount(owner)) ||
+        !keys[1]?.equals(stableMint) || !keys[2]?.equals(destination) || !keys[3]?.equals(owner)) {
+      throw new Error('The earnings proposal contains an unexpected transfer.')
+    }
+    await validateYieldShare(data.readBigUInt64LE(1))
+  }
   const { instruction, lookupTableAccounts } = await squads.instructions.vaultTransactionExecute({
     connection, multisigPda, transactionIndex, member: payer,
   })
@@ -285,6 +333,14 @@ export async function approveProposal(payer: PublicKey, multisigPda: PublicKey, 
   return { payer, instructions: [squads.instructions.proposalApprove({ multisigPda, transactionIndex, member: payer })] }
 }
 
+export async function declineProposal(
+  payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint, vote: 'reject' | 'cancel',
+): Promise<TransactionPlan> {
+  requireAdministrator(await loadSquad(multisigPda), payer)
+  const instruction = vote === 'reject' ? squads.instructions.proposalReject : squads.instructions.proposalCancel
+  return { payer, instructions: [instruction({ multisigPda, transactionIndex, member: payer })] }
+}
+
 function hasDiscriminator(data: Buffer, expected: number[]) {
   return data.length >= expected.length && expected.every((byte, index) => data[index] === byte)
 }
@@ -292,6 +348,6 @@ function hasDiscriminator(data: Buffer, expected: number[]) {
 function requireAdministrator(account: squads.generated.Multisig, payer: PublicKey) {
   if (!account.configAuthority.equals(PublicKey.default) ||
     !account.members.some(({ key, permissions }) => key.equals(payer) && permissions.mask === squads.types.Permissions.all().mask)) {
-    throw new Error('This action requires a FamilyVault administrator.')
+    throw new Error('This action requires a Kinrill administrator.')
   }
 }

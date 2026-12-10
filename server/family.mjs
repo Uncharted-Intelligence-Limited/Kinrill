@@ -3,11 +3,11 @@ import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountIn
 import { getTransactionPda } from '@sqds/multisig'
 import { loadActivity } from './chain/activity.ts'
 import {
-  addAdministrator, approveProposal, buildLimitChange, createFamily, fundVault, fundVaultWithSol, getVault, payWithAllowance,
+  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getVault, payWithAllowance,
   proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction } from './chain/transactions.ts'
-import { USDC_MINT } from './chain/types.ts'
+import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
 
 const MAX_U64 = (1n << 64n) - 1n
 const vaultNames = ['spending', 'savings', 'credit']
@@ -33,6 +33,17 @@ export function getFamily(address) {
 
 export async function getActivity(address) {
   return { activity: await loadActivity(key(address)) }
+}
+
+export async function getEarnings(address) {
+  const { getSavingsEarnings } = await import('./kamino.mjs')
+  return getSavingsEarnings(key(address))
+}
+
+async function validateYieldShare(multisig, amount) {
+  const earnings = await getEarnings(multisig.toBase58())
+  if (!earnings.complete) throw new Error('Savings history is incomplete. Refresh before sharing earnings.')
+  if (amount > earnings.available) throw new Error('This exceeds the redeemed earnings available to share.')
 }
 
 export async function getReceipt(signature, lastValidBlockHeight = null) {
@@ -124,6 +135,11 @@ export async function prepareFamilyAction(action) {
       plan = await approveProposal(payer, multisig, units(action.index))
       break
     }
+    case 'reject':
+    case 'cancel': {
+      plan = await declineProposal(payer, multisig, units(action.index), action.kind)
+      break
+    }
     case 'pay': {
       const amount = units(action.amount)
       const recipient = key(action.recipient)
@@ -141,19 +157,28 @@ export async function prepareFamilyAction(action) {
       remainingAfter = String(available - amount)
       break
     }
+    case 'shareYield':
     case 'move':
     case 'directPay': {
+      const shareYield = action.kind === 'shareYield'
       if (action.kind === 'move' && !['savings', 'credit'].includes(action.vault)) throw new Error('Unknown source vault.')
-      const source = action.kind === 'move' ? action.vault : 'spending'
-      const destination = action.kind === 'move' ? getVault(multisig, 'spending') : key(action.recipient)
+      const amount = units(action.amount)
+      if (shareYield) await validateYieldShare(multisig, amount)
+      const source = shareYield ? 'savings' : action.kind === 'move' ? action.vault : 'spending'
+      const destination = action.kind === 'directPay' ? key(action.recipient) : getVault(multisig, 'spending')
       const owner = getVault(multisig, source)
-      const result = await proposeVaultAction(payer, multisig, source, usdcTransfer(owner, owner, destination, units(action.amount)), 'FamilyVault USDC transfer')
+      const instructions = usdcTransfer(owner, owner, destination, amount)
+      if (shareYield) instructions.push(new TransactionInstruction({
+        programId: MEMO_PROGRAM, keys: [{ pubkey: owner, isSigner: true, isWritable: false }], data: Buffer.from(YIELD_SHARE_MEMO),
+      }))
+      const result = await proposeVaultAction(payer, multisig, source, instructions,
+        shareYield ? YIELD_SHARE_MEMO : 'Kinrill USDC transfer', shareYield)
       plan = result.plan
       proposalIndex = String(result.transactionIndex)
       break
     }
     case 'execute': {
-      plan = await executeVaultAction(payer, multisig, units(action.index))
+      plan = await executeVaultAction(payer, multisig, units(action.index), (amount) => validateYieldShare(multisig, amount))
       plan.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_100_000 }))
       break
     }
@@ -178,12 +203,12 @@ export async function prepareFamilyAction(action) {
         keys: keys.map(({ address, role }) => ({ pubkey: key(address), isWritable: !!(role & 1), isSigner: !!(role & 2) })),
       })))
       if (action.operation === 'release') instructions.push(createCloseAccountInstruction(ata, owner, owner))
-      const result = await proposeVaultAction(payer, multisig, vaultName, instructions, `FamilyVault Kamino ${action.operation}`)
+      const result = await proposeVaultAction(payer, multisig, vaultName, instructions, `Kinrill Kamino ${action.operation}`)
       plan = result.plan
       proposalIndex = String(result.transactionIndex)
       break
     }
-    default: throw new Error('Unknown FamilyVault action.')
+    default: throw new Error('Unknown Kinrill action.')
   }
   if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
   return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, remainingAfter }

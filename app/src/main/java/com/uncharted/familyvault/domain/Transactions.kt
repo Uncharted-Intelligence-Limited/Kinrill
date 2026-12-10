@@ -11,8 +11,11 @@ enum class FamilyAction(val code: String, val title: String) {
     Revoke("revoke", "Revoke allowance"),
     AddAdministrator("addAdmin", "Add co-administrator"),
     Approve("approve", "Approve family proposal"),
+    Reject("reject", "Reject family proposal"),
+    Cancel("cancel", "Cancel approved proposal"),
     Pay("pay", "Pay from allowance"),
     Move("move", "Move USDC to spending"),
+    ShareYield("shareYield", "Share redeemed earnings"),
     DirectPay("directPay", "Pay as administrator"),
     Execute("execute", "Execute approved proposal"),
     Supply("kamino", "Supply USDC"),
@@ -45,7 +48,29 @@ data class FamilyReceipt(
     val feePayer: String? = null,
 )
 
-data class FamilyProposal(val index: String, val status: String, val approved: Set<String>, val description: String)
+data class FamilyProposal(
+    val index: String,
+    val status: String,
+    val approved: Set<String>,
+    val description: String,
+    val cancelled: Set<String> = emptySet(),
+)
+
+data class SavingsEarnings(
+    val complete: Boolean,
+    val available: BigInteger?,
+    val realized: BigInteger?,
+    val principal: BigInteger?,
+    val receipts: List<SavingsReceipt>,
+)
+
+data class SavingsReceipt(
+    val kind: String,
+    val signature: String,
+    val timestampSeconds: Long?,
+    val amount: BigInteger,
+    val earnings: BigInteger?,
+)
 
 private const val SystemProgram = "11111111111111111111111111111111"
 private const val SquadsProgram = "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf"
@@ -79,7 +104,7 @@ fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview) {
         FamilyAction.FundSol -> listOf(SystemProgram)
         FamilyAction.Pay -> listOf(AssociatedTokenProgram, SquadsProgram)
         FamilyAction.Execute -> listOf(ComputeProgram, SquadsProgram)
-        FamilyAction.Create, FamilyAction.Approve -> listOf(SquadsProgram)
+        FamilyAction.Create, FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel -> listOf(SquadsProgram)
         else -> List(if (review.action in setOf(FamilyAction.Limit, FamilyAction.Revoke, FamilyAction.AddAdministrator) && review.proposalIndex == null) 4 else 3) { SquadsProgram }
     }
     require(programs == expected) { "The server returned an unexpected instruction sequence." }

@@ -33,6 +33,8 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun positions(family: String): JSONObject = request("/api/kamino/positions?family=${encode(family)}")
 
+    suspend fun earnings(family: String): JSONObject = request("/api/kamino/earnings?family=${encode(family)}")
+
     suspend fun family(family: String): JSONObject = request("/api/family?address=${encode(family)}")
 
     suspend fun activity(family: String): JSONObject = request("/api/activity?address=${encode(family)}")
@@ -62,8 +64,8 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
             val success = connection.responseCode in 200..299
             val stream = if (success) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val data = runCatching { JSONObject(text) }.getOrElse { error("The FamilyVault API did not return a usable response.") }
-            check(success) { data.optString("message", "The FamilyVault API is unavailable.") }
+            val data = runCatching { JSONObject(text) }.getOrElse { error("The Kinrill API did not return a usable response.") }
+            check(success) { data.optString("message", "The Kinrill API is unavailable.") }
             data
         } finally {
             connection.disconnect()

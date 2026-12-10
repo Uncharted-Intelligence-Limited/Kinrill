@@ -6,10 +6,12 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyReceipt
+import com.uncharted.familyvault.domain.SavingsEarnings
 import com.uncharted.familyvault.ui.FamilyVaultScreen
 import com.uncharted.familyvault.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
@@ -17,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.math.BigInteger
 
 @RunWith(AndroidJUnit4::class)
 class FamilyVaultScreenTest {
@@ -75,6 +78,23 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Your vault deposit").assertExists()
         compose.onNodeWithText("Submitted payment").assertExists()
         compose.onNodeWithText("Another member's payment").assertDoesNotExist()
+    }
+
+    @Test
+    fun earningsSharingRequiresVerifiedFundsAndStartsAnAdminProposal() {
+        val earnings = SavingsEarnings(false, null, null, null, emptyList())
+        state.value = WalletUiState(admin = true, family = "family", earnings = earnings)
+        openScreen()
+        compose.onNodeWithText("Earn", substring = false).performClick()
+        compose.onNodeWithText("Share earnings").performScrollTo().assertIsNotEnabled()
+
+        compose.runOnIdle {
+            val amount = BigInteger.valueOf(250_000)
+            state.value = state.value.copy(earnings = earnings.copy(complete = true, available = amount, realized = amount))
+        }
+        compose.onNodeWithText("Share earnings").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Review").performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.ShareYield to mapOf("amount" to "0.25"), review) }
     }
 
     private fun openScreen() {

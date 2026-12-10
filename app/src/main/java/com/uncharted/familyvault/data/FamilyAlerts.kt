@@ -84,7 +84,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         val pending = PendingIntent.getActivity(applicationContext, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val alert = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
-            .setContentText("Check the FamilyVault snapshot and its source before taking action.")
+            .setContentText("Open Kinrill to review the household balance.")
             .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
         if (hasPermission()) manager.notify(family.hashCode(), alert)
     }

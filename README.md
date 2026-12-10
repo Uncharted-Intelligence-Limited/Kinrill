@@ -1,6 +1,6 @@
-# FamilyVault
+# Kinrill
 
-FamilyVault is a native Android app for family spending allowances, savings and credit on Solana Devnet. The Android app uses Kotlin, Jetpack Compose and Material 3 Expressive 1.5.0. It starts from Solana Mobile’s official Kotlin Compose Minimal template.
+Kinrill is a native Android app for family spending allowances, savings and credit on Solana Devnet. The Android app uses Kotlin, Jetpack Compose and Material 3 Expressive 1.5.0. It starts from Solana Mobile’s official Kotlin Compose Minimal template.
 
 ## Run locally
 
@@ -44,3 +44,5 @@ The full dual-wallet payment, deposit and redemption, borrowing and repayment pa
 After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
 
 Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Allowance receipts identify the member wallet. Members see receipts related to their connected wallet, and administrators see the family ledger.
+
+Earn matches the Savings vault’s USDC and collateral shares to its confirmed history. On redemption, it allocates principal in proportion to shares redeemed and shows the remaining realized USDC that can move to Spending. The transfer goes through a Squads proposal and the API checks availability again before execution. If the RPC cannot establish the transaction history or account balances, the earnings estimate and sharing action are unavailable.

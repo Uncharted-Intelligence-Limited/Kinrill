@@ -6,7 +6,7 @@ import { generated, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
 import type { ParsedTransactionWithMeta, PublicKey } from '@solana/web3.js'
 import { getUsdcAccount, getVault } from './squads.ts'
 import { connection } from './transactions.ts'
-import { USDC_MINT } from './types.ts'
+import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 export type ActivityItem = {
   signature: string
@@ -115,7 +115,9 @@ export function describeActivity(
       info?.destination === vaults.spendingUsdc.toBase58() && info?.tokenAmount?.amount === spending.toString()
   })
   if (spending > 0n && savings === -spending && movedToSpending(vaults.savingsUsdc)) {
-    return { title: 'Moved savings to spending', amount: spending }
+    const earnings = instructions.some((instruction) => 'parsed' in instruction &&
+      instruction.programId.equals(MEMO_PROGRAM) && instruction.parsed === YIELD_SHARE_MEMO)
+    return { title: earnings ? 'Shared savings earnings' : 'Moved savings to spending', amount: spending }
   }
   if (spending > 0n && credit === -spending && movedToSpending(vaults.creditUsdc)) {
     return { title: 'Moved credit to spending', amount: spending }

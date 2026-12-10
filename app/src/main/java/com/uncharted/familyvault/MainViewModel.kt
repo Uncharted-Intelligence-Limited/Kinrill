@@ -27,6 +27,8 @@ import com.uncharted.familyvault.domain.FamilyProposal
 import com.uncharted.familyvault.domain.FamilyReceipt
 import com.uncharted.familyvault.domain.MaxTokenAmount
 import com.uncharted.familyvault.domain.PaymentApproval
+import com.uncharted.familyvault.domain.SavingsEarnings
+import com.uncharted.familyvault.domain.SavingsReceipt
 import com.uncharted.familyvault.domain.SolDecimals
 import com.uncharted.familyvault.domain.SpendingLimit
 import com.uncharted.familyvault.domain.SpendingPeriod
@@ -58,6 +60,7 @@ data class WalletUiState(
     val collateral: BigInteger? = null,
     val debt: BigInteger? = null,
     val savingsSupplied: BigInteger? = null,
+    val earnings: SavingsEarnings? = null,
     val creditUsdc: BigInteger? = null,
     val savingsSol: BigInteger? = null,
     val creditSol: BigInteger? = null,
@@ -89,7 +92,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val checkingSignatures = mutableSetOf<String>()
     private val seekerConnect = SeekerConnect(
         SeekerConnectConfig(
-            identity = DappIdentity("FamilyVault", BuildConfig.IDENTITY_URL, "favicon.ico"),
+            identity = DappIdentity(application.getString(R.string.app_name), BuildConfig.IDENTITY_URL, "favicon.ico"),
             chain = Devnet,
         ),
         MwaSeekerLink(application),
@@ -134,7 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 approvalToShare = null, paymentApproval = null,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
-                savingsSupplied = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
+                savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
         }
         refresh()
     }
@@ -162,9 +165,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         approvalThreshold = data.getInt("threshold"),
                         proposals = data.getJSONArray("proposals").objects().map { proposal ->
                             FamilyProposal(proposal.getString("index"), proposal.getString("status"),
-                                proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"))
+                                proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"),
+                                proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty())
                         },
                     )
+                }
+                val wallet = _uiState.value.address
+                if (_uiState.value.family == family && _uiState.value.admin && wallet != null) {
+                    val earnings = runCatching { decodeEarnings(api.earnings(family)) }
+                        .getOrDefault(SavingsEarnings(false, null, null, null, emptyList()))
+                    _uiState.update {
+                        if (it.family == family && it.address == wallet && it.admin) it.copy(earnings = earnings) else it
+                    }
                 }
             }.onFailure(::showError)
         }
@@ -243,11 +255,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val description = buildList {
                     add(action.title)
                     if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
-                    if (action == FamilyAction.Approve || action == FamilyAction.Execute) {
+                    if (action in setOf(FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute)) {
                         val index = fields.getValue("index")
                         add("Squads proposal #$index")
                         state.proposals.firstOrNull { it.index == index }?.description?.let(::add)
                     }
+                    if (action == FamilyAction.ShareYield) add("From Savings to family Spending.")
                     requested?.let {
                         if (it == MaxTokenAmount) add("Amount: the full position")
                         else add("Amount: ${formatAmount(it, decimals)} ${if (decimals == SolDecimals) "SOL" else "USDC"}")
@@ -377,7 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferences.edit().putString("family:$wallet", address).apply()
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, limits = emptyList(), spending = null, savings = null, collateral = null,
-                debt = null, savingsSupplied = null, creditUsdc = null, savingsSol = null, creditSol = null,
+                debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false,
                 receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
@@ -443,12 +456,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun showError(error: Throwable) {
-        _uiState.update { it.copy(message = error.message ?: "FamilyVault could not complete that action.") }
+        _uiState.update { it.copy(message = error.message ?: "Kinrill could not complete that action.") }
     }
 }
 
 private fun JSONArray.strings() = (0 until length()).map(::getString)
 private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
+
+private fun decodeEarnings(data: JSONObject) = SavingsEarnings(
+    data.getBoolean("complete"), data.optString("available").toBigIntegerOrNull(),
+    data.optString("realized").toBigIntegerOrNull(), data.optString("principal").toBigIntegerOrNull(),
+    data.getJSONArray("receipts").objects().map { receipt ->
+        SavingsReceipt(receipt.getString("kind"), receipt.getString("signature"),
+            receipt.optLong("timestamp").takeIf { it > 0 }, receipt.getString("amount").toBigInteger(),
+            receipt.optString("earnings").toBigIntegerOrNull())
+    },
+)
 
 private fun decodeLimit(value: JSONObject) = SpendingLimit(
     address = value.getString("address"), member = value.getString("member"),

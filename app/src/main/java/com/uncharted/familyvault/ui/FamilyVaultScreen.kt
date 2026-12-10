@@ -54,15 +54,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.uncharted.familyvault.R
 import com.uncharted.familyvault.WalletUiState
 import com.uncharted.familyvault.domain.UsdcDecimals
 import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyLink
+import com.uncharted.familyvault.domain.SavingsEarnings
 import com.uncharted.familyvault.domain.SpendingPeriod
 import com.uncharted.familyvault.domain.calculateCoverage
 import com.uncharted.familyvault.domain.formatAmount
@@ -136,7 +139,7 @@ fun FamilyVaultScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 IconTile(Page.Home, 44)
-                Text("FamilyVault", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.app_name), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 FilledTonalButton(onClick = { input = Input.Wallet }, enabled = !state.isLoading) {
                     Text(state.address?.let(::shorten) ?: "Wallet")
                 }
@@ -167,13 +170,23 @@ fun FamilyVaultScreen(
                         Text("Proposal #${proposal.index}", style = MaterialTheme.typography.titleMedium)
                         Text(proposal.description, color = colors.onSurfaceVariant)
                         Text("${proposal.approved.size} of ${state.approvalThreshold} approvals")
-                        if (proposal.status == "Approved") {
-                            FilledTonalButton(onClick = { onPrepare(FamilyAction.Execute, mapOf("index" to proposal.index)) }, enabled = !state.isLoading) {
-                                Text("Review execution")
-                            }
-                        } else if (state.address !in proposal.approved) {
-                            FilledTonalButton(onClick = { onPrepare(FamilyAction.Approve, mapOf("index" to proposal.index)) }, enabled = !state.isLoading) {
-                                Text("Review approval")
+                        if (proposal.cancelled.isNotEmpty()) Text("${proposal.cancelled.size} of ${state.approvalThreshold} cancellation votes")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val fields = mapOf("index" to proposal.index)
+                            if (proposal.status == "Approved") {
+                                FilledTonalButton(onClick = { onPrepare(FamilyAction.Execute, fields) }, enabled = !state.isLoading) {
+                                    Text("Review execution")
+                                }
+                                if (state.address !in proposal.cancelled) OutlinedButton(onClick = { onPrepare(FamilyAction.Cancel, fields) }, enabled = !state.isLoading) {
+                                    Text("Review cancellation")
+                                }
+                            } else {
+                                if (state.address !in proposal.approved) FilledTonalButton(onClick = { onPrepare(FamilyAction.Approve, fields) }, enabled = !state.isLoading) {
+                                    Text("Review approval")
+                                }
+                                OutlinedButton(onClick = { onPrepare(FamilyAction.Reject, fields) }, enabled = !state.isLoading) {
+                                    Text("Review rejection")
+                                }
                             }
                         }
                     }
@@ -208,6 +221,11 @@ fun FamilyVaultScreen(
                                 OutlinedButton(onClick = { openAction(FamilyAction.FundSol, "savings") }) { Text("Add SOL for rent") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.Move, "savings") }) { Text("Move to spending") }
                             } else OutlinedButton(onClick = onRefresh) { Text("Refresh position") }
+                        }
+                        if (state.admin && (state.family != null || state.earnings != null)) {
+                            SavingsHistory(state.earnings, state.isLoading, onRefresh) { available ->
+                                openAction(FamilyAction.ShareYield, amount = formatAmount(available, minimumDecimals = 0).replace(",", ""))
+                            }
                         }
                     }
                     Page.Credit -> {
@@ -332,7 +350,7 @@ fun FamilyVaultScreen(
     input?.let { type ->
         AlertDialog(
             onDismissRequest = { input = null },
-            title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "FamilyVault code"; Input.Request -> "Payment request QR" }) },
+            title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "Kinrill code"; Input.Request -> "Payment request QR" }) },
             text = {
                 if (type == Input.Wallet) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -430,6 +448,49 @@ fun FamilyVaultScreen(
 }
 
 @Composable
+private fun SavingsHistory(earnings: SavingsEarnings?, isLoading: Boolean, onRefresh: () -> Unit, onShare: (BigInteger) -> Unit) {
+    val openUri = LocalUriHandler.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Panel {
+        Text("Earnings", style = MaterialTheme.typography.titleLarge)
+        when {
+            earnings == null -> Text("Checking savings history…", color = muted)
+            !earnings.complete -> Text("Savings history could not be verified. Refresh before sharing earnings.", color = muted)
+            else -> {
+                Metric("Realized earnings", earnings.realized?.let(::usdc) ?: "—")
+                Metric("Redeemed earnings available to share", earnings.available?.let(::usdc) ?: "—")
+                Metric("Principal still supplied", earnings.principal?.let(::usdc) ?: "—")
+                if (earnings.receipts.isEmpty()) Text("Supply or redeem USDC to start your savings history.", color = muted)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val available = earnings?.available?.takeIf { earnings.complete }
+            FilledTonalButton(onClick = { available?.let(onShare) }, enabled = !isLoading && available != null && available.signum() > 0) {
+                Text("Share earnings")
+            }
+            OutlinedButton(onClick = onRefresh, enabled = !isLoading) { Text("Refresh history") }
+        }
+        if (earnings != null) earnings.receipts.forEach { receipt ->
+            TextButton(onClick = { openUri.openUri("https://explorer.solana.com/tx/${receipt.signature}?cluster=devnet") }) {
+                Column(Modifier.fillMaxWidth()) {
+                    val action = when (receipt.kind) {
+                        "supply" -> "Supplied"
+                        "redeem" -> "Redeemed"
+                        else -> "Shared"
+                    }
+                    Text("$action ${usdc(receipt.amount)}")
+                    val details = listOfNotNull(
+                        receipt.earnings?.let { "Realized ${usdc(it)}" },
+                        receipt.timestampSeconds?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1_000)) },
+                    )
+                    if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit, onBudget: () -> Unit, navigate: (Page) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val quotes = state.priceSnapshot
@@ -476,7 +537,9 @@ private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Section("Family accounts")
         FamilyAccountRow(Page.Family, "Spending", "Family allowances", state.spending?.let(::usdc), true, false, navigate)
-        FamilyAccountRow(Page.Earn, "Savings", "Kamino Lend", state.savings?.let(::usdc), false, false, navigate)
+        val realized = state.earnings?.realized?.takeIf { state.admin && state.earnings.complete }
+        FamilyAccountRow(Page.Earn, "Savings", realized?.let { "${usdc(it)} realized" } ?: "Kamino Lend",
+            state.savings?.let { usdc(it + (state.savingsSupplied ?: BigInteger.ZERO)) }, false, false, navigate)
         FamilyAccountRow(Page.Credit, "Credit", "SOL-backed USDC", state.debt?.let(::usdc), false, true, navigate)
     }
 
