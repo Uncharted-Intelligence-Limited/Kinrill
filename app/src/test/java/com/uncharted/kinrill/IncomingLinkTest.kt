@@ -4,6 +4,7 @@ import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.IncomingLink
+import com.uncharted.kinrill.domain.KinrillAppLinks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -12,6 +13,7 @@ import org.junit.Test
 
 class IncomingLinkTest {
     private val address = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+    private val identity = "https://REVIEW.kinrill.test/wallet/"
 
     @Test
     fun routesExistingInvitationsMemberAddressesAndPayments() {
@@ -32,6 +34,42 @@ class IncomingLinkTest {
         val wrongNetwork = invitation.replace(Devnet.replace(":", "%3A"), "solana%3Amainnet")
         listOf(invitation.replace("kinrill:", "https:"), wrongNetwork, "kinrill://other?$address").forEach {
             assertTrue(runCatching { IncomingLink.parse(it) }.isFailure)
+        }
+    }
+
+    @Test
+    fun wrapsEveryFamilyCodeAtTheIdentityOriginAndKeepsItsFieldsOutOfTheQuery() {
+        val links = listOf(
+            FamilyLink(FamilyLink.Kind.Family, address),
+            FamilyLink(FamilyLink.Kind.Member, address),
+            FamilyLink(FamilyLink.Kind.Pay, address, "12.500001"),
+        )
+        for (link in links) {
+            val code = link.encode()
+            val shared = KinrillAppLinks.forSharing(code, identity)
+            assertEquals("https://review.kinrill.test/link/${link.kind.segment}#${code.substringAfter('?')}", shared)
+            assertEquals(IncomingLink.Code(link), IncomingLink.parse(shared, identity))
+            assertEquals(IncomingLink.Code(link), IncomingLink.parse(shared.replaceFirst("https:", "http:"), identity))
+            assertEquals(code, KinrillAppLinks.forSharing(code, "https://kinrill.local"))
+            assertEquals(code, KinrillAppLinks.forSharing(code, "https://review.kinrill.test:4443"))
+        }
+    }
+
+    @Test
+    fun sharedLinksRequireTheConfiguredHostAnExactPathAndOneFragment() {
+        val shared = KinrillAppLinks.forSharing(FamilyLink(FamilyLink.Kind.Family, address).encode(), identity)
+        listOf(
+            shared.replace("review.kinrill.test", "review.kinrill.test.bad.test"),
+            shared.replace("review.kinrill.test", "elsewhere.test@review.kinrill.test"),
+            shared.replace("review.kinrill.test", "review.kinrill.test:4443"),
+            shared.replace("/family#", "/family/extra#"),
+            shared.replace("/family#", "/%66amily#"),
+            shared.replace("#", "?"),
+            shared.replace("#", "?extra=field#"),
+            shared.replace("solana%3Adevnet", "solana%3Amainnet"),
+            shared.substringBefore('#'),
+        ).forEach { value ->
+            assertThrows(IllegalArgumentException::class.java) { IncomingLink.parse(value, identity) }
         }
     }
 

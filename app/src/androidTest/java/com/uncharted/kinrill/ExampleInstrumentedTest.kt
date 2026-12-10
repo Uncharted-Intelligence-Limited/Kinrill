@@ -2,6 +2,9 @@ package com.uncharted.kinrill
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.uncharted.kinrill.domain.IncomingLink
+import com.uncharted.kinrill.domain.KinrillAppLinks
+import com.uncharted.kinrill.domain.PaymentApproval
 
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,5 +23,17 @@ class ExampleInstrumentedTest {
         // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("com.uncharted.kinrill", appContext.packageName)
+    }
+
+    @Test
+    fun approvalLinkKeepsTheOriginalWalletMessageAndSignature() {
+        val identity = "https://review.kinrill.test"
+        val wallet = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val request = PaymentApproval(wallet, wallet, wallet, 12_500_001.toBigInteger(), signature = "fake-signature")
+        val shared = KinrillAppLinks.forSharing(request.link(), identity)
+        assertTrue(shared.startsWith("$identity/link/approval#payload="))
+        val decoded = IncomingLink.parse(shared, identity) as IncomingLink.Approval
+        assertEquals(request, decoded.request)
+        assertArrayEquals(request.message(), decoded.request.message())
     }
 }

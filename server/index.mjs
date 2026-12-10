@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createQuoteService, createReserveLiquidityService, createSolHistoryService } from './quotes.mjs'
+import { serveAppLink } from './app-links.mjs'
 
 const port = Number(process.env.PORT ?? 47918)
 const host = process.env.HOST ?? '127.0.0.1'
@@ -42,6 +43,7 @@ createServer(async (request, response) => {
     response.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=3600' })
     return response.end(walletIcon)
   }
+  if (request.method === 'GET' && serveAppLink(response, path)) return
   if (path === '/.well-known/assetlinks.json' && request.method === 'GET' && fingerprints.length) {
     return json(response, 200, [{ relation: ['delegate_permission/common.handle_all_urls'], target: {
       namespace: 'android_app', package_name: 'com.uncharted.kinrill', sha256_cert_fingerprints: fingerprints,

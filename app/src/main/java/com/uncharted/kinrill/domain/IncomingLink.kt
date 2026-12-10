@@ -1,5 +1,6 @@
 package com.uncharted.kinrill.domain
 
+import com.uncharted.kinrill.BuildConfig
 import java.net.URI
 
 internal sealed interface IncomingLink {
@@ -21,14 +22,21 @@ internal sealed interface IncomingLink {
     }
 
     companion object {
-        fun parse(raw: String): IncomingLink {
+        fun parse(raw: String, identityUrl: String = BuildConfig.IDENTITY_URL): IncomingLink {
             require(raw.length <= 1600) { "This link is too long." }
             val value = raw.trim()
             val uri = runCatching { URI(value) }.getOrElse { throw IllegalArgumentException("This code is invalid.") }
             if (uri.scheme.equals("solana", ignoreCase = true)) return Code(decodeSolanaPayCode(uri))
+            if (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
+                return parseNative(URI(KinrillAppLinks.toNative(uri, identityUrl)))
+            }
+            return parseNative(uri)
+        }
+
+        private fun parseNative(uri: URI): IncomingLink {
             require(isKinrillLinkScheme(uri.scheme)) { "Open a Kinrill invitation or a Devnet USDC payment code." }
-            return if (uri.host == "approval") Approval(PaymentApproval.parse(value))
-            else Code(FamilyLink.decode(value))
+            return if (uri.host == "approval") Approval(PaymentApproval.parse(uri.toString()))
+            else Code(FamilyLink.decode(uri.toString()))
         }
     }
 }

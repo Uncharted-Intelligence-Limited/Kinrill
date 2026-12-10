@@ -39,7 +39,9 @@ Use the HTTPS origin where the reviewer can reach the Kinrill API. The `review` 
 apksigner verify --print-certs app/build/outputs/apk/review/app-review.apk
 ```
 
-Set `KINRILL_APP_CERT_FINGERPRINTS` in the backend environment to the SHA-256 certificate fingerprint of the exact APK. Use colon-separated bytes, with commas between fingerprints when serving more than one signed APK. The identity origin serves `/.well-known/assetlinks.json` and `/wallet-icon.webp`. If the identity uses a separate host, serve those same two paths there.
+Set `KINRILL_APP_CERT_FINGERPRINTS` in the backend environment to the SHA-256 certificate fingerprint of the exact APK. Use colon-separated bytes, with commas between fingerprints when serving more than one signed APK. The identity origin serves `/.well-known/assetlinks.json`, `/wallet-icon.webp`, and the four App Link routes under `/link/`. If the identity uses a separate HTTPS host, route those paths to the same backend from that host.
+
+With a configured HTTPS identity, Android's share sheet sends tappable invitation and payment links. After Android verifies the identity domain, it opens those links directly in Kinrill. The browser fallback offers **Open Kinrill**, and the app can also paste a shared link via **Open QR code**. The shared payload is in the URL fragment, so the link endpoint only receives the route. Existing QR codes continue to open. Verify the exact installed APK's association with `adb shell pm verify-app-links --re-verify com.uncharted.kinrill` and `adb shell pm get-app-links com.uncharted.kinrill` using the public identity host.
 
 Build the API image from the repository root and run a single instance with persistent approval storage. Keep the API port behind the HTTPS endpoint. The `.env` file stays on the server and supplies market API credentials at runtime.
 

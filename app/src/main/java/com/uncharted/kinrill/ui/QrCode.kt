@@ -19,10 +19,12 @@ import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.uncharted.kinrill.domain.KinrillAppLinks
 
 @Composable
 fun QrCodeDialog(title: String, code: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val shareLink = remember(code) { KinrillAppLinks.forSharing(code) }
     val bitmap = remember(code) {
         val size = 512
         val matrix = QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 4))
@@ -41,9 +43,9 @@ fun QrCodeDialog(title: String, code: String, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         confirmButton = {
             TextButton(onClick = {
-                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
+                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shareLink)
                 context.startActivity(Intent.createChooser(share, title))
-            }) { Text("Share code") }
+            }) { Text(if (shareLink == code) "Share code" else "Share link") }
         },
     )
 }
