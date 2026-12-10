@@ -1,0 +1,190 @@
+import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js'
+import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from '@solana/spl-token'
+import { getTransactionPda } from '@sqds/multisig'
+import { loadActivity } from './chain/activity.ts'
+import {
+  addAdministrator, approveProposal, buildLimitChange, createFamily, fundVault, fundVaultWithSol, getVault, payWithAllowance,
+  proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
+} from './chain/squads.ts'
+import { connection, prepareTransaction, refreshUnsignedTransaction } from './chain/transactions.ts'
+import { USDC_MINT } from './chain/types.ts'
+
+const MAX_U64 = (1n << 64n) - 1n
+const vaultNames = ['spending', 'savings', 'credit']
+const periods = {
+  OneTime: null, Day: 86_400, Week: 604_800, Month: 2_592_000,
+}
+
+function units(value) {
+  if (typeof value !== 'string' || !/^\d{1,20}$/.test(value)) throw new Error('Invalid amount.')
+  const amount = BigInt(value)
+  if (amount <= 0n || amount > MAX_U64) throw new Error('Invalid amount.')
+  return amount
+}
+
+function key(value) {
+  if (typeof value !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value)) throw new Error('Invalid Solana address.')
+  return new PublicKey(value)
+}
+
+export function getFamily(address) {
+  return readFamily(key(address))
+}
+
+export async function getActivity(address) {
+  return { activity: await loadActivity(key(address)) }
+}
+
+export async function getReceipt(signature, lastValidBlockHeight = null) {
+  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature)) {
+    throw new Error('Invalid transaction signature.')
+  }
+  if (lastValidBlockHeight !== null &&
+      (!/^\d+$/.test(lastValidBlockHeight) || !Number.isSafeInteger(Number(lastValidBlockHeight)))) {
+    throw new Error('Invalid transaction validity height.')
+  }
+  const lookup = async () => (await connection.getSignatureStatuses([signature], { searchTransactionHistory: true })).value[0]
+  let status = await lookup()
+  if (!status && lastValidBlockHeight !== null &&
+      await connection.getBlockHeight('finalized') > Number(lastValidBlockHeight)) {
+    status = await lookup()
+    if (!status) return { status: 'expired' }
+  }
+  if (status?.confirmationStatus === 'confirmed' || status?.confirmationStatus === 'finalized') {
+    return { status: status.err ? 'failed' : status.confirmationStatus }
+  }
+  return { status: 'pending' }
+}
+
+export async function prepareFamilyAction(action) {
+  const payer = key(action.wallet)
+  if (action.kind === 'create') {
+    const { multisigPda, plan } = await createFamily(payer)
+    return { ...await prepareTransaction(plan), family: multisigPda.toBase58(), action: action.kind }
+  }
+
+  const multisig = key(action.family)
+  if (action.kind === 'directPay' && action.approval) {
+    const { reservePayment, verifyApproval } = await import('./approval.mjs')
+    const request = await verifyApproval(action.approval)
+    if (request.family !== action.family || request.recipient !== action.recipient || request.amount !== action.amount) {
+      throw new Error('The payment differs from the signed approval request.')
+    }
+    return reservePayment(request, {
+      wallet: action.wallet,
+      build: () => prepareFamilyAction({ ...action, approval: undefined }),
+      finalizedBlockHeight: () => connection.getBlockHeight('finalized'),
+      refresh: async (previous) => {
+        const [proposalTransaction] = getTransactionPda({ multisigPda: multisig, index: units(previous.proposalIndex) })
+        if (await connection.getAccountInfo(proposalTransaction, 'confirmed')) {
+          throw new Error(`Squads proposal #${previous.proposalIndex} already exists. Check the family’s proposals before requesting another payment.`)
+        }
+        return refreshUnsignedTransaction(previous)
+      },
+    })
+  }
+  let plan
+  let proposalIndex
+  let remainingAfter
+  switch (action.kind) {
+    case 'fund': {
+      if (!vaultNames.includes(action.vault)) throw new Error('Unknown vault.')
+      plan = fundVault(payer, multisig, action.vault, units(action.amount))
+      break
+    }
+    case 'fundSol': {
+      const vault = action.vault ?? 'credit'
+      if (!['savings', 'credit'].includes(vault)) throw new Error('Choose the savings or credit vault for SOL funding.')
+      plan = fundVaultWithSol(payer, multisig, vault, units(action.amount))
+      break
+    }
+    case 'limit': {
+      if (!Object.hasOwn(periods, action.period) || !Array.isArray(action.recipients) || action.recipients.length > 8) {
+        throw new Error('Choose a period and up to eight approved recipients.')
+      }
+      const member = key(action.member)
+      const current = (await readLimits(multisig)).find((limit) => limit.member === member.toBase58())
+      plan = await buildLimitChange({
+        payer, multisigPda: multisig, member, destinations: action.recipients.map(key),
+        amount: units(action.amount), period: action.period, replace: current ? key(current.address) : undefined,
+      })
+      break
+    }
+    case 'revoke': {
+      const limit = key(action.limit)
+      if (!(await readLimits(multisig)).some(({ address }) => address === limit.toBase58())) throw new Error('This allowance is inactive.')
+      plan = await revokeLimit(payer, multisig, limit)
+      break
+    }
+    case 'addAdmin': {
+      plan = await addAdministrator(payer, multisig, key(action.member))
+      break
+    }
+    case 'approve': {
+      plan = await approveProposal(payer, multisig, units(action.index))
+      break
+    }
+    case 'pay': {
+      const amount = units(action.amount)
+      const recipient = key(action.recipient)
+      const snapshot = await readFamily(multisig)
+      const ours = snapshot.limits.filter(({ member }) => member === payer.toBase58())
+      const limit = ours.find(({ destinations }) => destinations.includes(recipient.toBase58()))
+      if (!ours.length) throw new Error('No active allowance for this wallet.')
+      if (!limit) throw new Error('This wallet is outside the approved recipients.')
+      if (snapshot.chainTime === null) throw new Error('The Solana clock is unavailable.')
+      const seconds = periods[limit.period]
+      const available = seconds !== null && snapshot.chainTime - limit.lastReset > seconds ? limit.amount : limit.remaining
+      if (amount > available) throw new Error('This exceeds the remaining allowance.')
+      if (amount > snapshot.spending) throw new Error('The spending vault needs more USDC.')
+      plan = payWithAllowance(payer, multisig, key(limit.address), recipient, amount)
+      remainingAfter = String(available - amount)
+      break
+    }
+    case 'move':
+    case 'directPay': {
+      if (action.kind === 'move' && !['savings', 'credit'].includes(action.vault)) throw new Error('Unknown source vault.')
+      const source = action.kind === 'move' ? action.vault : 'spending'
+      const destination = action.kind === 'move' ? getVault(multisig, 'spending') : key(action.recipient)
+      const owner = getVault(multisig, source)
+      const result = await proposeVaultAction(payer, multisig, source, usdcTransfer(owner, owner, destination, units(action.amount)), 'FamilyVault USDC transfer')
+      plan = result.plan
+      proposalIndex = String(result.transactionIndex)
+      break
+    }
+    case 'execute': {
+      plan = await executeVaultAction(payer, multisig, units(action.index))
+      plan.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_100_000 }))
+      break
+    }
+    case 'kamino': {
+      const { buildKaminoAction } = await import('./kamino.mjs')
+      const amount = units(action.amount)
+      const savings = ['supply', 'redeem'].includes(action.operation)
+      const nativeSol = ['collateralize', 'release'].includes(action.operation)
+      const vaultName = savings ? 'savings' : 'credit'
+      const owner = getVault(multisig, vaultName)
+      const mint = nativeSol ? NATIVE_MINT : key(USDC_MINT)
+      const ata = getAssociatedTokenAddressSync(mint, owner, true)
+      const instructions = [createAssociatedTokenAccountIdempotentInstruction(owner, ata, owner, mint)]
+      if (action.operation === 'collateralize') {
+        instructions.push(SystemProgram.transfer({ fromPubkey: owner, toPubkey: ata, lamports: amount }))
+        instructions.push(createSyncNativeInstruction(ata))
+      }
+      const built = await buildKaminoAction(multisig.toBase58(), action.operation, amount.toString())
+      if (!owner.equals(key(built.owner))) throw new Error('Kamino vault owner mismatch.')
+      instructions.push(...built.instructions.map(({ program, data, keys }) => new TransactionInstruction({
+        programId: key(program), data: Buffer.from(data, 'base64'),
+        keys: keys.map(({ address, role }) => ({ pubkey: key(address), isWritable: !!(role & 1), isSigner: !!(role & 2) })),
+      })))
+      if (action.operation === 'release') instructions.push(createCloseAccountInstruction(ata, owner, owner))
+      const result = await proposeVaultAction(payer, multisig, vaultName, instructions, `FamilyVault Kamino ${action.operation}`)
+      plan = result.plan
+      proposalIndex = String(result.transactionIndex)
+      break
+    }
+    default: throw new Error('Unknown FamilyVault action.')
+  }
+  if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
+  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, remainingAfter }
+}

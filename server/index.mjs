@@ -1,0 +1,80 @@
+import { createServer } from 'node:http'
+import { createQuoteService } from './quotes.mjs'
+
+const port = Number(process.env.PORT ?? 47918)
+const host = process.env.HOST ?? '127.0.0.1'
+const getQuotes = createQuoteService({ key: process.env.COINGECKO_API_KEY, plan: process.env.COINGECKO_PLAN })
+
+async function readJson(request) {
+  let body = ''
+  for await (const chunk of request) {
+    body += chunk
+    if (body.length > 2048) throw new Error('Request too large.')
+  }
+  return JSON.parse(body)
+}
+
+function json(response, status, data, cache = 'no-store') {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': cache })
+  response.end(JSON.stringify(data, (_key, value) => typeof value === 'bigint' ? value.toString() : value))
+}
+
+createServer(async (request, response) => {
+  const path = new URL(request.url, 'http://localhost').pathname
+  if (path === '/health' && request.method === 'GET') {
+    return json(response, 200, { service: 'familyvault', network: 'devnet' })
+  }
+  if (path === '/api/quotes' && request.method === 'GET') {
+    try {
+      const prices = await getQuotes()
+      return json(response, 200, prices, prices.stale ? 'no-store' : 'public, max-age=30')
+    } catch {
+      return json(response, 503, { message: 'Market prices are temporarily unavailable.' })
+    }
+  }
+  if (['/api/family', '/api/activity', '/api/prepare', '/api/receipt'].includes(path)) {
+    try {
+      const { getFamily, getActivity, prepareFamilyAction, getReceipt } = await import('./family.mjs')
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      await verifyDevnet()
+      const query = new URL(request.url, 'http://localhost').searchParams
+      if (path === '/api/family' && request.method === 'GET') return json(response, 200, await getFamily(query.get('address')))
+      if (path === '/api/activity' && request.method === 'GET') return json(response, 200, await getActivity(query.get('address')))
+      if (path === '/api/receipt' && request.method === 'GET') {
+        return json(response, 200, await getReceipt(query.get('signature'), query.get('lastValidBlockHeight')))
+      }
+      if (path === '/api/prepare' && request.method === 'POST') return json(response, 200, await prepareFamilyAction(await readJson(request)))
+    } catch (error) {
+      return json(response, 422, { message: error instanceof Error ? error.message : 'The Devnet action failed.' })
+    }
+  }
+  if (path === '/api/approval/verify' && request.method === 'POST') {
+    try {
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      const { verifyApproval } = await import('./approval.mjs')
+      await verifyDevnet()
+      return json(response, 200, await verifyApproval(await readJson(request)))
+    } catch (error) {
+      return json(response, 422, { message: error instanceof Error ? error.message : 'Invalid approval request.' })
+    }
+  }
+  if (path.startsWith('/api/kamino/')) {
+    try {
+      const { getKaminoPositions, buildKaminoAction } = await import('./kamino.mjs')
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      await verifyDevnet()
+      if (path === '/api/kamino/positions' && request.method === 'GET') {
+        const family = new URL(request.url, 'http://localhost').searchParams.get('family')
+        return json(response, 200, await getKaminoPositions(family))
+      }
+      if (path === '/api/kamino/action' && request.method === 'POST') {
+        const { family, operation, amount } = await readJson(request)
+        return json(response, 200, await buildKaminoAction(family, operation, amount))
+      }
+    } catch (error) {
+      console.error('Kamino Devnet request failed:', error?.message)
+      return json(response, 422, { message: 'The Kamino Devnet action or market is unavailable. Refresh the position and try again.' })
+    }
+  }
+  return json(response, 404, { message: 'Route not found.' })
+}).listen(port, host, () => console.info(`FamilyVault API listening on ${host}:${port}`))

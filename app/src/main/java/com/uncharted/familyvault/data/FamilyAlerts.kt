@@ -1,0 +1,91 @@
+package com.uncharted.familyvault.data
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.uncharted.familyvault.MainActivity
+import com.uncharted.familyvault.domain.calculateCoverage
+import kotlinx.coroutines.CancellationException
+import java.math.BigInteger
+import java.util.concurrent.TimeUnit
+
+private const val channelId = "familyvault-balances"
+private const val preferencesId = "familyvault"
+
+object FamilyAlerts {
+    fun setEnabled(context: Context, family: String, enabled: Boolean) {
+        val preferences = context.getSharedPreferences(preferencesId, Context.MODE_PRIVATE)
+        preferences.edit().putBoolean("alerts:$family", enabled).apply()
+        val manager = WorkManager.getInstance(context)
+        if (enabled) {
+            val connection = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            val request = PeriodicWorkRequestBuilder<FamilyAlertWorker>(1, TimeUnit.HOURS)
+                .setConstraints(connection).setInputData(workDataOf("family" to family)).build()
+            manager.enqueueUniquePeriodicWork("alerts:$family", ExistingPeriodicWorkPolicy.UPDATE, request)
+        } else manager.cancelUniqueWork("alerts:$family")
+    }
+}
+
+class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val family = inputData.getString("family") ?: return Result.failure()
+        val prefs = applicationContext.getSharedPreferences(preferencesId, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("alerts:$family", false) || !hasPermission()) return Result.success()
+        return try {
+            val api = FamilyVaultApi()
+            val snapshot = api.family(family)
+            val positions = api.positions(family)
+            val quote = api.prices()
+            val spending = snapshot.getString("spending").toBigInteger()
+            val budget = prefs.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000)
+            val totalUsdc = spending + snapshot.getString("savings").toBigInteger() + snapshot.getString("credit").toBigInteger() + positions.getString("supplied").toBigInteger()
+            val totalSol = snapshot.getString("liquidSol").toBigInteger() + positions.getString("collateral").toBigInteger()
+            val debt = positions.getString("debt").toBigInteger()
+            val coverage = calculateCoverage(mapOf("USDC" to totalUsdc.toBigDecimal(6), "SOL" to totalSol.toBigDecimal(9)), quote.prices, debt, spending, budget)
+            val ltv = positions.optDouble("protocolLtv")
+            val threshold = positions.optDouble("liquidationLtv")
+            val creditRisk = !positions.isNull("oraclePrices") && debt.signum() > 0 && threshold > 0 && ltv >= threshold * 0.85
+            val budgetRisk = !quote.stale && (coverage.months?.let { it < 1.toBigDecimal() } == true)
+            val state = "${if (creditRisk) 1 else 0}:${if (budgetRisk) 1 else 0}"
+            if (state != "0:0" && state != prefs.getString("risk:$family", "0:0")) {
+                notify(family, if (creditRisk) "Collateral buffer is low" else "Family reserves cover less than one month")
+            }
+            prefs.edit().putString("risk:$family", state).apply()
+            Result.success()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            Result.retry()
+        }
+    }
+
+    private fun hasPermission() = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun notify(family: String, title: String) {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = Intent(applicationContext, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(applicationContext, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val alert = NotificationCompat.Builder(applicationContext, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
+            .setContentText("Check the FamilyVault snapshot and its source before taking action.")
+            .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
+        if (hasPermission()) manager.notify(family.hashCode(), alert)
+    }
+}

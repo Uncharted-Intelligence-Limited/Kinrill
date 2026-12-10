@@ -1,0 +1,46 @@
+# FamilyVault
+
+FamilyVault is a native Android app for family spending allowances, savings and credit on Solana Devnet. The Android app uses Kotlin, Jetpack Compose and Material 3 Expressive 1.5.0. It starts from Solana Mobile’s official Kotlin Compose Minimal template.
+
+## Run locally
+
+Start the API with Node.js 24. Both development and review modes use test assets on Devnet.
+
+```sh
+npm ci --prefix server
+node --env-file-if-exists=.env server/index.mjs
+```
+
+Copy `.env.example` to `.env` if you are using a CoinGecko key or a different Devnet RPC. Use `COINGECKO_PLAN=pro` for an Analyst or Pro plan. The API binds to your local machine on port 47918 by default.
+
+Install Android SDK Platform 37 and JDK 21. Build and install the debug APK on a connected Android emulator or device.
+
+```sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+node --test server/test/*.test.mjs
+```
+
+The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `familyVaultApi` to the HTTPS API URL and `familyVaultIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
+
+## How Solana Mobile is used
+
+Seeker Connect authorizes the external wallet through Mobile Wallet Adapter. Amounts use integer token units. The application displays the transaction intent, Devnet fee payer and estimated network fee before opening the wallet for signing. The API prepares and simulates transactions with official Squads and Kamino SDKs. User keys remain in their wallet. The API checks the Devnet genesis hash before interacting with the programs.
+
+Squads allocates separate spending, savings and credit vaults. A member allowance binds a wallet and recipient allowlist to Circle Devnet USDC. Family administrators create and revoke allowances. A 30-day allowance follows the Squads program’s period. Adding a co-administrator establishes a two-approval threshold. Members can sign a one-time payment request and share it using a QR code or Android’s share sheet. Vault actions that need a Squads proposal have distinct approval and execution steps. Confirmed transactions appear in Activity with links to Explorer.
+
+## How CoinGecko is used
+
+Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
+
+## Devnet verification
+
+The native debug APK builds with Compose’s Expressive theme. The app launches on an Android API 35 emulator and connects to Solana Mobile’s Fake Wallet on Devnet. The API reads public prices, verifies the Devnet genesis hash and queries the selected KLend market. It has generated unsigned KLend supply instructions against the selected Devnet market.
+
+Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsigned simulation of both Kamino reserve refresh instructions accepted the quotes. The API checks the feeds against the market’s price age, confidence, TWAP, and usage settings before it exposes borrowing capacity. The lending setup requires SOL in the Savings vault for account rent and SOL in the Credit vault for account rent and collateral.
+
+The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
+
+After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
+
+Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Allowance receipts identify the member wallet. Members see receipts related to their connected wallet, and administrators see the family ledger.

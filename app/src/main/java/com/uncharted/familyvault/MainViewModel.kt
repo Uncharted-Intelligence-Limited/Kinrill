@@ -1,0 +1,458 @@
+package com.uncharted.familyvault
+
+import android.app.Application
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import com.funkatronics.encoders.Base58
+import com.solanamobile.seekerconnect.DappIdentity
+import com.solanamobile.seekerconnect.SeekerConnect
+import com.solanamobile.seekerconnect.SeekerConnectConfig
+import com.solanamobile.seekerconnect.SeekerConnectException
+import com.solanamobile.seekerconnect.SeekerSignAndSendOptions
+import com.solanamobile.seekerconnect.android.MwaSeekerLink
+import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
+import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
+import com.uncharted.familyvault.data.FamilyVaultApi
+import com.uncharted.familyvault.data.FamilyAlerts
+import com.uncharted.familyvault.data.MarketPrices
+import com.uncharted.familyvault.data.SubmittedTransaction
+import com.uncharted.familyvault.data.SubmittedTransactions
+import com.uncharted.familyvault.domain.Devnet
+import com.uncharted.familyvault.domain.FamilyAction
+import com.uncharted.familyvault.domain.FamilyLink
+import com.uncharted.familyvault.domain.FamilyProposal
+import com.uncharted.familyvault.domain.FamilyReceipt
+import com.uncharted.familyvault.domain.MaxTokenAmount
+import com.uncharted.familyvault.domain.PaymentApproval
+import com.uncharted.familyvault.domain.SolDecimals
+import com.uncharted.familyvault.domain.SpendingLimit
+import com.uncharted.familyvault.domain.SpendingPeriod
+import com.uncharted.familyvault.domain.TransactionReview
+import com.uncharted.familyvault.domain.UsdcDecimals
+import com.uncharted.familyvault.domain.formatAmount
+import com.uncharted.familyvault.domain.parseAmount
+import com.uncharted.familyvault.domain.verifyWalletTransaction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.math.BigInteger
+
+data class WalletUiState(
+    val address: String? = null,
+    val accounts: List<String> = emptyList(),
+    val family: String? = null,
+    val priceSnapshot: MarketPrices? = null,
+    val spending: BigInteger? = null,
+    val savings: BigInteger? = null,
+    val collateral: BigInteger? = null,
+    val debt: BigInteger? = null,
+    val savingsSupplied: BigInteger? = null,
+    val creditUsdc: BigInteger? = null,
+    val savingsSol: BigInteger? = null,
+    val creditSol: BigInteger? = null,
+    val liquidSol: BigInteger? = null,
+    val market: JSONObject? = null,
+    val limits: List<SpendingLimit> = emptyList(),
+    val admin: Boolean = false,
+    val chainTime: Long = 0,
+    val receipts: List<FamilyReceipt> = emptyList(),
+    val activityDetailsIncomplete: Boolean = false,
+    val pendingReceipts: List<FamilyReceipt> = emptyList(),
+    val review: TransactionReview? = null,
+    val proposals: List<FamilyProposal> = emptyList(),
+    val approvalThreshold: Int = 1,
+    val approvalToShare: String? = null,
+    val paymentApproval: PaymentApproval? = null,
+    val alertsEnabled: Boolean = false,
+    val budget: BigInteger = BigInteger.valueOf(300_000_000),
+    val isLoading: Boolean = false,
+    val message: String? = null,
+    val incoming: FamilyLink? = null,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    val dialogs = SeekerConnectDialogState()
+    private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
+    private val api = FamilyVaultApi()
+    private val submissions = SubmittedTransactions(preferences)
+    private val checkingSignatures = mutableSetOf<String>()
+    private val seekerConnect = SeekerConnect(
+        SeekerConnectConfig(
+            identity = DappIdentity("FamilyVault", BuildConfig.IDENTITY_URL, "favicon.ico"),
+            chain = Devnet,
+        ),
+        MwaSeekerLink(application),
+        SharedPreferencesAuthorizationCache(application),
+        dialogs,
+    )
+
+    private val _uiState = MutableStateFlow(WalletUiState(
+        budget = preferences.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000),
+    ))
+    val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
+
+    init {
+        seekerConnect.authorization.onEach { authorization ->
+            val accounts = authorization?.accounts?.map { it.address }.orEmpty()
+            val saved = preferences.getString("active-wallet", null)
+            bindWallet(accounts, accounts.firstOrNull { it == saved } ?: accounts.firstOrNull())
+        }.launchIn(viewModelScope)
+        viewModelScope.launch { seekerConnect.restore() }
+    }
+
+    fun connect(host: ComponentActivity) {
+        host.lifecycleScope.launch { perform { seekerConnect.connect(host) } }
+    }
+
+    fun disconnect() {
+        viewModelScope.launch { perform { seekerConnect.disconnect() } }
+    }
+
+    fun switchWallet(address: String) {
+        val current = _uiState.value
+        if (address == current.address || address !in current.accounts) return
+        preferences.edit().putString("active-wallet", address).apply()
+        bindWallet(current.accounts, address)
+    }
+
+    private fun bindWallet(accounts: List<String>, address: String?) {
+        val family = address?.let { preferences.getString("family:$it", null) }
+        _uiState.update {
+            it.copy(address = address, accounts = accounts, family = family, spending = null, savings = null,
+                collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
+                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
+                approvalToShare = null, paymentApproval = null,
+                alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
+                savingsSupplied = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
+        }
+        refresh()
+    }
+
+    fun refresh() {
+        _uiState.value.address?.let(::resumeSubmissions)
+        viewModelScope.launch {
+            val snapshot = runCatching { api.prices() }.getOrNull()
+            _uiState.update { it.copy(priceSnapshot = snapshot ?: it.priceSnapshot?.copy(stale = true)) }
+        }
+        val family = _uiState.value.family ?: return
+        viewModelScope.launch {
+            runCatching { api.family(family) }.onSuccess { data ->
+                _uiState.update {
+                    if (it.family != family) it else it.copy(
+                        spending = data.getString("spending").toBigInteger(),
+                        savings = data.getString("savings").toBigInteger(),
+                        creditUsdc = data.getString("credit").toBigInteger(),
+                        savingsSol = data.optString("savingsSol").toBigIntegerOrNull(),
+                        creditSol = data.optString("creditSol").toBigIntegerOrNull(),
+                        liquidSol = data.getString("liquidSol").toBigInteger(),
+                        admin = data.getJSONArray("administrators").strings().contains(it.address),
+                        limits = data.getJSONArray("limits").objects().map(::decodeLimit),
+                        chainTime = data.optLong("chainTime"),
+                        approvalThreshold = data.getInt("threshold"),
+                        proposals = data.getJSONArray("proposals").objects().map { proposal ->
+                            FamilyProposal(proposal.getString("index"), proposal.getString("status"),
+                                proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"))
+                        },
+                    )
+                }
+            }.onFailure(::showError)
+        }
+        viewModelScope.launch {
+            runCatching { api.positions(family) }.onSuccess { positions ->
+                _uiState.update {
+                    if (it.family != family) it else it.copy(
+                        collateral = positions.getString("collateral").toBigInteger(),
+                        debt = positions.getString("debt").toBigInteger(),
+                        savingsSupplied = positions.getString("supplied").toBigInteger(),
+                        market = positions,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            runCatching { api.activity(family) }.onSuccess { response ->
+                val entries = response.getJSONArray("activity").objects()
+                val receipts = entries.map { entry ->
+                    FamilyReceipt(entry.getString("signature"), entry.getString("title"),
+                        if (entry.getBoolean("failed")) "Failed" else "Confirmed",
+                        entry.optString("amount").toBigIntegerOrNull(),
+                        entry.optString("member").takeIf { it.isNotEmpty() },
+                        entry.optLong("timestamp").takeIf { it > 0 },
+                        entry.optString("feePayer").takeIf { it.isNotEmpty() })
+                }
+                _uiState.update {
+                    if (it.family != family) it else it.copy(
+                        receipts = receipts, activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) },
+                    )
+                }
+            }
+        }
+    }
+
+    fun prepare(action: FamilyAction, fields: Map<String, String> = emptyMap()) {
+        viewModelScope.launch {
+            perform {
+                val state = _uiState.value
+                val wallet = state.address ?: error("Connect a Devnet wallet to continue.")
+                val payload = JSONObject().put("wallet", wallet).put("kind", action.code)
+                if (action != FamilyAction.Create) payload.put("family", state.family ?: error("Create or join a family first."))
+                fields.forEach { (name, value) ->
+                    when (name) {
+                        "amount", "recipients" -> Unit
+                        "approval" -> payload.put(name, JSONObject(value))
+                        else -> payload.put(name, value.trim())
+                    }
+                }
+                fields["recipients"]?.let { values ->
+                    val recipients = values.split(Regex("[,\\s]+")).filter(String::isNotBlank).distinct()
+                    require(recipients.isNotEmpty()) { "Add at least one approved recipient." }
+                    payload.put("recipients", JSONArray(recipients))
+                }
+                val decimals = if (action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release)) SolDecimals else UsdcDecimals
+                val requested = fields["amount"]?.let { value ->
+                    if (value == "all" && action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)) MaxTokenAmount
+                    else parseAmount(value, decimals)
+                }
+                if (requested != null) payload.put("amount", requested.toString())
+                val operation = when (action) {
+                    FamilyAction.Supply -> "supply"
+                    FamilyAction.Redeem -> "redeem"
+                    FamilyAction.Collateralize -> "collateralize"
+                    FamilyAction.Release -> "release"
+                    FamilyAction.Borrow -> "borrow"
+                    FamilyAction.Repay -> "repay"
+                    else -> null
+                }
+                if (operation != null) payload.put("operation", operation)
+                val prepared = api.prepare(payload)
+                check(prepared.getString("cluster") == Devnet && prepared.getString("feePayer") == wallet &&
+                    prepared.getString("action") == action.code) { "The API returned a different transaction request." }
+                val destinationFamily = prepared.getString("family")
+                check(action == FamilyAction.Create || destinationFamily == state.family) { "The family account changed." }
+                val description = buildList {
+                    add(action.title)
+                    if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
+                    if (action == FamilyAction.Approve || action == FamilyAction.Execute) {
+                        val index = fields.getValue("index")
+                        add("Squads proposal #$index")
+                        state.proposals.firstOrNull { it.index == index }?.description?.let(::add)
+                    }
+                    requested?.let {
+                        if (it == MaxTokenAmount) add("Amount: the full position")
+                        else add("Amount: ${formatAmount(it, decimals)} ${if (decimals == SolDecimals) "SOL" else "USDC"}")
+                    }
+                    listOf("member", "recipient", "recipients", "vault", "period").forEach { key ->
+                        fields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
+                    }
+                }.joinToString("\n")
+                val review = TransactionReview(action, wallet, destinationFamily, prepared.getString("transaction"),
+                    prepared.getString("feeLamports").toBigInteger(), description, prepared.getInt("minContextSlot"),
+                    prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"))
+                verifyWalletTransaction(Base64.decode(review.transactionBase64, Base64.DEFAULT), review)
+                _uiState.update {
+                    if (it.address != wallet || it.family != state.family) it
+                    else it.copy(review = review, incoming = null, paymentApproval = null)
+                }
+            }
+        }
+    }
+
+    fun approve(host: ComponentActivity) {
+        val review = _uiState.value.review ?: return
+        host.lifecycleScope.launch {
+            perform {
+                val state = _uiState.value
+                check(state.address == review.wallet && (review.action == FamilyAction.Create || state.family == review.family)) {
+                    "The wallet or family changed. Prepare the transaction again."
+                }
+                val wire = Base64.decode(review.transactionBase64, Base64.DEFAULT)
+                verifyWalletTransaction(wire, review)
+                val result = seekerConnect.signAndSendTransactions(host, listOf(wire),
+                    SeekerSignAndSendOptions(minContextSlot = review.minimumSlot, commitment = "confirmed", skipPreflight = false, maxRetries = 2))
+                val signature = Base58.encodeToString(result.single())
+                submissions.save(SubmittedTransaction(signature, review.wallet, review.family, state.family,
+                    review.action, review.lastValidBlockHeight))
+                _uiState.update {
+                    if (it.address != review.wallet) it
+                    else it.copy(review = null, message = "Submitted on Devnet. Track confirmation in Activity.")
+                }
+                resumeSubmissions(review.wallet)
+            }
+        }
+    }
+
+    private fun resumeSubmissions(wallet: String) {
+        val pending = submissions.list(wallet)
+        _uiState.update {
+            if (it.address != wallet) it else it.copy(pendingReceipts = pending.map { transaction ->
+                FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null)
+            })
+        }
+        pending.filter { checkingSignatures.add(it.signature) }.forEach { transaction ->
+            viewModelScope.launch {
+                try {
+                    repeat(12) {
+                        val status = try {
+                            api.receipt(transaction.signature, transaction.lastValidBlockHeight)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            "pending"
+                        }
+                        if (status in setOf("confirmed", "finalized", "failed", "expired")) {
+                            finishSubmission(transaction, status)
+                            return@launch
+                        }
+                        delay(1_000)
+                    }
+                } finally {
+                    checkingSignatures.remove(transaction.signature)
+                }
+            }
+        }
+    }
+
+    private fun finishSubmission(transaction: SubmittedTransaction, status: String) {
+        val confirmed = status == "confirmed" || status == "finalized"
+        if (confirmed && transaction.action == FamilyAction.Create &&
+            preferences.getString("family:${transaction.wallet}", null) == transaction.previousFamily) {
+            chooseFamily(transaction.wallet, transaction.family)
+        }
+        submissions.remove(transaction)
+        if (_uiState.value.address == transaction.wallet) {
+            val message = when (status) {
+                "failed" -> "Devnet rejected the transaction. See ${transaction.signature}."
+                "expired" -> "The transaction expired on Devnet. Prepare it again if you still need it."
+                else -> "Transaction confirmed on Solana Devnet."
+            }
+            _uiState.update { it.copy(message = message) }
+            refresh()
+        }
+    }
+
+    fun dismissReview() = _uiState.update { it.copy(review = null) }
+
+    fun clearIncoming() = _uiState.update { it.copy(incoming = null) }
+
+    fun requestApproval(host: ComponentActivity, fields: Map<String, String>) {
+        host.lifecycleScope.launch {
+            perform {
+                val current = _uiState.value
+                val family = current.family ?: error("Join a family before requesting a payment.")
+                val wallet = current.address ?: error("Connect your wallet first.")
+                check(current.limits.any { it.member == wallet }) { "This wallet has no active family allowance." }
+                val recipient = fields.getValue("recipient").trim()
+                FamilyLink(FamilyLink.Kind.Member, recipient).encode()
+                val amount = parseAmount(fields.getValue("amount"), UsdcDecimals)
+                val request = PaymentApproval(family, wallet, recipient, amount)
+                val signature = seekerConnect.signMessages(host, listOf(wallet), listOf(request.message())).single()
+                require(signature.size == 64) { "The wallet did not return a message signature." }
+                val signed = request.copy(signature = Base58.encodeToString(signature))
+                api.verifyApproval(signed.toJson())
+                _uiState.update { it.copy(approvalToShare = signed.link()) }
+            }
+        }
+    }
+
+    fun dismissApprovals() = _uiState.update { it.copy(paymentApproval = null, approvalToShare = null) }
+
+    fun setAlerts(enabled: Boolean) {
+        val family = _uiState.value.family ?: return
+        FamilyAlerts.setEnabled(getApplication(), family, enabled)
+        _uiState.update { it.copy(alertsEnabled = enabled) }
+    }
+
+    private fun chooseFamily(wallet: String, address: String) {
+        preferences.edit().putString("family:$wallet", address).apply()
+        _uiState.update {
+            if (it.address != wallet) it else it.copy(family = address, limits = emptyList(), spending = null, savings = null, collateral = null,
+                debt = null, savingsSupplied = null, creditUsdc = null, savingsSol = null, creditSol = null,
+                liquidSol = null, market = null, admin = false,
+                receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
+                alertsEnabled = preferences.getBoolean("alerts:$address", false))
+        }
+    }
+
+    fun saveBudget(rawAmount: String) {
+        try {
+            val amount = parseAmount(rawAmount, UsdcDecimals)
+            preferences.edit().putString("budget", amount.toString()).apply()
+            _uiState.update { it.copy(budget = amount) }
+        } catch (error: IllegalArgumentException) { showError(error) }
+    }
+
+    fun openLink(url: String) {
+        try {
+            if (url.trim().startsWith("familyvault://approval?")) {
+                val approval = PaymentApproval.parse(url.trim())
+                viewModelScope.launch {
+                    perform {
+                        check(_uiState.value.admin && _uiState.value.family == approval.family) { "Open this request with the family's administrator wallet." }
+                        api.verifyApproval(approval.toJson())
+                        _uiState.update { it.copy(paymentApproval = approval) }
+                    }
+                }
+                return
+            }
+            val link = FamilyLink.decode(url)
+            if (link.kind != FamilyLink.Kind.Family) {
+                _uiState.update { it.copy(incoming = link) }
+                return
+            }
+            val wallet = _uiState.value.address ?: error("Connect a wallet before joining a family.")
+            viewModelScope.launch {
+                perform {
+                    val data = api.family(link.address)
+                    val admins = data.getJSONArray("administrators")
+                    val limits = data.getJSONArray("limits")
+                    val hasAccess = (0 until admins.length()).any { admins.getString(it) == wallet } ||
+                        (0 until limits.length()).any { limits.getJSONObject(it).getString("member") == wallet }
+                    check(hasAccess) { "Ask the administrator to create an allowance for this wallet first." }
+                    chooseFamily(wallet, link.address)
+                    refresh()
+                }
+            }
+        } catch (error: Exception) { showError(error) }
+    }
+
+    fun dismissMessage() = _uiState.update { it.copy(message = null) }
+
+    fun notice(text: String) = _uiState.update { it.copy(message = text) }
+
+    private suspend fun perform(action: suspend () -> Unit) {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true, message = null) }
+        try { action() } catch (error: CancellationException) {
+            throw error
+        } catch (error: SeekerConnectException) {
+            _uiState.update { it.copy(message = "Wallet: ${error.code}") }
+        } catch (error: Exception) { showError(error) } finally {
+            _uiState.update { it.copy(isLoading = false) }
+        }
+    }
+
+    private fun showError(error: Throwable) {
+        _uiState.update { it.copy(message = error.message ?: "FamilyVault could not complete that action.") }
+    }
+}
+
+private fun JSONArray.strings() = (0 until length()).map(::getString)
+private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
+
+private fun decodeLimit(value: JSONObject) = SpendingLimit(
+    address = value.getString("address"), member = value.getString("member"),
+    recipients = value.getJSONArray("destinations").strings().toSet(),
+    amount = value.getString("amount").toBigInteger(), remaining = value.getString("remaining").toBigInteger(),
+    period = SpendingPeriod.valueOf(value.getString("period")), lastReset = value.getLong("lastReset"),
+)
