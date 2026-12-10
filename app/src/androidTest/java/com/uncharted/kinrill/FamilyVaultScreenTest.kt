@@ -35,7 +35,11 @@ import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.PaymentApproval
+import com.uncharted.kinrill.domain.PaymentRequestPhase
+import com.uncharted.kinrill.domain.PaymentRequestStatus
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
+import com.uncharted.kinrill.domain.SentPaymentCheck
+import com.uncharted.kinrill.domain.SentPaymentRequest
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
@@ -65,6 +69,32 @@ class FamilyVaultScreenTest {
     private var liquidityRefreshes = 0
     private var walletBalanceRefreshes = 0
     private var budgetRequest: Pair<String, Long>? = null
+    private var nextRequestPhase = PaymentRequestPhase.Waiting
+    private var sharedRequest: String? = null
+
+    @Test
+    fun memberCanShareTheOriginalRequestAndDistinguishApprovalFromPayment() {
+        val member = "member"
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val sent = SentPaymentRequest("request", PaymentApproval("family", member, recipient, 12_500_000.toBigInteger()))
+        state.value = WalletUiState(address = member, family = "family", sentPaymentRequests = listOf(sent))
+        openScreen()
+        compose.onNodeWithText("Sent requests · 1").performScrollTo().performClick()
+        compose.onNodeWithText("12.50 USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Waiting for a proposal").assertIsDisplayed()
+        compose.onNodeWithText("Share original request").performClick()
+        compose.runOnIdle { assertEquals(sent.id, sharedRequest) }
+
+        compose.onNodeWithText("12.50 USDC").performClick()
+        compose.runOnIdle { nextRequestPhase = PaymentRequestPhase.Approved }
+        compose.onNodeWithText("Refresh status").performClick()
+        compose.onNodeWithText("Approved · awaiting payment").assertIsDisplayed()
+        compose.onNodeWithText("Payment confirmed on Devnet").assertDoesNotExist()
+        compose.onNodeWithText("Share original request").assertDoesNotExist()
+        compose.runOnIdle { nextRequestPhase = PaymentRequestPhase.Paid }
+        compose.onNodeWithText("Refresh status").performClick()
+        compose.onNodeWithText("Payment confirmed on Devnet").assertIsDisplayed()
+    }
 
     @Test
     fun alertOpensCreditOrBringsTheBudgetIntoView() {
@@ -651,6 +681,10 @@ class FamilyVaultScreenTest {
                     onSaveEarningsShare = { state.value = state.value.copy(earningsSharePercent = it) },
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
+                    onCheckSentPayment = { id ->
+                        state.value = state.value.copy(sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(nextRequestPhase, null)))
+                    },
+                    onShareSentPayment = { sharedRequest = it },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
                     onAlertOpened = { state.value = state.value.copy(alertPage = null) },
                     onReserveLiquidity = { liquidityRefreshes++ },

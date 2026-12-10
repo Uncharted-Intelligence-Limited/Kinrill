@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { address, getBase58Decoder, getTransactionDecoder } from '@solana/kit'
 import { AccountLayout, AccountState, createTransferCheckedInstruction, MintLayout, TOKEN_PROGRAM_ID } from '@solana/spl-token'
@@ -13,6 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
+import { approvalStatus } from '../approval.mjs'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
 const program = squads.PROGRAM_ID
@@ -52,10 +56,10 @@ function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), funding)
   })
 }
 
-function seedAllowance(runtime, { remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day } = {}) {
+function seedAllowance(runtime, { remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day, holder = member } = {}) {
   const [data] = squads.accounts.SpendingLimit.fromArgs({
     multisig: family, createKey: limitKey, vaultIndex: 0, mint: usdc, amount: periodAmount,
-    remainingAmount, lastReset, period, bump: limitBump, members: [member], destinations: [merchant],
+    remainingAmount, lastReset, period, bump: limitBump, members: [holder], destinations: [merchant],
   }).serialize()
   putAccount(runtime, limit, program, data)
 }
@@ -343,6 +347,72 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const result = succeeds(simulate(runtime, owner, plan.instructions))
       assert.ok(!post(result, limit) || post(result, limit).lamports === 0n)
       assert.equal(remaining(post(result, newLimit)), 400_000n)
+    })
+
+    await caseTest.test('checks finalized status for the exact signed request through proposal execution', async (requestTest) => {
+      const folder = await mkdtemp(join(tmpdir(), 'kinrill-tracked-payment-'))
+      const previousDatabase = process.env.KINRILL_APPROVAL_DB
+      process.env.KINRILL_APPROVAL_DB = join(folder, 'requests.sqlite')
+      requestTest.after(async () => {
+        if (previousDatabase === undefined) delete process.env.KINRILL_APPROVAL_DB
+        else process.env.KINRILL_APPROVAL_DB = previousDatabase
+        await rm(folder, { recursive: true, force: true })
+      })
+      requestTest.mock.method(connection, 'getBlockHeight', async () => 1)
+      const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+      const holder = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
+      seedAllowance(runtime, { holder })
+      const [joint] = squads.accounts.Multisig.fromArgs({
+        createKey: familyKey, configAuthority: PublicKey.default, threshold: 2, timeLock: 0, transactionIndex: 0,
+        staleTransactionIndex: 0, rentCollector: owner, bump: familyBump,
+        members: [owner, other].map((key) => ({ key, permissions: squads.types.Permissions.all() })),
+      }).serialize()
+      putAccount(runtime, family, program, joint)
+      const request = {
+        family: family.toBase58(), requester: holder.toBase58(), recipient: merchant.toBase58(), amount: '600000',
+        expires: String(Math.floor(Date.now() / 1000) + 3600),
+      }
+      function signedRequest() {
+        const terms = { ...request, nonce: randomUUID() }
+        const message = ['Kinrill payment approval v1', 'solana:devnet', ...Object.values(terms)].join('\n')
+        return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
+      }
+      const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
+      const first = signedRequest()
+      const second = signedRequest()
+      const legacy = signedRequest()
+      assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
+      const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
+      const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
+      const older = await prepareFamilyAction({ ...payment, approval: legacy })
+      assert.equal(older.trackedRequestId, undefined)
+      assert.deepEqual(await approvalStatus(legacy), { status: 'unavailable' })
+      assert.equal(proposed.proposalIndex, competing.proposalIndex)
+      assert.notEqual(proposed.trackedRequestId, competing.trackedRequestId)
+      assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
+      const index = BigInt(proposed.proposalIndex)
+      const [transactionAddress] = squads.getTransactionPda({ multisigPda: family, index })
+      const [proposalAddress] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+      const transaction = VersionedTransaction.deserialize(Buffer.from(proposed.transaction, 'base64'))
+      const plan = TransactionMessage.decompile(transaction.message)
+      const created = succeeds(simulate(runtime, owner, plan.instructions))
+      persistFixtureState(runtime, created, family, transactionAddress, proposalAddress)
+      assert.deepEqual(await approvalStatus(first), { status: 'voting', proposal: proposalAddress.toBase58() })
+      assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
+      await assert.rejects(approvalStatus({ ...first, amount: '600001' }), /signature could not be verified/)
+      const vote = await approveProposal(other, family, index)
+      persistFixtureState(runtime, succeeds(simulate(runtime, other, vote.instructions)), proposalAddress)
+      assert.deepEqual(await approvalStatus(first), { status: 'approved', proposal: proposalAddress.toBase58() })
+      const execution = await executeVaultAction(owner, family, index, async () => {})
+      const result = succeeds(simulate(runtime, owner, execution.instructions))
+      assert.equal(tokenAmount(post(result, merchantToken)), 600_000n)
+      assert.equal(tokenAmount(post(result, vaultToken)), initialBalance - 600_000n)
+      persistFixtureState(runtime, result, proposalAddress)
+      const expected = { status: 'paid', proposal: proposalAddress.toBase58() }
+      assert.deepEqual(await approvalStatus(first), expected)
+      putAccount(runtime, proposalAddress, program, Buffer.alloc(0), 0n)
+      assert.deepEqual(await approvalStatus(first), expected)
+      assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
     })
   })
 })

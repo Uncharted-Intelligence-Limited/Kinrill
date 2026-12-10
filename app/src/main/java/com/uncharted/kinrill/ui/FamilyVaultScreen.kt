@@ -129,6 +129,8 @@ fun FamilyVaultScreen(
     onClearAllowancePaymentFailure: () -> Unit = {},
     onClearIncoming: () -> Unit,
     onRequestApproval: (Map<String, String>) -> Unit,
+    onCheckSentPayment: (String) -> Unit = {},
+    onShareSentPayment: (String) -> Unit = {},
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
     onAlertOpened: () -> Unit = {},
@@ -158,6 +160,7 @@ fun FamilyVaultScreen(
     var showAdministrators by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -172,6 +175,7 @@ fun FamilyVaultScreen(
     val pageScroll = rememberScrollState()
     val budgetSection = remember { BringIntoViewRequester() }
     val selectedPayment = state.paymentRequests.firstOrNull { state.admin && it.id == selectedPaymentRequestId && it.approval.family == state.family }
+    val selectedSentRequest = state.sentPaymentRequests.firstOrNull { it.id == selectedSentRequestId }
     val ownAllowances = state.limits.filter { it.member == state.address }
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
@@ -368,6 +372,7 @@ fun FamilyVaultScreen(
                         MemberHome(
                             limits = ownAllowances, chainTime = state.chainTime, loading = state.familyAccessLoading,
                             payments = activity.filter { it.member == state.address && it.status == "Confirmed" }.take(3),
+                            sentRequestCount = state.sentPaymentRequests.size,
                             prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
                             onOpenFamily = { tab = Page.Family }, onActivity = { tab = Page.Activity }, onRefresh = onRefresh,
@@ -512,6 +517,9 @@ fun FamilyVaultScreen(
                     }
                     Page.Activity -> {
                         Title("Activity", "Receipts on Solana Devnet")
+                        if (state.sentPaymentRequests.isNotEmpty()) {
+                            SentPaymentRequestList(state.sentPaymentRequests) { selectedSentRequestId = it }
+                        }
                         val receipts = (activity + state.pendingReceipts).distinctBy { it.signature }
                         Panel {
                             if (state.activityDetailsIncomplete) {
@@ -678,6 +686,15 @@ fun FamilyVaultScreen(
         }
     }
 
+    selectedSentRequest?.let { entry ->
+        LaunchedEffect(entry.id) { onCheckSentPayment(entry.id) }
+        SentPaymentRequestDialog(
+            entry, state.sentPaymentCheck,
+            onRefresh = { onCheckSentPayment(entry.id) },
+            onShare = { selectedSentRequestId = null; onShareSentPayment(entry.id) },
+            onClose = { selectedSentRequestId = null },
+        )
+    }
     state.approvalToShare?.let { code -> QrCodeDialog("Payment approval request", code, onDismissApprovals) }
 
     state.review?.let { review ->
@@ -756,7 +773,7 @@ private fun SavingsHistory(
 
 @Composable
 private fun MemberHome(
-    limits: List<SpendingLimit>, chainTime: Long, loading: Boolean, payments: List<FamilyReceipt>,
+    limits: List<SpendingLimit>, chainTime: Long, loading: Boolean, payments: List<FamilyReceipt>, sentRequestCount: Int,
     prices: MarketPrices?, currencyCode: String, onCurrency: () -> Unit,
     onScan: () -> Unit, onRequest: () -> Unit, onOpenFamily: () -> Unit, onActivity: () -> Unit, onRefresh: () -> Unit,
 ) {
@@ -801,6 +818,7 @@ private fun MemberHome(
             CoinGeckoAttribution()
         }
     }
+    if (sentRequestCount > 0) OutlinedButton(onClick = onActivity) { Text("Sent requests · $sentRequestCount") }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Section("Recent payments")

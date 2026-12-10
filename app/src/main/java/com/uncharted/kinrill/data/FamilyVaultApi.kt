@@ -3,6 +3,9 @@ package com.uncharted.kinrill.data
 import com.uncharted.kinrill.BuildConfig
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.MaxTokenAmount
+import com.uncharted.kinrill.domain.PaymentApproval
+import com.uncharted.kinrill.domain.PaymentRequestPhase
+import com.uncharted.kinrill.domain.PaymentRequestStatus
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
-private val poolAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
+private val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 data class WalletFunds(val solLamports: BigInteger, val usdc: BigInteger, val usdcFrozen: Boolean = false)
@@ -68,7 +71,7 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
                 val fetchedAt = market.optLong("fetchedAt").takeIf { it > 0 && now - it <= ReserveLiquidityMaxAgeMillis } ?: continue
                 val source = LiquiditySource.entries.find { it.name == market.optString("source") } ?: continue
                 val pool = market.optJSONObject("pool")?.let {
-                    val address = it.optString("address").takeIf(poolAddress::matches) ?: return@let null
+                    val address = it.optString("address").takeIf(solanaAddress::matches) ?: return@let null
                     val liquidity = it.optString("liquidityUsd").toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return@let null
                     val volume = it.optString("volumeUsd").toBigDecimalOrNull()?.takeIf { it.signum() >= 0 }
                     val dexName = it.optString("dexName", "").takeIf { name -> name.isNotBlank() && name != "null" }
@@ -134,6 +137,15 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
         request("/api/receipt?signature=${encode(signature)}&lastValidBlockHeight=$lastValidBlockHeight").getString("status")
 
     suspend fun verifyApproval(request: JSONObject): JSONObject = request("/api/approval/verify", request)
+
+    suspend fun paymentRequestStatus(approval: PaymentApproval): PaymentRequestStatus {
+        val response = request("/api/approval/status", approval.toJson())
+        val code = response.getString("status")
+        val phase = PaymentRequestPhase.entries.firstOrNull { it.code == code }
+            ?: PaymentRequestPhase.Unavailable
+        val proposal = response.optString("proposal").takeIf(solanaAddress::matches)
+        return PaymentRequestStatus(phase, proposal)
+    }
 
     private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 

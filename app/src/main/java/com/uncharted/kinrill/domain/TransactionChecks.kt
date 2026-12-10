@@ -263,7 +263,17 @@ private suspend fun verifyVaultChange(ix: WireInstruction, review: TransactionRe
     val owner = vault(review.family, index)
     require(message.signer == owner) { "The vault message authority does not match." }
     when (review.action) {
-        FamilyAction.DirectPay -> verifyUsdcTransfer(message.instructions, owner, requireNotNull(intent.recipient), intent.amount)
+        FamilyAction.DirectPay -> {
+            val requestId = intent.trackedRequestId
+            if (requestId != null) {
+                require(message.instructions.size == 3) { "The payment request marker is missing." }
+                val memo = message.instructions[2]
+                require(memo.program == MemoProgram && memo.accounts == listOf(owner) &&
+                    memo.data.decodeToString() == "Kinrill request $requestId") { "The proposal does not match this payment request." }
+            }
+            val transfer = if (requestId == null) message.instructions else message.instructions.take(2)
+            verifyUsdcTransfer(transfer, owner, requireNotNull(intent.recipient), intent.amount)
+        }
         FamilyAction.Settle -> {
             require(message.instructions.size == intent.settlement.size) { "The settlement transfers do not match." }
             for ((position, payment) in intent.settlement.withIndex()) {

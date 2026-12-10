@@ -108,12 +108,13 @@ createServer(async (request, response) => {
         { message: error instanceof Error ? error.message : 'The family budget could not be saved.' })
     }
   }
-  if (path === '/api/approval/verify' && request.method === 'POST') {
+  if ((path === '/api/approval/verify' || path === '/api/approval/status') && request.method === 'POST') {
     try {
       const { verifyDevnet } = await import('./chain/transactions.ts')
-      const { verifyApproval } = await import('./approval.mjs')
+      const { approvalStatus, verifyApproval } = await import('./approval.mjs')
       await verifyDevnet()
-      return json(response, 200, await verifyApproval(await readJson(request)))
+      const payload = await readJson(request)
+      return json(response, 200, await (path === '/api/approval/status' ? approvalStatus(payload) : verifyApproval(payload)))
     } catch (error) {
       return json(response, 422, { message: error instanceof Error ? error.message : 'Invalid approval request.' })
     }

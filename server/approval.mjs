@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { PublicKey } from '@solana/web3.js'
-import { readLimits } from './chain/squads.ts'
+import { readLimits, readRequestedPayment } from './chain/squads.ts'
 import { storage } from './storage.mjs'
 import { verifyWalletSignature } from './wallet-signatures.mjs'
 
@@ -8,7 +8,10 @@ export function initializeApprovalStorage() {
   storage()
 }
 
-export async function verifyApproval(payload) {
+const resultRetention = 30 * 86_400
+const terminalStatuses = new Set(['paid', 'rejected', 'cancelled', 'stale'])
+
+function verifySignedApproval(payload) {
   const fields = ['family', 'requester', 'recipient', 'amount', 'expires', 'nonce', 'signature']
   if (typeof payload !== 'object' || !payload || fields.some((field) => typeof payload[field] !== 'string')) {
     throw new Error('The approval request is incomplete.')
@@ -20,17 +23,42 @@ export async function verifyApproval(payload) {
     throw new Error('The approval request is invalid.')
   }
   const now = Math.floor(Date.now() / 1000)
-  if (Number(expires) <= now || Number(expires) > now + 86_400) throw new Error('The approval request expired or has an invalid expiry.')
+  if (Number(expires) > now + 86_400) throw new Error('The approval request has an invalid expiry.')
   const paymentFields = ['solana:devnet', family, requester, recipient, amount, expires, nonce].join('\n')
   const legacyMessage = `FamilyVault payment approval v1\n${paymentFields}`
   const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
   if (!verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
-  const limits = await readLimits(owners[0])
-  if (!limits.some((limit) => limit.member === requester)) throw new Error('The sender no longer has an active family allowance.')
-  // Both signature formats must reserve the same proposal, including in existing approval databases.
+  // Both signature formats use the original request identifier.
   return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex') }
+}
+
+export async function verifyApproval(payload) {
+  const request = verifySignedApproval(payload)
+  requireUnexpired(request)
+  const limits = await readLimits(new PublicKey(request.family))
+  if (!limits.some((limit) => limit.member === request.requester)) throw new Error('The sender no longer has an active family allowance.')
+  return request
+}
+
+export async function approvalStatus(payload) {
+  const request = verifySignedApproval(payload)
+  const now = Math.floor(Date.now() / 1000)
+  const db = storage()
+  const record = db.prepare('SELECT transaction_json FROM approval WHERE id = ? AND expires > ?').get(request.id, now - resultRetention)
+  const waiting = { status: now < request.expires ? 'waiting' : 'expired' }
+  if (!record) return request.expires <= now - resultRetention ? { status: 'unavailable' } : waiting
+  const prepared = JSON.parse(record.transaction_json)
+  if (prepared.trackedRequestId !== request.id || prepared.family !== request.family) return { status: 'unavailable' }
+  if (terminalStatuses.has(prepared.outcome?.status)) return prepared.outcome
+  const result = await readRequestedPayment(new PublicKey(request.family), BigInt(prepared.proposalIndex), new PublicKey(prepared.feePayer),
+    new PublicKey(request.recipient), BigInt(request.amount), request.id)
+  if (terminalStatuses.has(result.status)) {
+    db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
+      .run(JSON.stringify({ ...prepared, outcome: result }), request.id, record.transaction_json)
+  }
+  return result.status === 'waiting' ? waiting : result
 }
 
 export async function reservePayment(approval, { wallet, build, finalizedBlockHeight, refresh }) {
@@ -38,7 +66,7 @@ export async function reservePayment(approval, { wallet, build, finalizedBlockHe
   const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
   const insert = db.prepare('INSERT OR IGNORE INTO approval (id, expires, transaction_json) VALUES (?, ?, ?)')
   const replace = db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
-  db.prepare('DELETE FROM approval WHERE expires <= ?').run(Math.floor(Date.now() / 1000))
+  db.prepare('DELETE FROM approval WHERE expires <= ?').run(Math.floor(Date.now() / 1000) - resultRetention)
   let prior = select.get(approval.id)
   if (!prior) {
     const transaction = await build()

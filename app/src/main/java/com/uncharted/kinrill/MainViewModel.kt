@@ -30,6 +30,7 @@ import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.earningsSharePercent
 import com.uncharted.kinrill.data.saveEarningsSharePercent
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
+import com.uncharted.kinrill.data.SentPaymentRequests
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
 import com.uncharted.kinrill.data.WalletFunds
@@ -47,7 +48,11 @@ import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
+import com.uncharted.kinrill.domain.PaymentRequestPhase
+import com.uncharted.kinrill.domain.PaymentRequestStatus
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
+import com.uncharted.kinrill.domain.SentPaymentCheck
+import com.uncharted.kinrill.domain.SentPaymentRequest
 import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.domain.walletMessageSignature
 import com.uncharted.kinrill.domain.SavingsEarnings
@@ -124,6 +129,8 @@ data class WalletUiState(
     val approvalThreshold: Int = 1,
     val approvalToShare: String? = null,
     val paymentRequests: List<ReceivedPaymentRequest> = emptyList(),
+    val sentPaymentRequests: List<SentPaymentRequest> = emptyList(),
+    val sentPaymentCheck: SentPaymentCheck? = null,
     val pendingPaymentRequestIds: Set<String> = emptySet(),
     val incomingPaymentRequestId: String? = null,
     val alertsEnabled: Boolean = false,
@@ -148,6 +155,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val submissions = SubmittedTransactions(preferences)
     private val families = SavedFamilies(preferences)
     private val paymentInbox = ReceivedPaymentRequests(preferences)
+    private val sentPayments = SentPaymentRequests(preferences)
+    private var sentPaymentLookup: Job? = null
     private val checkingSignatures = mutableSetOf<String>()
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
         runCatching { IncomingLink.parse(raw) }.getOrNull()
@@ -206,6 +215,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         }
         boundWallet = true
         walletFundsRequest?.cancel()
+        sentPaymentLookup?.cancel()
         val family = address?.let(families::current)
         val sharedBudget = preferences.cachedSharedBudget(family)
         val savedFamilies = address?.let(families::list).orEmpty()
@@ -217,6 +227,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
+                sentPaymentRequests = if (address != null && family != null) sentPayments.list(address, family) else emptyList(),
+                sentPaymentCheck = null,
                 incomingPaymentRequestId = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(family),
                 budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(family),
@@ -407,7 +419,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 )
                 val payload = JSONObject().put("wallet", wallet).put("kind", action.code)
                 if (action != FamilyAction.Create) payload.put("family", state.family ?: error("Create or join a family first."))
-                paymentRequest?.let { payload.put("approval", it.approval.toJson()) }
+                paymentRequest?.let { payload.put("approval", it.approval.toJson()).put("trackApproval", true) }
                 val settlement = if (action == FamilyAction.Settle) {
                     settlementPayments(JSONArray(actionFields.getValue("settlement")).objects().map { entry ->
                         entry.getString("recipient") to entry.getString("amount")
@@ -450,6 +462,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 check(action == FamilyAction.Create || destinationFamily == state.family) { "The family account changed." }
                 val member = actionFields["member"]?.trim()
                 val recipient = actionFields["recipient"]?.trim()
+                val trackedRequestId = prepared.optString("trackedRequestId").takeIf(String::isNotBlank)
+                check(trackedRequestId == null || trackedRequestId == paymentRequest?.id) { "The proposal tracks a different payment request." }
                 val intent = TransactionIntent(
                     amount = requested, recipient = recipient, vault = actionFields["vault"]?.trim(), member = member,
                     recipients = recipients.orEmpty().toSet(), period = actionFields["period"]?.let(SpendingPeriod::valueOf),
@@ -462,6 +476,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     withdrawalRate = prepared.optString("withdrawalRate").takeIf { it.length in 1..48 }?.toBigDecimalOrNull(),
                     settlement = settlement,
                     newThreshold = actionFields["newThreshold"]?.toInt(),
+                    trackedRequestId = trackedRequestId,
                 )
                 val description = buildList {
                     add(action.title)
@@ -629,12 +644,46 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val signedPayload = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
                 val signature = walletMessageSignature(message, signedPayload)
                 val signed = request.copy(signature = Base58.encodeToString(signature))
-                api.verifyApproval(signed.toJson())
+                val id = api.verifyApproval(signed.toJson()).getString("id")
+                sentPayments.save(SentPaymentRequest(id, signed))
                 _uiState.update {
-                    if (it.address == wallet && it.family == family) it.copy(approvalToShare = signed.link()) else it
+                    if (it.address == wallet && it.family == family) {
+                        it.copy(approvalToShare = signed.link(), sentPaymentRequests = sentPayments.list(wallet, family))
+                    } else it
                 }
             }
         }
+    }
+
+    fun checkSentPayment(id: String) {
+        val state = _uiState.value
+        val entry = state.sentPaymentRequests.firstOrNull { it.id == id } ?: return
+        sentPaymentLookup?.cancel()
+        _uiState.update { it.copy(sentPaymentCheck = SentPaymentCheck(id)) }
+        sentPaymentLookup = viewModelScope.launch {
+            val status = try {
+                api.paymentRequestStatus(entry.approval)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                PaymentRequestStatus(PaymentRequestPhase.Unavailable, null)
+            }
+            _uiState.update {
+                if (it.address == state.address && it.family == state.family && it.sentPaymentCheck?.id == id) {
+                    it.copy(sentPaymentCheck = SentPaymentCheck(id, status))
+                } else it
+            }
+        }
+    }
+
+    fun shareSentPayment(id: String) {
+        val state = _uiState.value
+        val entry = state.sentPaymentRequests.firstOrNull { it.id == id } ?: return
+        if (entry.approval.expires <= System.currentTimeMillis() / 1000) {
+            notice("This payment request has expired.")
+            return
+        }
+        _uiState.update { it.copy(approvalToShare = entry.approval.link()) }
     }
 
     fun dismissApprovals() {
@@ -690,12 +739,14 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private fun showFamily(wallet: String, address: String?) {
         val list = families.list(wallet)
         val sharedBudget = preferences.cachedSharedBudget(address)
+        sentPaymentLookup?.cancel()
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
                 allowancePaymentFailure = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
+                sentPaymentRequests = address?.let { sentPayments.list(wallet, it) }.orEmpty(), sentPaymentCheck = null,
                 approvalToShare = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(address),
                 budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(address),

@@ -34,8 +34,8 @@ export async function readWalletFunds(owner: PublicKey) {
     usdc: usdc?.amount ?? 0n, usdcFrozen: usdc?.isFrozen ?? false }
 }
 
-export async function loadSquad(multisigPda: PublicKey) {
-  const info = await connection.getAccountInfo(multisigPda, 'confirmed')
+export async function loadSquad(multisigPda: PublicKey, commitment: 'confirmed' | 'finalized' = 'confirmed') {
+  const info = await connection.getAccountInfo(multisigPda, commitment)
   if (!info || info.data.length < 8 || !info.owner.equals(squads.PROGRAM_ID) ||
     !info.data.subarray(0, 8).every((byte, index) => byte === squads.generated.multisigDiscriminator[index])) {
     throw new Error('This address is not a Devnet Squads account.')
@@ -299,6 +299,61 @@ export function usdcTransfer(payer: PublicKey, sourceOwner: PublicKey, recipient
     createAssociatedTokenAccountIdempotentInstruction(payer, destination, recipient, stableMint),
     createTransferCheckedInstruction(getUsdcAccount(sourceOwner), stableMint, destination, sourceOwner, amount, USDC_DECIMALS),
   ]
+}
+
+export function paymentRequestMemo(owner: PublicKey, requestId: string) {
+  return {
+    programId: MEMO_PROGRAM,
+    keys: [{ pubkey: owner, isSigner: true, isWritable: false }],
+    data: Buffer.from(`Kinrill request ${requestId}`),
+  }
+}
+
+export async function readRequestedPayment(family: PublicKey, index: bigint, payer: PublicKey, recipient: PublicKey,
+  amount: bigint, requestId: string) {
+  const [proposalAddress] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+  const [transactionAddress] = squads.getTransactionPda({ multisigPda: family, index })
+  const [proposalInfo, transactionInfo] = await connection.getMultipleAccountsInfo([proposalAddress, transactionAddress], 'finalized')
+  if (!proposalInfo && !transactionInfo) {
+    const account = await loadSquad(family, 'finalized')
+    return { status: BigInt(account.transactionIndex.toString()) < index ? 'waiting' : 'unavailable' }
+  }
+  if (!proposalInfo?.owner.equals(squads.PROGRAM_ID) || !transactionInfo?.owner.equals(squads.PROGRAM_ID) ||
+      !hasDiscriminator(proposalInfo.data, squads.generated.proposalDiscriminator) ||
+      !hasDiscriminator(transactionInfo.data, squads.generated.vaultTransactionDiscriminator)) {
+    return { status: 'unavailable' }
+  }
+  const [proposal] = squads.accounts.Proposal.fromAccountInfo(proposalInfo)
+  const [transaction] = squads.accounts.VaultTransaction.fromAccountInfo(transactionInfo)
+  const owner = getVault(family, 'spending')
+  const expected = [...usdcTransfer(owner, owner, recipient, amount), paymentRequestMemo(owner, requestId)]
+  const message = transaction.message
+  if (!proposal.multisig.equals(family) || BigInt(proposal.transactionIndex.toString()) !== index ||
+      !transaction.multisig.equals(family) || BigInt(transaction.index.toString()) !== index ||
+      !transaction.creator.equals(payer) || transaction.vaultIndex !== vaultIndexes.spending ||
+      transaction.ephemeralSignerBumps.length !== 0 || message.addressTableLookups.length !== 0 ||
+      message.instructions.length !== expected.length ||
+      !expected.every((ix, position) => {
+        const compiled = message.instructions[position]
+        return message.accountKeys[compiled.programIdIndex]?.equals(ix.programId) &&
+          Buffer.from(compiled.data).equals(ix.data) && compiled.accountIndexes.length === ix.keys.length &&
+          ix.keys.every(({ pubkey }, offset) => message.accountKeys[compiled.accountIndexes[offset]]?.equals(pubkey))
+      })) {
+    return { status: 'unavailable' }
+  }
+  const proposalDetails = { proposal: proposalAddress.toBase58() }
+  switch (proposal.status.__kind) {
+    case 'Executed': return { ...proposalDetails, status: 'paid' }
+    case 'Rejected': return { ...proposalDetails, status: 'rejected' }
+    case 'Cancelled': return { ...proposalDetails, status: 'cancelled' }
+    case 'Approved':
+    case 'Executing': return { ...proposalDetails, status: 'approved' }
+    case 'Draft':
+    case 'Active': {
+      const account = await loadSquad(family, 'finalized')
+      return { ...proposalDetails, status: index <= BigInt(account.staleTransactionIndex.toString()) ? 'stale' : 'voting' }
+    }
+  }
 }
 
 export async function buildLimitChange(input: {

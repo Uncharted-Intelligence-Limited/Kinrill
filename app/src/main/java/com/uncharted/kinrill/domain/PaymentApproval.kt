@@ -46,6 +46,24 @@ data class PaymentApproval(
 
 data class ReceivedPaymentRequest(val id: String, val approval: PaymentApproval)
 
+data class SentPaymentRequest(val id: String, val approval: PaymentApproval)
+
+enum class PaymentRequestPhase(val code: String, val label: String) {
+    Waiting("waiting", "Waiting for a proposal"),
+    Voting("voting", "Waiting for administrator approvals"),
+    Approved("approved", "Approved · awaiting payment"),
+    Paid("paid", "Payment confirmed on Devnet"),
+    Rejected("rejected", "Rejected by administrators"),
+    Cancelled("cancelled", "Proposal cancelled"),
+    Stale("stale", "Proposal became stale after a family rule change"),
+    Expired("expired", "Request expired"),
+    Unavailable("unavailable", "Request status is unavailable"),
+}
+
+data class PaymentRequestStatus(val phase: PaymentRequestPhase, val proposal: String?)
+
+data class SentPaymentCheck(val id: String, val status: PaymentRequestStatus? = null)
+
 private const val Ed25519SignatureSize = 64
 
 internal fun walletMessageSignature(message: ByteArray, signedPayload: ByteArray): ByteArray {

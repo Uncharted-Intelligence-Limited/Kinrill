@@ -61,6 +61,7 @@ data class TransactionIntent(
     val withdrawalRate: BigDecimal? = null,
     val settlement: List<SettlementPayment> = emptyList(),
     val newThreshold: Int? = null,
+    val trackedRequestId: String? = null,
 )
 data class FamilyReceipt(
     val signature: String,

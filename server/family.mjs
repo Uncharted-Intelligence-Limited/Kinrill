@@ -5,7 +5,7 @@ import { loadActivity } from './chain/activity.ts'
 import { loadMonthlySpending } from './chain/budget.ts'
 import {
   addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
-  proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction,
+  proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction, paymentRequestMemo,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
@@ -92,7 +92,11 @@ export async function getReceipt(signature, lastValidBlockHeight = null) {
   return { status: 'pending' }
 }
 
-export async function prepareFamilyAction(action) {
+export function prepareFamilyAction(action) {
+  return prepareAction(action)
+}
+
+async function prepareAction(action, trackedRequestId) {
   const payer = key(action.wallet)
   if (action.kind === 'create') {
     const { multisigPda, plan } = await createFamily(payer)
@@ -109,7 +113,7 @@ export async function prepareFamilyAction(action) {
     }
     return reservePayment(request, {
       wallet: action.wallet,
-      build: () => prepareFamilyAction({ ...action, approval: undefined }),
+      build: () => prepareAction({ ...action, approval: undefined }, action.trackApproval === true ? request.id : undefined),
       finalizedBlockHeight: () => connection.getBlockHeight('finalized'),
       refresh: async (previous) => {
         const [proposalTransaction] = getTransactionPda({ multisigPda: multisig, index: units(previous.proposalIndex) })
@@ -192,6 +196,7 @@ export async function prepareFamilyAction(action) {
       const destination = action.kind === 'directPay' ? key(action.recipient) : getVault(multisig, 'spending')
       const owner = getVault(multisig, source)
       const instructions = usdcTransfer(owner, owner, destination, amount)
+      if (trackedRequestId) instructions.push(new TransactionInstruction(paymentRequestMemo(owner, trackedRequestId)))
       if (shareYield) instructions.push(new TransactionInstruction({
         programId: MEMO_PROGRAM, keys: [{ pubkey: owner, isSigner: true, isWritable: false }], data: Buffer.from(YIELD_SHARE_MEMO),
       }))
@@ -277,7 +282,7 @@ export async function prepareFamilyAction(action) {
     default: throw new Error('Unknown Kinrill action.')
   }
   if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
-  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, withdrawalRate }
+  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, withdrawalRate, trackedRequestId }
 }
 
 async function prepareAllowancePayment(action, payer, multisig) {

@@ -24,6 +24,7 @@ class TransactionReviewTest {
     private val recipient = keys.getValue("other")
     private val limit = keys.getValue("oldLimit")
     private val index = BigInteger.valueOf(7)
+    private val requestId = "a1".repeat(32)
     private val market = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
 
     @Test
@@ -44,6 +45,7 @@ class TransactionReviewTest {
         val fund = review("Fund")
         val allowance = review("Pay")
         val direct = review("DirectPay")
+        val tracked = review("TrackedDirectPay")
         val move = review("Move")
         val supply = review("Supply")
         val collateral = review("Collateralize")
@@ -57,6 +59,9 @@ class TransactionReviewTest {
             allowance.copy(intent = allowance.intent.copy(recipient = recipient)),
             direct.copy(intent = direct.intent.copy(recipient = member)),
             direct.copy(intent = direct.intent.copy(amount = BigInteger.ONE)),
+            tracked.copy(intent = tracked.intent.copy(trackedRequestId = "b2".repeat(32))),
+            tracked.copy(intent = tracked.intent.copy(trackedRequestId = null)),
+            direct.copy(intent = direct.intent.copy(trackedRequestId = requestId)),
             move.copy(intent = move.intent.copy(vault = "savings")),
             supply.copy(intent = supply.intent.copy(amount = BigInteger.ONE)),
             collateral.copy(intent = collateral.intent.copy(market = keys.getValue("other"))),
@@ -98,12 +103,17 @@ class TransactionReviewTest {
     private fun review(name: String): TransactionReview {
         val (_, proposal, transaction) = fixtures.first { it.startsWith("$name\t") }.split('\t')
         val replacesAllowance = name.startsWith("ReplaceLimit")
-        val action = FamilyAction.valueOf(if (replacesAllowance) "Limit" else name)
+        val action = when {
+            replacesAllowance -> FamilyAction.Limit
+            name == "TrackedDirectPay" -> FamilyAction.DirectPay
+            else -> FamilyAction.valueOf(name)
+        }
         val intent = when (action) {
             FamilyAction.Fund -> TransactionIntent(amount = amount, vault = "savings")
             FamilyAction.FundSol, FamilyAction.Move -> TransactionIntent(amount = amount, vault = "credit")
             FamilyAction.Pay -> TransactionIntent(amount = amount, recipient = member, activeAllowances = setOf(limit))
-            FamilyAction.DirectPay -> TransactionIntent(amount = amount, recipient = recipient)
+            FamilyAction.DirectPay -> TransactionIntent(amount = amount, recipient = recipient,
+                trackedRequestId = requestId.takeIf { name == "TrackedDirectPay" })
             FamilyAction.Settle -> TransactionIntent(settlement = listOf(
                 SettlementPayment(member, BigInteger.valueOf(100_000)), SettlementPayment(recipient, BigInteger.valueOf(150_000)),
             ))

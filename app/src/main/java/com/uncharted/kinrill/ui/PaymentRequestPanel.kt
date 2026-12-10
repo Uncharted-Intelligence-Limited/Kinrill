@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -11,12 +12,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
+import com.uncharted.kinrill.domain.PaymentRequestPhase
+import com.uncharted.kinrill.domain.SentPaymentCheck
+import com.uncharted.kinrill.domain.SentPaymentRequest
 import com.uncharted.kinrill.domain.paymentFunding
 import java.math.BigInteger
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit) {
@@ -38,6 +46,67 @@ internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit) 
         }
     }
 }
+
+@Composable
+internal fun SentPaymentRequestList(entries: List<SentPaymentRequest>, onOpen: (String) -> Unit) {
+    Panel {
+        Text("Sent payment requests", style = MaterialTheme.typography.titleLarge)
+        entries.forEach { entry ->
+            val request = entry.approval
+            val expiry = remember(request.expires) { requestExpiry(request.expires) }
+            TextButton(onClick = { onOpen(entry.id) }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(usdc(request.amount))
+                    Text("To ${shorten(request.recipient)} · $expiry", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SentPaymentRequestDialog(
+    entry: SentPaymentRequest,
+    check: SentPaymentCheck?,
+    onRefresh: () -> Unit,
+    onShare: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val uri = LocalUriHandler.current
+    val approval = entry.approval
+    val status = check?.takeIf { it.id == entry.id }?.status
+    val expiry = remember(approval.expires) { requestExpiry(approval.expires) }
+    val canShare = approval.expires > System.currentTimeMillis() / 1000 &&
+        status?.phase in setOf(null, PaymentRequestPhase.Waiting, PaymentRequestPhase.Unavailable)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Your payment request") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric("Amount requested", usdc(approval.amount))
+                Text("Recipient ${approval.recipient}", style = MaterialTheme.typography.bodySmall)
+                Text(status?.phase?.label ?: "Checking request status…", style = MaterialTheme.typography.titleSmall)
+                Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    status?.proposal?.let { proposal ->
+                        TextButton(onClick = { uri.openUri("https://explorer.solana.com/address/$proposal?cluster=devnet") }) {
+                            Text("Open proposal")
+                        }
+                    }
+                    TextButton(onClick = onRefresh, enabled = status != null) { Text("Refresh status") }
+                }
+            }
+        },
+        dismissButton = if (canShare) ({ TextButton(onClick = onClose) { Text("Close") } }) else null,
+        confirmButton = {
+            if (canShare) Button(onClick = onShare) { Text("Share original request") }
+            else TextButton(onClick = onClose) { Text("Close") }
+        },
+    )
+}
+
+private fun requestExpiry(seconds: Long) =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(seconds * 1000))
 
 @Composable
 internal fun PaymentRequestPanel(

@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
                     onClearAllowancePaymentFailure = model::clearAllowancePaymentFailure,
                     onClearIncoming = model::clearIncoming,
                     onRequestApproval = { model.requestApproval(this, it) },
+                    onCheckSentPayment = model::checkSentPayment,
+                    onShareSentPayment = model::shareSentPayment,
                     onDismissApprovals = model::dismissApprovals,
                     onClearIncomingPaymentRequest = model::clearIncomingPaymentRequest,
                     onRemovePaymentRequest = model::removePaymentRequest,
