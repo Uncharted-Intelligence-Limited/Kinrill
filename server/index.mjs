@@ -14,7 +14,7 @@ const fingerprints = [...new Set((process.env.KINRILL_APP_CERT_FINGERPRINTS ?? '
 if (fingerprints.some((fingerprint) => !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint))) {
   throw new Error('KINRILL_APP_CERT_FINGERPRINTS must contain colon-separated SHA-256 certificate fingerprints.')
 }
-const walletIcon = await readFile(new URL('../app/src/main/res/mipmap-xhdpi/ic_launcher.webp', import.meta.url))
+const walletIcon = await readFile(new URL('./wallet-icon.webp', import.meta.url))
 if (process.env.KINRILL_APPROVAL_DB || process.env.FAMILYVAULT_APPROVAL_DB) {
   const { initializeApprovalStorage } = await import('./approval.mjs')
   initializeApprovalStorage()

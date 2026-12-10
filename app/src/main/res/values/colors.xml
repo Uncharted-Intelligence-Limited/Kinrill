@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kinrill_launcher_background">#21513C</color>
+    <color name="kinrill_launcher_foreground">#E4F5B6</color>
+    <color name="kinrill_window_background">#F8F8EF</color>
+</resources>

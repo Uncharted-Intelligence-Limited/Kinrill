@@ -7,7 +7,7 @@ RUN npm ci --prefix server --omit=dev --no-audit --no-fund \
 
 COPY server/*.mjs ./server/
 COPY server/chain ./server/chain/
-COPY app/src/main/res/mipmap-xhdpi/ic_launcher.webp ./app/src/main/res/mipmap-xhdpi/
+COPY server/wallet-icon.webp ./server/
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
