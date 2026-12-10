@@ -34,6 +34,7 @@ import com.uncharted.familyvault.domain.SolHistory
 import com.uncharted.familyvault.domain.SpendingLimit
 import com.uncharted.familyvault.domain.SpendingPeriod
 import com.uncharted.familyvault.domain.TransactionReview
+import com.uncharted.familyvault.domain.TransactionIntent
 import com.uncharted.familyvault.domain.UsdcDecimals
 import com.uncharted.familyvault.domain.formatAmount
 import com.uncharted.familyvault.domain.parseAmount
@@ -246,8 +247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         else -> payload.put(name, value.trim())
                     }
                 }
-                fields["recipients"]?.let { values ->
-                    val recipients = values.split(Regex("[,\\s]+")).filter(String::isNotBlank).distinct()
+                val recipients = fields["recipients"]?.split(Regex("[,\\s]+"))?.filter(String::isNotBlank)?.distinct()
+                recipients?.let {
                     require(recipients.isNotEmpty()) { "Add at least one approved recipient." }
                     payload.put("recipients", JSONArray(recipients))
                 }
@@ -272,6 +273,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prepared.getString("action") == action.code) { "The API returned a different transaction request." }
                 val destinationFamily = prepared.getString("family")
                 check(action == FamilyAction.Create || destinationFamily == state.family) { "The family account changed." }
+                val member = fields["member"]?.trim()
+                val recipient = fields["recipient"]?.trim()
+                val intent = TransactionIntent(
+                    amount = requested, recipient = recipient, vault = fields["vault"]?.trim(), member = member,
+                    recipients = recipients.orEmpty().toSet(), period = fields["period"]?.let(SpendingPeriod::valueOf),
+                    allowance = fields["limit"]?.trim() ?: state.limits.firstOrNull { it.member == member }?.address,
+                    activeAllowances = state.limits.filter { recipient != null && it.member == wallet && recipient in it.recipients }
+                        .map { it.address }.toSet(),
+                    index = fields["index"]?.trim()?.toBigInteger(),
+                    market = state.market?.optString("market")?.takeIf(String::isNotBlank),
+                    threshold = state.approvalThreshold,
+                )
                 val description = buildList {
                     add(action.title)
                     if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
@@ -283,7 +296,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (action == FamilyAction.ShareYield) add("From Savings to family Spending.")
                     requested?.let {
                         if (it == MaxTokenAmount) add("Amount: the full position")
-                        else add("Amount: ${formatAmount(it, decimals)} ${if (decimals == SolDecimals) "SOL" else "USDC"}")
+                        else {
+                            val token = if (decimals == SolDecimals) "SOL" else "USDC"
+                            if (action == FamilyAction.Redeem || action == FamilyAction.Release) {
+                                add("Requested amount: ${formatAmount(it, decimals)} $token")
+                                add("The amount received depends on the Kamino collateral exchange rate.")
+                            } else add("Amount: ${formatAmount(it, decimals)} $token")
+                        }
                     }
                     listOf("member", "recipient", "recipients", "vault", "period").forEach { key ->
                         fields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
@@ -291,7 +310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.joinToString("\n")
                 val review = TransactionReview(action, wallet, destinationFamily, prepared.getString("transaction"),
                     prepared.getString("feeLamports").toBigInteger(), description, prepared.getInt("minContextSlot"),
-                    prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"))
+                    prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"), intent)
                 verifyWalletTransaction(Base64.decode(review.transactionBase64, Base64.DEFAULT), review)
                 _uiState.update {
                     if (it.address != wallet || it.family != state.family) it

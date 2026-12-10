@@ -1,0 +1,109 @@
+package com.uncharted.familyvault
+
+import com.uncharted.familyvault.domain.FamilyAction
+import com.uncharted.familyvault.domain.MaxTokenAmount
+import com.uncharted.familyvault.domain.SpendingPeriod
+import com.uncharted.familyvault.domain.TransactionIntent
+import com.uncharted.familyvault.domain.TransactionReview
+import com.uncharted.familyvault.domain.verifyWalletTransaction
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.math.BigInteger
+import java.util.Base64
+
+class TransactionReviewTest {
+    private val fixtures = checkNotNull(javaClass.getResourceAsStream("/transaction-review-v0.tsv"))
+        .bufferedReader().use { it.readLines() }
+    private val keys = fixtures[1].removePrefix("# ").split(';').associate {
+        it.substringBefore('=') to it.substringAfter('=')
+    }
+    private val amount = BigInteger.valueOf(250_000)
+    private val member = keys.getValue("member")
+    private val recipient = keys.getValue("other")
+    private val limit = keys.getValue("oldLimit")
+    private val index = BigInteger.valueOf(7)
+    private val market = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+
+    @Test
+    fun acceptsUnsignedTransactionsFromTheProductionSolanaAndSquadsBuilders() = runBlocking {
+        fixtures.drop(2).forEach { row ->
+            val name = row.substringBefore('\t')
+            val review = review(name)
+            try {
+                verifyWalletTransaction(wire(review), review)
+            } catch (error: Exception) {
+                throw AssertionError("Rejected valid fixture $name", error)
+            }
+        }
+    }
+
+    @Test
+    fun blocksDifferentAmountsRecipientsAndVaultsBeforeWalletSigning() = runBlocking {
+        val fund = review("Fund")
+        val allowance = review("Pay")
+        val direct = review("DirectPay")
+        val move = review("Move")
+        val supply = review("Supply")
+        val collateral = review("Collateralize")
+        val borrow = review("Borrow")
+        val release = review("Release")
+        listOf(
+            fund.copy(intent = fund.intent.copy(amount = BigInteger.ONE)),
+            fund.copy(intent = fund.intent.copy(vault = "credit")),
+            allowance.copy(intent = allowance.intent.copy(recipient = recipient)),
+            direct.copy(intent = direct.intent.copy(recipient = member)),
+            direct.copy(intent = direct.intent.copy(amount = BigInteger.ONE)),
+            move.copy(intent = move.intent.copy(vault = "savings")),
+            supply.copy(intent = supply.intent.copy(amount = BigInteger.ONE)),
+            collateral.copy(intent = collateral.intent.copy(market = keys.getValue("other"))),
+            borrow.copy(intent = borrow.intent.copy(amount = BigInteger.ONE)),
+            release.copy(intent = release.intent.copy(amount = BigInteger.ONE)),
+        ).forEach { altered ->
+            val result = runCatching { verifyWalletTransaction(wire(altered), altered) }
+            assertTrue("Accepted altered ${altered.action} intent", result.isFailure)
+        }
+    }
+
+    @Test
+    fun rejectsWrongSquadsActionAndProposalOrAllowanceIdentity() = runBlocking {
+        val wrongVote = review("Reject").copy(action = FamilyAction.Approve)
+        val execution = review("Execute")
+        val allowance = review("Limit")
+        listOf(
+            wrongVote,
+            execution.copy(intent = execution.intent.copy(index = index + BigInteger.ONE)),
+            allowance.copy(intent = allowance.intent.copy(period = SpendingPeriod.Day)),
+            allowance.copy(intent = allowance.intent.copy(recipients = setOf(member))),
+            allowance.copy(intent = allowance.intent.copy(allowance = limit)),
+        ).forEach { altered ->
+            val result = runCatching { verifyWalletTransaction(wire(altered), altered) }
+            assertTrue("Accepted altered ${altered.action} intent", result.isFailure)
+        }
+    }
+
+    private fun review(name: String): TransactionReview {
+        val (_, proposal, transaction) = fixtures.first { it.startsWith("$name\t") }.split('\t')
+        val action = FamilyAction.valueOf(if (name == "ReplaceLimit") "Limit" else name)
+        val intent = when (action) {
+            FamilyAction.Fund -> TransactionIntent(amount = amount, vault = "savings")
+            FamilyAction.FundSol, FamilyAction.Move -> TransactionIntent(amount = amount, vault = "credit")
+            FamilyAction.Pay -> TransactionIntent(amount = amount, recipient = member, activeAllowances = setOf(limit))
+            FamilyAction.DirectPay -> TransactionIntent(amount = amount, recipient = recipient)
+            FamilyAction.ShareYield -> TransactionIntent(amount = amount)
+            FamilyAction.Supply, FamilyAction.Collateralize, FamilyAction.Redeem, FamilyAction.Borrow, FamilyAction.Repay ->
+                TransactionIntent(amount = amount, market = market)
+            FamilyAction.Release -> TransactionIntent(amount = MaxTokenAmount, market = market)
+            FamilyAction.Limit -> TransactionIntent(amount = amount, member = member, period = SpendingPeriod.Month,
+                recipients = setOf(recipient), allowance = limit.takeIf { name == "ReplaceLimit" })
+            FamilyAction.Revoke -> TransactionIntent(allowance = limit)
+            FamilyAction.AddAdministrator -> TransactionIntent(member = member)
+            FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute -> TransactionIntent(index = index)
+            else -> TransactionIntent()
+        }
+        return TransactionReview(action, keys.getValue("wallet"), keys.getValue("family"), transaction, BigInteger.ZERO,
+            name, 0, proposal.takeUnless { it == "-" }, 0, intent)
+    }
+
+    private fun wire(review: TransactionReview) = Base64.getDecoder().decode(review.transactionBase64)
+}

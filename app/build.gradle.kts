@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.multimult)
     implementation(libs.seeker.connect)
     implementation(libs.seeker.connect.compose)
+    implementation(libs.solana.web3)
     implementation(libs.google.code.scanner)
     implementation(libs.zxing.core)
     implementation(libs.androidx.work.runtime)

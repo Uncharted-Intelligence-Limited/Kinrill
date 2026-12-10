@@ -448,6 +448,7 @@ fun FamilyVaultScreen(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(review.description)
                     Text("Solana Devnet · simulation passed", color = colors.primary)
+                    Text("Family ${review.family}", style = MaterialTheme.typography.bodySmall)
                     Text("Fee payer ${review.wallet}", style = MaterialTheme.typography.bodySmall)
                     Text("Network fee ${formatAmount(review.fee, 9, 0)} SOL. Account rent and program fees may also apply.", style = MaterialTheme.typography.bodySmall)
                     if (review.proposalIndex != null) Text("The approved proposal will have a separate execution review.")
