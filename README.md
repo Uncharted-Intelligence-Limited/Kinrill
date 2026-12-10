@@ -123,7 +123,9 @@ The full dual-wallet payment, deposit and redemption, borrowing and repayment pa
 
 The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
 
-In a separate Android check against the same local Squads program, a 2.50 USDC payment under a 10 USDC allowance opened the unsigned transaction review. A 12.50 USDC payment was rejected and kept its original amount and recipient in the form. The member signed those same details as an off-chain request with Fake Wallet.
+On the Android API 35 emulator, a member with no family selected scanned a family invite from the virtual rear camera and opened the shared vault. The member then scanned a static Solana Pay QR and reviewed the exact recipient and 2.50 USDC amount. The local Squads program simulated the payment against a synthetic 10 USDC allowance, leaving 7.50 USDC in the simulation. The check stopped at the unsigned review.
+
+In a separate check against the same local Squads program, a 12.50 USDC payment was rejected and kept its original amount and recipient in the form. The member signed those same details as an off-chain request with Fake Wallet.
 
 ```sh
 kinrill_fixture_dir=$(mktemp -d)
