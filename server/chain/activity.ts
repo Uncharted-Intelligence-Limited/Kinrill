@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 import kamino from '@kamino-finance/klend-sdk'
 import { getBase58Encoder } from '@solana/kit'
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { generated, getProposalPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
+import { generated, getProposalPda, getSpendingLimitPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
 import { PublicKey } from '@solana/web3.js'
 import type { ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
-import { getUsdcAccount, getVault } from './squads.ts'
+import { getUsdcAccount, getVault, vaultIndexes } from './squads.ts'
 import { connection } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
@@ -19,14 +19,17 @@ export type ActivityItem = {
   member?: string
   recipient?: string
   feePayer?: string
+  allowance?: string
   detailsAvailable: boolean
 }
 
 const base58 = getBase58Encoder()
 const allowanceUse = Buffer.from(generated.spendingLimitUseInstructionDiscriminator).toString('hex')
 const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDiscriminator).toString('hex')
+const configExecute = Buffer.from(generated.configTransactionExecuteInstructionDiscriminator)
+const configAccount = Buffer.from(generated.configTransactionDiscriminator)
 const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
-type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient'>
+type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient' | 'allowance'>
 const lendingActions = new Map(Object.entries({
   deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: NATIVE_MINT.toBase58() },
   withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: NATIVE_MINT.toBase58() },
@@ -73,12 +76,13 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): 
   }
   const familyAddresses = new Set(addresses.map((address) => address.toBase58()))
   const personalWallet = wallet?.toBase58()
+  const configurations = await loadActivityConfigurations(transactions, multisigPda)
   const activity = entries.flatMap((entry, index) => {
     const transaction = transactions[index]
     const accounts = transaction?.transaction.message.accountKeys
     const feePayer = accounts?.[0]?.pubkey.toBase58()
     if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) return []
-    const details = describeActivity(transaction ?? null, multisigPda, vaults)
+    const details = describeActivity(transaction ?? null, multisigPda, vaults, configurations)
     if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) return []
     return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!(entry.err ?? transaction?.meta?.err),
       feePayer, detailsAvailable: !!transaction, ...details }]
@@ -90,6 +94,7 @@ export function describeActivity(
   transaction: ParsedTransactionWithMeta | null,
   multisig: PublicKey,
   vaults = vaultAccounts(multisig),
+  configurations: ReadonlyMap<string, generated.ConfigTransaction> = new Map(),
 ): ActivityDetails {
   if (!transaction) return { title: 'Family account transaction' }
   const { meta, transaction: { message } } = transaction
@@ -167,7 +172,63 @@ export function describeActivity(
   if (spending !== 0n) return { title: spending < 0n ? 'Spending vault payment' : 'Spending vault funded', amount: spending }
   if (savings > 0n) return { title: 'Savings vault funded', amount: savings }
   if (credit > 0n) return { title: 'Credit vault funded', amount: credit }
-  return { title: 'Family account transaction' }
+  return describeConfiguration(transaction, multisig, configurations) ?? { title: 'Family account transaction' }
+}
+
+function executedConfigurations(transaction: ParsedTransactionWithMeta | null, family: PublicKey) {
+  if (!transaction || transaction.meta?.err !== null) return []
+  return transaction.transaction.message.instructions.flatMap((instruction) => {
+    if (!('data' in instruction) || !instruction.programId.equals(SQUADS_PROGRAM) ||
+        !instruction.accounts[0]?.equals(family) || !instruction.accounts[2] || !instruction.accounts[3] ||
+        !Buffer.from(base58.encode(instruction.data)).equals(configExecute)) return []
+    return [{ proposal: instruction.accounts[2], account: instruction.accounts[3], targets: instruction.accounts.slice(6) }]
+  })
+}
+
+async function loadActivityConfigurations(transactions: (ParsedTransactionWithMeta | null)[], family: PublicKey) {
+  const addresses = [...new Map(transactions.flatMap((transaction) => executedConfigurations(transaction, family))
+    .map(({ account }) => [account.toBase58(), account])).values()]
+  const configurations = new Map<string, generated.ConfigTransaction>()
+  for (let offset = 0; offset < addresses.length; offset += 100) {
+    const batch = addresses.slice(offset, offset + 100)
+    const accounts = await connection.getMultipleAccountsInfo(batch, 'confirmed').catch(() => [])
+    for (const [index, record] of accounts.entries()) {
+      if (!record?.owner.equals(SQUADS_PROGRAM) || !record.data.subarray(0, 8).equals(configAccount)) continue
+      try {
+        const [config] = generated.ConfigTransaction.fromAccountInfo(record)
+        const expected = getTransactionPda({ multisigPda: family, index: BigInt(config.index.toString()) })[0]
+        if (config.multisig.equals(family) && expected.equals(batch[index])) configurations.set(expected.toBase58(), config)
+      } catch {
+        // A receipt can still link to the confirmed execution when its configuration cannot be decoded.
+      }
+    }
+  }
+  return configurations
+}
+
+function describeConfiguration(transaction: ParsedTransactionWithMeta, family: PublicKey,
+  configurations: ReadonlyMap<string, generated.ConfigTransaction>): ActivityDetails | undefined {
+  const executions = executedConfigurations(transaction, family)
+  if (!executions.length) return undefined
+  const generic = { title: 'Family settings updated' }
+  if (executions.length !== 1) return generic
+  const { proposal, account, targets } = executions[0]
+  const config = configurations.get(account.toBase58())
+  if (!config || !getProposalPda({ multisigPda: family, transactionIndex: BigInt(config.index.toString()) })[0].equals(proposal)) return generic
+
+  const [first, second] = config.actions
+  if (config.actions.length === 1 && first?.__kind === 'RemoveSpendingLimit' && targets.some((key) => key.equals(first.spendingLimit))) {
+    return { title: 'Spending allowance revoked', allowance: first.spendingLimit.toBase58() }
+  }
+  if (first?.__kind !== 'AddSpendingLimit' || first.mint.toBase58() !== USDC_MINT || first.vaultIndex !== vaultIndexes.spending) return generic
+  const allowance = getSpendingLimitPda({ multisigPda: family, createKey: first.createKey })[0]
+  if (!targets.some((key) => key.equals(allowance))) return generic
+  const member = first.members.length === 1 ? first.members[0].toBase58() : undefined
+  if (config.actions.length === 1) return { title: 'Spending allowance granted', allowance: allowance.toBase58(), member }
+  if (config.actions.length === 2 && second.__kind === 'RemoveSpendingLimit' && targets.some((key) => key.equals(second.spendingLimit))) {
+    return { title: 'Spending allowances updated', allowance: allowance.toBase58(), member }
+  }
+  return generic
 }
 
 function executedVaultGroups(transaction: ParsedTransactionWithMeta, family: PublicKey) {

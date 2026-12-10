@@ -343,7 +343,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                             entry.optString("member").takeIf { it.isNotEmpty() },
                             entry.optLong("timestamp").takeIf { it > 0 },
                             entry.optString("feePayer").takeIf { it.isNotEmpty() },
-                            entry.optString("recipient").takeIf { it.isNotEmpty() })
+                            entry.optString("recipient").takeIf { it.isNotEmpty() },
+                            entry.optString("allowance").takeIf { it.isNotEmpty() })
                     }
                     updateFamily {
                         it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },

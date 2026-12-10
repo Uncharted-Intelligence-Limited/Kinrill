@@ -61,6 +61,70 @@ test('reads the member and USDC debit from a family allowance payment', () => {
   assert.deepEqual(describeActivity(transaction({ ...input, inner: [transfer], error: {} }), family), attributes)
 })
 
+test('labels executed allowance changes and verifies their accounts before showing them in Activity', async (t) => {
+  const member = publicKey(2)
+  const admin = publicKey(8)
+  const createKey = publicKey(3)
+  const [allowance] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
+  const previous = publicKey(10)
+  const add = {
+    __kind: 'AddSpendingLimit', createKey, vaultIndex: 0, mint: new PublicKey(USDC_MINT), amount: 10_000,
+    period: squads.generated.Period.Month, members: [member], destinations: [publicKey(4)],
+  }
+  function configuration(index, actions, targets) {
+    const [account, bump] = squads.getTransactionPda({ multisigPda: family, index })
+    const { programId, data, keys } = squads.instructions.configTransactionExecute({
+      multisigPda: family, transactionIndex: index, member: admin, rentPayer: admin, spendingLimits: targets,
+    })
+    const [bytes] = squads.accounts.ConfigTransaction.fromArgs({ multisig: family, creator: admin, index: Number(index), bump, actions }).serialize()
+    return { account, bytes, instruction: { programId, data: encode.decode(data), accounts: keys.map(({ pubkey }) => pubkey) } }
+  }
+  const grant = configuration(1n, [add], [allowance])
+  const revoke = configuration(2n, [{ __kind: 'RemoveSpendingLimit', spendingLimit: allowance }], [allowance])
+  const replace = configuration(3n, [add, { __kind: 'RemoveSpendingLimit', spendingLimit: previous }], [allowance, previous])
+  const makeTransaction = (instructions, error = null) => transaction({ instructions, error, accounts: [admin, family], before: [], after: [] })
+  const wrongProposal = { ...grant.instruction, accounts: grant.instruction.accounts.map((key, index) => index === 2 ? publicKey(9) : key) }
+  const noTarget = { ...revoke.instruction, accounts: revoke.instruction.accounts.slice(0, 6) }
+  const createOnly = { ...grant.instruction, data: encode.decode(Uint8Array.from(squads.generated.configTransactionCreateInstructionDiscriminator)) }
+  const wrongFamily = { ...grant.instruction, accounts: [publicKey(7), ...grant.instruction.accounts.slice(1)] }
+  const cases = {
+    grant: makeTransaction([grant.instruction]),
+    revoke: makeTransaction([revoke.instruction]),
+    replace: makeTransaction([replace.instruction]),
+    'wrong-proposal': makeTransaction([wrongProposal]),
+    'wrong-target': makeTransaction([noTarget]),
+    'wrong-family': makeTransaction([wrongFamily]),
+    'not-executed': makeTransaction([createOnly]),
+    failed: makeTransaction([grant.instruction], { InstructionError: [0, 'InvalidArgument'] }),
+  }
+  t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(family) ?
+    Object.keys(cases).map((signature, index) => ({ signature, slot: 120 - index, blockTime: 300 - index })) : [])
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => cases[signature]))
+  const configurations = [grant, revoke, replace]
+  const loadConfigurations = t.mock.method(connection, 'getMultipleAccountsInfo', async (addresses) => {
+    assert.deepEqual(addresses.map((key) => key.toBase58()), configurations.map(({ account }) => account.toBase58()))
+    return configurations.map(({ bytes }) => ({ data: bytes, owner: squads.PROGRAM_ID }))
+  })
+
+  const { activity } = await loadActivity(family)
+  assert.equal(loadConfigurations.mock.callCount(), 1)
+  assert.deepEqual(activity.map(({ title, allowance: account, member: wallet, failed, amount }) => [title, account, wallet, failed, amount]), [
+    ['Spending allowance granted', allowance.toBase58(), member.toBase58(), false, undefined],
+    ['Spending allowance revoked', allowance.toBase58(), undefined, false, undefined],
+    ['Spending allowances updated', allowance.toBase58(), member.toBase58(), false, undefined],
+    ['Family settings updated', undefined, undefined, false, undefined],
+    ['Family settings updated', undefined, undefined, false, undefined],
+    ['Family account transaction', undefined, undefined, false, undefined],
+    ['Family account transaction', undefined, undefined, false, undefined],
+    ['Family account transaction', undefined, undefined, true, undefined],
+  ])
+  loadConfigurations.mock.mockImplementation(async () => { throw new Error('Configuration unavailable') })
+  const fallback = (await loadActivity(family)).activity[1]
+  assert.equal(fallback.title, 'Family settings updated')
+  assert.equal(fallback.signature, 'revoke')
+  assert.equal(fallback.allowance, undefined)
+})
+
 test('direct payments require a successful Squads execution and a canonical USDC account owner', () => {
   const recipient = publicKey(4)
   const ata = getUsdcAccount(recipient)

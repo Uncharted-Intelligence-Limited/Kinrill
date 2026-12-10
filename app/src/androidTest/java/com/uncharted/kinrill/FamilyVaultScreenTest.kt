@@ -586,6 +586,24 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun administratorCanOpenTheConfirmedAllowanceRevocationReceipt() {
+        val allowance = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        val signature = "3".repeat(88)
+        state.value = state.value.copy(address = "admin", receipts = listOf(
+            FamilyReceipt(signature, "Spending allowance revoked", "Confirmed", amount = null, allowance = allowance),
+        ))
+        openScreen()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Spending allowance revoked").performScrollTo().performClick()
+        compose.onNodeWithText("Confirmed · Solana Devnet").assertIsDisplayed()
+        compose.onNodeWithText("Spending allowance account").assertIsDisplayed()
+        compose.onNodeWithText(allowance).assertIsDisplayed()
+        compose.onNodeWithText(signature).assertIsDisplayed()
+        compose.onNodeWithText("Open Solana Explorer").assertIsEnabled()
+        compose.onNodeWithText("Share receipt").assertDoesNotExist()
+    }
+
+    @Test
     fun memberActivityShowsTheirPaymentAndPendingReceipt() {
         state.value = WalletUiState(
             address = "wallet-a",
