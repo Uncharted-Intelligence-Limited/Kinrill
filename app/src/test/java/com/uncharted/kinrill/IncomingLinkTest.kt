@@ -30,6 +30,29 @@ class IncomingLinkTest {
     }
 
     @Test
+    fun invitationReplyInsistsOnItsOwnFamilyAndSupportsAndroidAppLinks() {
+        val family = "2z8RWK6y8K2HHa7Foa8EvasnuyMMcXzRmpxyeaxxFBDX"
+        val reply = FamilyLink(FamilyLink.Kind.Member, address, targetFamily = family)
+        val code = reply.encode()
+        val shared = KinrillAppLinks.forSharing(code, identity)
+        val parsed = IncomingLink.parse(shared, identity) as IncomingLink.Code
+        assertEquals(reply, parsed.link)
+        assertEquals(family, parsed.family)
+        assertFalse(parsed.needsCurrentFamily)
+        listOf(
+            code.substringBefore("&family="),
+            code.replace("member=$address", "address=$address"),
+            "$code&address=$address",
+            "$code&family=$family",
+            "$code&member=$address",
+            code.replace("family=$family", "family=invalid"),
+            code.replace("://member?", "://pay?"),
+        ).forEach { value ->
+            assertThrows(IllegalArgumentException::class.java) { IncomingLink.parse(value, identity) }
+        }
+    }
+
+    @Test
     fun rejectsAnUnknownOriginOrNetworkBeforeOpeningAWallet() {
         val invitation = FamilyLink(FamilyLink.Kind.Family, address).encode()
         val wrongNetwork = invitation.replace(Devnet.replace(":", "%3A"), "solana%3Amainnet")

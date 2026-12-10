@@ -10,10 +10,11 @@ internal sealed interface IncomingLink {
     data class Code(val link: FamilyLink) : IncomingLink {
         override val title = when (link.kind) {
             FamilyLink.Kind.Family -> "Family invitation"
-            FamilyLink.Kind.Member -> "Member wallet"
+            FamilyLink.Kind.Member -> if (link.targetFamily == null) "Member wallet" else "Allowance invitation reply"
             FamilyLink.Kind.Pay -> if (link.merchant == null) "Payment request" else "Solana Pay transfer"
         }
-        override val needsCurrentFamily = link.kind != FamilyLink.Kind.Family
+        val family = if (link.kind == FamilyLink.Kind.Family) link.address else link.targetFamily
+        override val needsCurrentFamily = family == null
     }
 
     data class Approval(val request: PaymentApproval) : IncomingLink {

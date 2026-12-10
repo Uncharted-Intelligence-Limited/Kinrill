@@ -123,6 +123,7 @@ data class FamilyLink(
     val address: String,
     val amount: String? = null,
     val merchant: MerchantDetails? = null,
+    val targetFamily: String? = null,
 ) {
     enum class Kind(val segment: String) { Member("member"), Family("family"), Pay("pay") }
 
@@ -130,7 +131,15 @@ data class FamilyLink(
 
     fun encode(): String {
         require(addressPattern.matches(address)) { "Enter a Solana wallet address." }
-        val fields = mutableMapOf("chain" to Devnet, "address" to address)
+        val fields = mutableMapOf("chain" to Devnet)
+        if (targetFamily == null) {
+            fields["address"] = address
+        } else {
+            require(kind == Kind.Member && addressPattern.matches(targetFamily)) { "The invitation family is invalid." }
+            // Older clients require "address" for a member code. They must reject a reply whose family they cannot honor.
+            fields["member"] = address
+            fields["family"] = targetFamily
+        }
         if (kind == Kind.Pay) {
             val requested = requireNotNull(amount) { "Enter a payment amount." }
             parseAmount(requested, UsdcDecimals)
@@ -154,13 +163,21 @@ data class FamilyLink(
                 if (parts.size != 2) null else parts[0] to URLDecoder.decode(parts[1], Charsets.UTF_8.name())
             }.groupBy({ it.first }, { it.second })
             require(fields["chain"]?.singleOrNull() == Devnet) { "This code belongs to a different network." }
-            val address = fields["address"]?.singleOrNull()
+            val targetedReply = fields.containsKey("family") || fields.containsKey("member")
+            val target = if (targetedReply) {
+                val family = fields["family"]?.singleOrNull()
+                require(kind == Kind.Member && "address" !in fields && family != null && addressPattern.matches(family)) {
+                    "This invitation reply needs one family address."
+                }
+                family
+            } else null
+            val address = fields[if (targetedReply) "member" else "address"]?.singleOrNull()
             require(address != null && addressPattern.matches(address)) { "The wallet address is invalid." }
             val amount = if (kind == Kind.Pay) {
                 require(fields["mint"]?.singleOrNull() == DevnetUsdcMint) { "Use Circle Devnet USDC for this payment." }
                 requireNotNull(fields["amount"]?.singleOrNull()) { "This QR needs one payment amount." }.also { parseAmount(it, UsdcDecimals) }
             } else null
-            return FamilyLink(kind, address, amount)
+            return FamilyLink(kind, address, amount, targetFamily = target)
         }
     }
 }

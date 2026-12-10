@@ -222,6 +222,44 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun memberCanShowTheirWalletFromAnInviteWithoutStartingATransaction() {
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val family = "2z8RWK6y8K2HHa7Foa8EvasnuyMMcXzRmpxyeaxxFBDX"
+        state.value = WalletUiState(address = member, pendingLink = PendingLinkUi(
+            "Family invitation", "Share your wallet with the family administrator.", retryable = true,
+            memberReply = FamilyLink(FamilyLink.Kind.Member, member, targetFamily = family),
+        ))
+        openScreen()
+
+        compose.onNodeWithText("Show wallet code").performClick()
+        compose.onNodeWithContentDescription("Wallet for family invitation").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, review) }
+    }
+
+    @Test
+    fun invitationReplyKeepsTheWalletAndFamilyInTheAllowanceDraft() {
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val family = "2z8RWK6y8K2HHa7Foa8EvasnuyMMcXzRmpxyeaxxFBDX"
+        val recipient = "11111111111111111111111111111111"
+        state.value = WalletUiState(admin = true, family = family, incoming =
+            FamilyLink(FamilyLink.Kind.Member, member, targetFamily = family))
+        openScreen()
+
+        compose.onNodeWithText("Family vault 2z8RW…FBDX").assertIsDisplayed()
+        compose.onNodeWithText(member).assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        compose.onNodeWithText("Approved recipient wallets").performTextInput(recipient)
+        compose.onNodeWithText("Amount in USDC").performScrollTo().performTextInput("8.50")
+        compose.onNodeWithText("Review").performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Limit to mapOf(
+                "member" to member, "family" to family, "recipients" to recipient, "period" to "Month", "amount" to "8.50",
+            ), review)
+        }
+    }
+
+    @Test
     fun budgetEditorKeepsTheRevisionTheAdministratorOpened() {
         state.value = state.value.copy(address = "administrator", budgetRevision = 5)
         openScreen()

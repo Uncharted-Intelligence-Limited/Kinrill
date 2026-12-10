@@ -187,6 +187,7 @@ fun FamilyVaultScreen(
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedRecipients by rememberSaveable { mutableStateOf("") }
     var seedPeriod by rememberSaveable { mutableStateOf(SpendingPeriod.Month) }
+    var invitationFamily by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var merchantNote by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var vault by rememberSaveable { mutableStateOf("spending") }
     var moveDestination by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -213,6 +214,7 @@ fun FamilyVaultScreen(
     fun openAction(
         kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
         merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null, destination: String? = null,
+        forInvitation: String? = null,
     ) {
         if (kind == FamilyAction.Pay && !request) onClearAllowancePaymentFailure()
         action = kind
@@ -222,6 +224,7 @@ fun FamilyVaultScreen(
         seedLimit = currentLimit?.address
         seedRecipients = currentLimit?.recipients?.sorted()?.joinToString(", ").orEmpty()
         seedPeriod = currentLimit?.period ?: SpendingPeriod.Month
+        invitationFamily = forInvitation
         merchantNote = merchant?.let {
             listOfNotNull("Solana Pay QR · Devnet USDC", it.label, it.message).joinToString("\n")
         }
@@ -233,7 +236,7 @@ fun FamilyVaultScreen(
             tab = Page.Family
             when (link.kind) {
                 FamilyLink.Kind.Member -> openAction(FamilyAction.Limit, address = link.address,
-                    currentLimit = state.limits.singleOrNull { it.member == link.address })
+                    currentLimit = state.limits.singleOrNull { it.member == link.address }, forInvitation = link.targetFamily)
                 FamilyLink.Kind.Pay -> openAction(
                     if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay, address = link.address, amount = link.amount.orEmpty(),
                     merchant = link.merchant,
@@ -316,11 +319,15 @@ fun FamilyVaultScreen(
                         Text(link.detail, color = colors.onSurfaceVariant)
                         if (link.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            link.memberReply?.let { reply ->
+                                FilledTonalButton(onClick = { qr = reply.encode() }) { Text("Show wallet code") }
+                            }
                             if (link.connecting) FilledTonalButton(onClick = onConnect, enabled = !state.isLoading) {
                                 Text("Connect wallet")
                             }
                             if (link.retryable) {
-                                FilledTonalButton(onClick = onRetryLink) { Text("Try again") }
+                                if (link.memberReply == null) FilledTonalButton(onClick = onRetryLink) { Text("Try again") }
+                                else TextButton(onClick = onRetryLink) { Text("Try again") }
                                 if (state.accounts.size > 1) OutlinedButton(onClick = { input = Input.Wallet }) { Text("Switch wallet") }
                             }
                             TextButton(onClick = onDismissLink) { Text("Dismiss link") }
@@ -717,8 +724,9 @@ fun FamilyVaultScreen(
     }
 
     qr?.let { code ->
-        val title = when (FamilyLink.decode(code).kind) {
-            FamilyLink.Kind.Member -> "My wallet QR"
+        val link = FamilyLink.decode(code)
+        val title = when (link.kind) {
+            FamilyLink.Kind.Member -> if (link.targetFamily == null) "My wallet QR" else "Wallet for family invitation"
             FamilyLink.Kind.Family -> "Family invitation QR"
             FamilyLink.Kind.Pay -> "Payment request QR"
         }
@@ -747,6 +755,7 @@ fun FamilyVaultScreen(
         (it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay) }?.let { kind ->
         val allowancePayment = kind == FamilyAction.Pay && !state.admin && !approvalOnly
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
+            invitationFamily = invitationFamily,
             initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
             allowanceFailure = state.allowancePaymentFailure.takeIf { allowancePayment },
             checkingAllowance = allowancePayment && state.isLoading,
@@ -1436,6 +1445,7 @@ private fun ActionDialog(
     onDismiss: () -> Unit,
     approvalOnly: Boolean,
     merchantNote: String?,
+    invitationFamily: String?,
     initialLimit: String?,
     initialRecipients: String,
     initialPeriod: SpendingPeriod,
@@ -1470,9 +1480,10 @@ private fun ActionDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 merchantNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                invitationFamily?.let { Text("Family vault ${shorten(it)}", style = MaterialTheme.typography.bodyMedium) }
                 if (payment || isLimit || isAdministrator) OutlinedTextField(address, { address = it },
                     label = { Text(if (isAdministrator) "Co-admin wallet" else if (isLimit) "Member wallet" else "Recipient wallet") },
-                    singleLine = true, readOnly = checkingAllowance || merchantNote != null || initialLimit != null)
+                    singleLine = true, readOnly = checkingAllowance || merchantNote != null || initialLimit != null || invitationFamily != null)
                 if (isLimit) {
                     OutlinedTextField(recipients, { recipients = it }, label = { Text("Approved recipient wallets") },
                         supportingText = { Text("Separate addresses with a comma.") })
@@ -1526,6 +1537,7 @@ private fun ActionDialog(
                         put("recipients", recipients)
                         put("period", period.name)
                         replacedLimit?.let { put("limit", it) }
+                        invitationFamily?.let { put("family", it) }
                     }
                     if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.WithdrawSol)) put("vault", sourceVault)
                 }) }) { Text(if (approvalOnly) "Sign and send" else "Review") }

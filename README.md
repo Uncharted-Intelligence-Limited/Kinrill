@@ -87,7 +87,7 @@ Manage administrators in Family to add or remove a wallet and review changes to 
 
 Pending transfers show the native SOL or Circle USDC amount and the receiving address. For USDC, Kinrill verifies the receiving wallet from the associated account creation or the confirmed associated token account. When the recipient wallet cannot be established, the proposal displays its destination token account. These details also appear in the approval and execution reviews.
 
-Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. Switching to another authorized wallet rechecks an invitation or approval request that could not open with the previous wallet.
+Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. A new member can choose **Show wallet code** on the invitation and share it with the administrator. The reply opens the allowance form for that particular family and wallet. Once the administrator grants the allowance, the member can retry the original invitation. Switching wallets also rechecks pending invitations and approval requests.
 
 Manage vaults in Family to switch between the vaults this wallet has opened or created. Kinrill checks the wallet's access before switching. Vault names are saved on this device for the connected wallet. Balances, spending plans, allowances and activity are shown for the selected vault.
 
@@ -124,6 +124,8 @@ The full dual-wallet payment, deposit and redemption, borrowing and repayment pa
 The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
 
 On the Android API 35 emulator, a member with no family selected scanned a family invite from the virtual rear camera and opened the shared vault. The member then scanned a static Solana Pay QR and reviewed the exact recipient and 2.50 USDC amount. The local Squads program simulated the payment against a synthetic 10 USDC allowance, leaving 7.50 USDC in the simulation. The check stopped at the unsigned review.
+
+In a first-time invitation check, an unapproved wallet generated its reply QR. An administrator with a different vault selected opened the reply and reviewed an 8.50 USDC allowance for the invited wallet in the original family. The local Squads program accepted the unsigned simulation for that family.
 
 In a separate check against the same local Squads program, a 12.50 USDC payment was rejected and kept its original amount and recipient in the form. The member signed those same details as an off-chain request with Fake Wallet.
 

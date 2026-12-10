@@ -92,6 +92,7 @@ data class PendingLinkUi(
     val connecting: Boolean = false,
     val checking: Boolean = false,
     val retryable: Boolean = false,
+    val memberReply: FamilyLink? = null,
 )
 
 data class WalletUiState(
@@ -232,6 +233,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 walletFunds = null, walletFundsLoading = false,
                 referenceCurrency = savedReferenceCurrency(address),
                 collateral = null, debt = null, review = null, allowancePaymentFailure = null, limits = emptyList(),
+                message = null,
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
@@ -429,6 +431,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val wallet = state.address ?: error("Connect a Devnet wallet to continue.")
                 check(state.admin || action in setOf(FamilyAction.Create, FamilyAction.Fund, FamilyAction.Pay)) {
                     "Switch to a family administrator wallet for this action."
+                }
+                if (action == FamilyAction.Limit) fields["family"]?.let { invitedFamily ->
+                    check(state.family == invitedFamily) { "Open the invitation reply again to set an allowance for that family." }
                 }
                 val paymentRequest = fields["approvalId"]?.let { id ->
                     check(action == FamilyAction.DirectPay && id !in state.pendingPaymentRequestIds) { "This request is awaiting confirmation." }
@@ -1035,6 +1040,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (request == pendingLink && checkingLink) return
             pendingLink = request
             savedState[PendingLinkKey] = url.trim()
+            _uiState.update { it.copy(message = null) }
             if (checkingLink) setLinkState(PendingLinkUi(request.title, "Waiting for the previous check to finish…", checking = true))
             retryLink()
         } catch (error: Exception) { showError(error) }
@@ -1079,12 +1085,13 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val family = when (request) {
                     is IncomingLink.Approval -> request.request.family
                     is IncomingLink.Alert -> request.family
-                    is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) request.link.address else requireNotNull(attempt.family)
+                    is IncomingLink.Code -> request.family ?: requireNotNull(attempt.family)
                 }
                 val data = api.family(family)
                 val administrators = data.getJSONArray("administrators").strings()
                 val administrator = wallet in administrators
-                val member = data.getJSONArray("limits").objects().any { it.getString("member") == wallet }
+                val limits = data.getJSONArray("limits").objects()
+                val member = limits.any { it.getString("member") == wallet }
                 val receivedPayment = when (request) {
                     is IncomingLink.Approval -> {
                         check(administrator) { "Switch to an administrator wallet for this family." }
@@ -1107,7 +1114,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     is IncomingLink.Code -> {
                         when (request.link.kind) {
                             FamilyLink.Kind.Member -> check(administrator) { "Switch to an administrator wallet to set an allowance." }
-                            else -> check(administrator || member) { "Switch to an invited wallet or ask the administrator to set its allowance." }
+                            FamilyLink.Kind.Family -> if (!administrator && !member) {
+                                if (isCurrent(attempt)) {
+                                    setLinkState(PendingLinkUi(
+                                        request.title,
+                                        "Share your wallet with the family administrator. Once they set an allowance for you, try again.",
+                                        retryable = true,
+                                        memberReply = FamilyLink(FamilyLink.Kind.Member, wallet, targetFamily = family),
+                                    ))
+                                }
+                                return@launch
+                            }
+                            FamilyLink.Kind.Pay -> check(administrator || member) { "Switch to an administrator or a wallet with an allowance." }
                         }
                         null
                     }
@@ -1117,6 +1135,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     lastLinkAttempt = null
                     return@launch
                 }
+                val memberLimits = if (request is IncomingLink.Code && request.link.kind == FamilyLink.Kind.Member) {
+                    limits.map(::decodeLimit)
+                } else null
                 val newRequestId = receivedPayment?.takeIf { paymentInbox.receive(wallet, it) }?.id
                 dismissPendingLink()
                 val changedFamily = family != _uiState.value.family
@@ -1132,7 +1153,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         is IncomingLink.Alert -> access.copy(alertPage = request.page)
                         is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) {
                             access.copy(message = "Family account opened.")
-                        } else access.copy(incoming = request.link)
+                        } else access.copy(incoming = request.link, limits = memberLimits ?: access.limits)
                     }
                 }
             } catch (error: CancellationException) {
