@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
                     onConnect = { model.connect(this) },
                     onDisconnect = model::disconnect,
                     onSwitchWallet = model::switchWallet,
+                    onSwitchFamily = model::switchFamily,
+                    onRenameFamily = model::renameFamily,
                     onRefresh = model::refresh,
                     onBudget = model::saveBudget,
                     onOpenCode = model::openLink,

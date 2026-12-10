@@ -22,6 +22,8 @@ import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.DefaultMonthlyBudget
 import com.uncharted.kinrill.data.monthlyBudget
+import com.uncharted.kinrill.data.SavedFamilies
+import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.domain.Devnet
@@ -105,6 +107,7 @@ data class WalletUiState(
     val message: String? = null,
     val incoming: FamilyLink? = null,
     val pendingLink: PendingLinkUi? = null,
+    val savedFamilies: List<SavedFamily> = emptyList(),
 )
 
 class MainViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
@@ -113,6 +116,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val api = FamilyVaultApi()
     private var familyRefreshRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
+    private val families = SavedFamilies(preferences)
     private val checkingSignatures = mutableSetOf<String>()
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
         runCatching { IncomingLink.parse(raw) }.getOrNull()
@@ -168,11 +172,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
             return
         }
         boundWallet = true
-        val family = address?.let { preferences.getString("family:$it", null) }
+        val family = address?.let(families::current)
+        val savedFamilies = address?.let(families::list).orEmpty()
         _uiState.update {
-            it.copy(address = address, accounts = accounts, family = family, spending = null, savings = null,
+            it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
-                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
+                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentApproval = null, budget = preferences.monthlyBudget(family),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
@@ -408,7 +413,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private fun resumeSubmissions(wallet: String) {
         val pending = submissions.list(wallet)
         _uiState.update {
-            if (it.address != wallet) it else it.copy(pendingReceipts = pending.map { transaction ->
+            if (it.address != wallet) return@update it
+            val visible = pending.filter { transaction -> transaction.belongsInActivity(it.family) }
+            it.copy(pendingReceipts = visible.map { transaction ->
                 FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null)
             })
         }
@@ -438,9 +445,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private fun finishSubmission(transaction: SubmittedTransaction, status: String) {
         val confirmed = status == "confirmed" || status == "finalized"
-        if (confirmed && transaction.action == FamilyAction.Create &&
-            preferences.getString("family:${transaction.wallet}", null) == transaction.previousFamily) {
-            chooseFamily(transaction.wallet, transaction.family)
+        if (confirmed && transaction.action == FamilyAction.Create) {
+            val state = _uiState.value
+            val activate = families.current(transaction.wallet) == transaction.previousFamily &&
+                (state.address != transaction.wallet || !state.hasOpenAction() && !checkingLink)
+            if (activate) chooseFamily(transaction.wallet, transaction.family)
+            else rememberFamily(transaction.wallet, transaction.family)
         }
         submissions.remove(transaction)
         if (_uiState.value.address == transaction.wallet) {
@@ -496,17 +506,44 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun chooseFamily(wallet: String, address: String) {
-        preferences.edit().putString("family:$wallet", address).apply()
+        families.remember(wallet, address, activate = true)
+        val list = families.list(wallet)
         _uiState.update {
-            if (it.address != wallet) it else it.copy(family = address, limits = emptyList(), spending = null, savings = null, collateral = null,
+            if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, review = null, incoming = null,
                 paymentApproval = null, approvalToShare = null, budget = preferences.monthlyBudget(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
-                receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
+                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
         }
         resolvePendingLink()
+    }
+
+    private fun rememberFamily(wallet: String, address: String) {
+        families.remember(wallet, address, activate = false)
+        publishFamilies(wallet)
+    }
+
+    private fun publishFamilies(wallet: String) {
+        val list = families.list(wallet)
+        _uiState.update { if (it.address == wallet) it.copy(savedFamilies = list) else it }
+    }
+
+    fun switchFamily(address: String) {
+        val state = _uiState.value
+        if (state.family == address || state.savedFamilies.none { it.address == address } || state.hasOpenAction()) return
+        runCatching { FamilyLink(FamilyLink.Kind.Family, address).encode() }.onSuccess(::openLink).onFailure(::showError)
+    }
+
+    fun renameFamily(name: String) {
+        val state = _uiState.value
+        val wallet = state.address ?: return
+        val family = state.family ?: return
+        try {
+            families.rename(wallet, family, name)
+            publishFamilies(wallet)
+        } catch (error: IllegalArgumentException) { showError(error) }
     }
 
     fun saveBudget(rawAmount: String) {

@@ -1,0 +1,42 @@
+package com.uncharted.kinrill
+
+import android.content.Context
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.uncharted.kinrill.data.SavedFamilies
+import com.uncharted.kinrill.data.SavedFamily
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class SavedFamiliesTest {
+    @Test
+    fun carriesForwardThePreviousSelectionAndKeepsVaultNamesPerWallet() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val key = "saved-families-test-${UUID.randomUUID()}"
+        val preferences = context.getSharedPreferences(key, Context.MODE_PRIVATE)
+        try {
+            preferences.edit().putString("family:alice", "family-one").apply()
+            val directory = SavedFamilies(preferences)
+            assertEquals(listOf(SavedFamily("family-one")), directory.list("alice"))
+
+            directory.remember("alice", "family-two", activate = true)
+            directory.rename("alice", "family-two", "  Travel budget  ")
+            directory.remember("alice", "family-three", activate = false)
+            directory.remember("bob", "family-two", activate = true)
+
+            val restored = SavedFamilies(context.getSharedPreferences(key, Context.MODE_PRIVATE))
+            assertEquals("family-two", restored.current("alice"))
+            assertEquals(listOf(SavedFamily("family-two", "Travel budget"), SavedFamily("family-one"), SavedFamily("family-three")),
+                restored.list("alice"))
+            assertEquals(listOf(SavedFamily("family-two")), restored.list("bob"))
+            restored.rename("alice", "family-two", " ")
+            assertNull(restored.list("alice").first().name)
+        } finally {
+            context.deleteSharedPreferences(key)
+        }
+    }
+}

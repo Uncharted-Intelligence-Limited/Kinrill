@@ -15,9 +15,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.MonthlySpending
+import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyReceipt
@@ -45,6 +47,30 @@ class FamilyVaultScreenTest {
     private var review: Pair<FamilyAction, Map<String, String>>? = null
     private var paymentRequest: Map<String, String>? = null
     private var scanRequested = false
+    private var familySelection: String? = null
+    private var familyRename: String? = null
+
+    @Test
+    fun managesTwoVaultsWithTheSameWallet() {
+        state.value = state.value.copy(address = "wallet", family = "first-vault", savedFamilies = listOf(
+            SavedFamily("first-vault", "Household"), SavedFamily("second-vault", "Travel budget"),
+        ))
+        openScreen()
+        compose.onNodeWithText("Household").assertIsDisplayed()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Manage vaults").performClick()
+        compose.onNodeWithText("Current").assertExists()
+        compose.onNodeWithText("Rename current vault").performScrollTo().performClick()
+        compose.onNodeWithText("Vault name").performTextReplacement("Household savings")
+        compose.onNodeWithText("Save name").performClick()
+        compose.runOnIdle { assertEquals("Household savings", familyRename) }
+        compose.onNodeWithText("Travel budget").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("second-vault", familySelection) }
+
+        compose.onNodeWithText("Manage vaults").performClick()
+        compose.onNodeWithText("Create another vault").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Create to emptyMap<String, String>(), review) }
+    }
 
     @Test
     fun reserveScenarioChangesQuotedCoverageAndKeepsTheUsdcGap() {
@@ -301,6 +327,7 @@ class FamilyVaultScreenTest {
             FamilyVaultTheme {
                 FamilyVaultScreen(
                     state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {},
+                    onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },

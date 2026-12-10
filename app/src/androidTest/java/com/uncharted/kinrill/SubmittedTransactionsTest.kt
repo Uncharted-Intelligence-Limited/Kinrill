@@ -7,6 +7,8 @@ import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.domain.FamilyAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
@@ -28,6 +30,11 @@ class SubmittedTransactionsTest {
             val restored = SubmittedTransactions(context.getSharedPreferences(name, Context.MODE_PRIVATE))
             assertEquals(listOf(create, pay), restored.list("alice"))
             assertEquals(listOf(repay), restored.list("bob"))
+            assertTrue(create.belongsInActivity(null))
+            assertTrue(create.belongsInActivity("new-family"))
+            assertFalse(create.belongsInActivity("existing-family"))
+            assertTrue(pay.belongsInActivity("existing-family"))
+            assertFalse(pay.belongsInActivity("new-family"))
             restored.remove(create)
             assertEquals(listOf(pay), store.list("alice"))
         } finally {

@@ -117,6 +117,8 @@ fun FamilyVaultScreen(
     onMarketHistory: () -> Unit = {},
     onRetryLink: () -> Unit = {},
     onDismissLink: () -> Unit = {},
+    onSwitchFamily: (String) -> Unit = {},
+    onRenameFamily: (String) -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
     var input by rememberSaveable { mutableStateOf<Input?>(null) }
@@ -125,6 +127,7 @@ fun FamilyVaultScreen(
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -137,6 +140,7 @@ fun FamilyVaultScreen(
     val pages = if (state.admin) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
     val activeTab = tab.takeIf { it in pages } ?: Page.Home
     val ownAllowances = state.limits.filter { it.member == state.address }
+    val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
@@ -190,7 +194,13 @@ fun FamilyVaultScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 IconTile(Page.Home, 44)
-                Text(stringResource(R.string.app_name), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                    state.family?.let { address ->
+                        Text(familyName ?: "Vault ${shorten(address)}", style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 FilledTonalButton(onClick = { input = Input.Wallet }, enabled = !state.isLoading) {
                     Text(state.address?.let(::shorten) ?: "Wallet")
                 }
@@ -342,11 +352,13 @@ fun FamilyVaultScreen(
                         Title("Family", "Shared spending with independent wallets")
                         Panel {
                             if (state.admin) Metric("Spending vault", state.spending?.let(::usdc) ?: "—")
-                            state.family?.let { Text("Family account ${shorten(it)}", style = MaterialTheme.typography.bodyMedium) }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (state.address == null) Button(onClick = onConnect) { Text("Connect wallet") }
                                 else {
                                     if (state.family == null) Button(onClick = { onPrepare(FamilyAction.Create, emptyMap()) }, enabled = !state.isLoading) { Text("Create family") }
+                                    if (state.family != null || state.savedFamilies.isNotEmpty()) {
+                                        OutlinedButton(onClick = { showFamilyVaults = true }, enabled = !state.isLoading) { Text("Manage vaults") }
+                                    }
                                     FilledTonalButton(onClick = onScanCode) { Text("Scan QR") }
                                     TextButton(onClick = { field = ""; input = Input.Code }) { Text("Open QR code") }
                                     if (state.family != null && (state.admin || ownAllowances.isNotEmpty())) {
@@ -410,6 +422,16 @@ fun FamilyVaultScreen(
     if (reserveScenario && state.admin) ReserveScenarioDialog(state) { reserveScenario = false }
     if (earningsPlan && state.admin) {
         EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy")) { earningsPlan = false }
+    }
+    if (showFamilyVaults && state.address != null) {
+        FamilyVaultDirectoryDialog(
+            vaults = state.savedFamilies,
+            active = state.family,
+            onClose = { showFamilyVaults = false },
+            onSwitch = { address -> showFamilyVaults = false; onSwitchFamily(address) },
+            onCreate = { showFamilyVaults = false; onPrepare(FamilyAction.Create, emptyMap()) },
+            onRename = onRenameFamily,
+        )
     }
 
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
@@ -828,7 +850,7 @@ internal fun Metric(label: String, value: String, modifier: Modifier = Modifier)
     }
 }
 
-private fun shorten(value: String) = "${value.take(5)}…${value.takeLast(4)}"
+internal fun shorten(value: String) = "${value.take(5)}…${value.takeLast(4)}"
 private fun usdc(value: BigInteger, minDecimals: Int = 2) =
     "${formatAmount(value, minimumDecimals = minDecimals)} USDC"
 

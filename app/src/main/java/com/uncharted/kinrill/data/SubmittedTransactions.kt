@@ -11,7 +11,10 @@ internal data class SubmittedTransaction(
     val previousFamily: String?,
     val action: FamilyAction,
     val lastValidBlockHeight: Long,
-)
+) {
+    fun belongsInActivity(activeFamily: String?): Boolean =
+        activeFamily == family || (action == FamilyAction.Create && activeFamily == previousFamily)
+}
 
 internal class SubmittedTransactions(private val preferences: SharedPreferences) {
     fun save(transaction: SubmittedTransaction) {
