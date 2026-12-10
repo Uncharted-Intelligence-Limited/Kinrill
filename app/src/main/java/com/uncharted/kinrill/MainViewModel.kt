@@ -478,6 +478,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     settlement = settlement,
                     newThreshold = actionFields["newThreshold"]?.toInt(),
                     trackedRequestId = trackedRequestId,
+                    toVault = actionFields["toVault"]?.trim(),
                 )
                 val description = buildList {
                     add(action.title)
@@ -497,6 +498,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         state.proposals.firstOrNull { it.index == index }?.description?.let(::add)
                     }
                     if (action == FamilyAction.ShareYield) add("From Savings to family Spending.")
+                    if (action == FamilyAction.Move) {
+                        val source = requireNotNull(intent.vault).replaceFirstChar(Char::uppercase)
+                        val destination = (intent.toVault ?: "spending").replaceFirstChar(Char::uppercase)
+                        add("From $source to $destination")
+                        if (intent.toVault != null) add("Your wallet covers rent if the receiving vault needs a USDC token account.")
+                    }
                     if (action == FamilyAction.Limit && intent.allowance != null) {
                         add("Replaces allowance ${intent.allowance}. The replacement starts with the full amount when it takes effect.")
                     }
@@ -518,7 +525,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         }
                     }
                     listOf("member", "recipient", "recipients", "vault", "period").forEach { key ->
-                        actionFields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
+                        if (key != "vault" || action != FamilyAction.Move) {
+                            actionFields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
+                        }
                     }
                 }.joinToString("\n")
                 val review = TransactionReview(action, wallet, destinationFamily, prepared.getString("transaction"),

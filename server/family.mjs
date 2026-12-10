@@ -185,14 +185,35 @@ async function prepareAction(action, trackedRequestId) {
       plan = await declineProposal(payer, multisig, units(action.index), action.kind)
       break
     }
+    case 'move': {
+      const source = action.vault
+      const target = action.toVault === undefined ? 'spending' : action.toVault
+      if (!vaultNames.includes(source) || !vaultNames.includes(target) || target === source) {
+        throw new Error('Choose two different family vaults.')
+      }
+      const amount = units(action.amount)
+      const owner = getVault(multisig, source)
+      const destination = getVault(multisig, target)
+      const legacy = action.toVault === undefined
+      if (!legacy) {
+        const funds = await readWalletFunds(owner)
+        if (funds.usdcFrozen) throw new Error('The source vault’s USDC account is frozen.')
+        if (funds.usdc < amount) throw new Error('The transfer exceeds the source vault’s USDC balance.')
+      }
+      // Older Android builds expect token account creation inside the proposal.
+      const [setup, transfer] = usdcTransfer(legacy ? owner : payer, owner, destination, amount)
+      const result = await proposeVaultAction(payer, multisig, source, legacy ? [setup, transfer] : [transfer], 'Kinrill USDC transfer')
+      plan = result.plan
+      if (!legacy) plan.instructions.unshift(setup)
+      proposalIndex = String(result.transactionIndex)
+      break
+    }
     case 'shareYield':
-    case 'move':
     case 'directPay': {
       const shareYield = action.kind === 'shareYield'
-      if (action.kind === 'move' && !['savings', 'credit'].includes(action.vault)) throw new Error('Unknown source vault.')
       const amount = units(action.amount)
       if (shareYield) await validateYieldShare(multisig, amount)
-      const source = shareYield ? 'savings' : action.kind === 'move' ? action.vault : 'spending'
+      const source = shareYield ? 'savings' : 'spending'
       const destination = action.kind === 'directPay' ? key(action.recipient) : getVault(multisig, 'spending')
       const owner = getVault(multisig, source)
       const instructions = usdcTransfer(owner, owner, destination, amount)

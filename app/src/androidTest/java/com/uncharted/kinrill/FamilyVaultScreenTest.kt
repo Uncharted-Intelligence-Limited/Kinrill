@@ -225,6 +225,25 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun canMoveSpendingUsdcToCreditAndCannotReviewMoreThanTheAvailableBalance() {
+        state.value = state.value.copy(address = "wallet", spending = 40_000_000.toBigInteger())
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Move USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Available in Spending").assertIsDisplayed()
+        compose.onNode(hasText("Savings") and hasAnyAncestor(isDialog())).assertIsSelected()
+        compose.onNode(hasText("Credit") and hasAnyAncestor(isDialog())).performClick().assertIsSelected()
+        compose.onNodeWithText("Amount in USDC").performTextInput("41")
+        compose.onNodeWithText("This amount exceeds the available USDC.").assertExists()
+        compose.onNodeWithText("Review", substring = false).assertIsNotEnabled()
+        compose.onNodeWithText("Amount in USDC").performTextReplacement("39.000001")
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Move to mapOf("amount" to "39.000001", "vault" to "spending", "toVault" to "credit"), review)
+        }
+    }
+
+    @Test
     fun keepsASignedRequestAcrossBorrowingAndTransfersUntilItCanBePaid() {
         val request = PaymentApproval("family", "member", "recipient", BigInteger.valueOf(100_000_000))
         val selected = ReceivedPaymentRequest("first", request)
@@ -246,7 +265,9 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(creditUsdc = BigInteger.valueOf(60_000_000)) }
         compose.onNodeWithText("Review transfer").performScrollTo().performClick()
         compose.onNodeWithText("Review", substring = false).performClick()
-        compose.runOnIdle { assertEquals(FamilyAction.Move to mapOf("amount" to "60", "vault" to "credit"), review) }
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Move to mapOf("amount" to "60", "vault" to "credit", "toVault" to "spending"), review)
+        }
 
         compose.runOnIdle { state.value = state.value.copy(spending = BigInteger.valueOf(100_000_000), creditUsdc = BigInteger.ZERO) }
         compose.onNodeWithText("Back to request").performScrollTo().performClick()

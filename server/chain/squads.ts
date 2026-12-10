@@ -10,6 +10,7 @@ import { connection, type TransactionPlan } from './transactions.ts'
 
 export const vaultIndexes = { spending: 0, savings: 1, credit: 2 } as const
 export type VaultName = keyof typeof vaultIndexes
+const vaultLabels = ['Spending vault', 'Savings vault', 'Credit vault']
 const stableMint = new PublicKey(USDC_MINT)
 const kaminoProgram = new PublicKey('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD')
 const fullPosition = (1n << 64n) - 1n
@@ -186,6 +187,8 @@ function hasEarningsMemo(vault: squads.generated.VaultTransaction) {
 }
 
 function describeVaultAction(vault: squads.generated.VaultTransaction, receivers: Map<string, PublicKey>) {
+  const familyAccounts = new Map((Object.keys(vaultIndexes) as VaultName[]).map((name) =>
+    [getUsdcAccount(getVault(vault.multisig, name)).toBase58(), vaultLabels[vaultIndexes[name]]]))
   const description = vault.message.instructions.flatMap((ix) => {
     const program = vault.message.accountKeys[ix.programIdIndex]
     const data = Buffer.from(ix.data)
@@ -194,7 +197,7 @@ function describeVaultAction(vault: squads.generated.VaultTransaction, receivers
       const amount = data.readBigUInt64LE(1)
       const tokenAccount = destination ? `token account ${destination}` : 'external lookup account'
       if (isUsdcTransfer(vault.message, ix)) {
-        const recipient = destination ? receivers.get(destination)?.toBase58() : undefined
+        const recipient = destination ? familyAccounts.get(destination) ?? receivers.get(destination)?.toBase58() : undefined
         return [`Transfer ${decimalUnits(amount, USDC_DECIMALS)} USDC to ${recipient ?? tokenAccount}`]
       }
       return [`Transfer ${amount} token base units to ${tokenAccount}`]
@@ -214,7 +217,7 @@ function describeVaultAction(vault: squads.generated.VaultTransaction, receivers
     const amount = data.readBigUInt64LE(8)
     return describeKaminoAmount(action, amount, mint)
   })
-  const vaultLabel = ['Spending vault', 'Savings vault', 'Credit vault'][vault.vaultIndex] ?? `Vault ${vault.vaultIndex}`
+  const vaultLabel = vaultLabels[vault.vaultIndex] ?? `Vault ${vault.vaultIndex}`
   return [hasEarningsMemo(vault) ? 'Move redeemed earnings to family spending' : null,
     `${vaultLabel} · ${vault.creator.toBase58()}`, ...description].filter(Boolean).join('\n')
 }

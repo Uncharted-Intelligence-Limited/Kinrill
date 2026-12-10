@@ -27,17 +27,32 @@ class KaminoWalletReviewTest {
     @Test
     fun acceptsUnsignedTransactionsVerifiedByTheDeployedDevnetPrograms() = runBlocking {
         val expectedActions = listOf(
-            FamilyAction.Supply, FamilyAction.Redeem, FamilyAction.Redeem, FamilyAction.Collateralize, FamilyAction.Borrow,
-            FamilyAction.Move, FamilyAction.Limit, FamilyAction.Pay, FamilyAction.Fund, FamilyAction.Repay,
+            FamilyAction.Move, FamilyAction.Supply, FamilyAction.Redeem, FamilyAction.Redeem, FamilyAction.Collateralize, FamilyAction.Borrow,
+            FamilyAction.Move, FamilyAction.Limit, FamilyAction.Pay, FamilyAction.Move, FamilyAction.Fund, FamilyAction.Repay,
             FamilyAction.Release, FamilyAction.Release,
         )
         assertEquals(expectedActions, reviews.map { it.action }.filterNot { it == FamilyAction.Execute })
-        assertEquals(9, reviews.count { it.action == FamilyAction.Execute })
+        assertEquals(11, reviews.count { it.action == FamilyAction.Execute })
         reviews.forEach { reviewed ->
             try {
                 verifyWalletTransaction(wire(reviewed), reviewed)
             } catch (error: Exception) {
                 throw AssertionError("Rejected a simulated ${reviewed.action} transaction for proposal ${reviewed.proposalIndex}", error)
+            }
+        }
+    }
+
+    @Test
+    fun bindsTheReceivingVaultAndTokenAccountSetupToTheRequestedTransfer() = runBlocking {
+        val transfers = reviews.filter { it.action == FamilyAction.Move && it.intent.toVault != null }
+        assertEquals(listOf("spending" to "savings", "savings" to "credit"), transfers.map { it.intent.vault to it.intent.toVault })
+        for (transfer in transfers) {
+            val original = transfer.intent
+            val wrongDestination = listOf("spending", "savings", "credit").single { it != original.vault && it != original.toVault }
+            for (intent in listOf(original.copy(toVault = wrongDestination), original.copy(toVault = original.vault),
+                original.copy(toVault = null), original.copy(vault = wrongDestination))) {
+                assertTrue("Accepted a different family transfer in proposal ${transfer.proposalIndex}",
+                    runCatching { verifyWalletTransaction(wire(transfer), transfer.copy(intent = intent)) }.isFailure)
             }
         }
     }
@@ -85,6 +100,7 @@ class KaminoWalletReviewTest {
             recipients = value("recipients")?.split(',')?.toSet().orEmpty(), period = value("period")?.let(SpendingPeriod::valueOf),
             activeAllowances = setOfNotNull(value("activeAllowance")),
             withdrawalRate = value("withdrawalRate")?.toBigDecimal(),
+            toVault = value("toVault"),
         )
         return TransactionReview(action, fields.getValue("wallet"), fields.getValue("family"), fields.getValue("transaction"),
             fields.getValue("feeLamports").toBigInteger(), action.title, fields.getValue("minContextSlot").toInt(),

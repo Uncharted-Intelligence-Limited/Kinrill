@@ -131,19 +131,26 @@ export function describeActivity(
     const member = requestedPaymentMember(transaction, multisig, vaults, -spending)
     if (member) return { title: 'Approved payment request', amount: spending, member }
   }
-  const movedToSpending = (source: PublicKey) => instructions.some((instruction) => {
-    if (!('parsed' in instruction) || !instruction.programId.equals(TOKEN_PROGRAM_ID)) return false
+  const balances = [
+    { name: 'spending', account: vaults.spendingUsdc.toBase58(), owner: vaults.spending.toBase58(), delta: spending },
+    { name: 'savings', account: vaults.savingsUsdc.toBase58(), owner: vaults.savings.toBase58(), delta: savings },
+    { name: 'credit', account: vaults.creditUsdc.toBase58(), owner: vaults.credit.toBase58(), delta: credit },
+  ]
+  const moves = instructions.flatMap((instruction) => {
+    if (!('parsed' in instruction) || !instruction.programId.equals(TOKEN_PROGRAM_ID)) return []
     const { type, info } = instruction.parsed
-    return type === 'transferChecked' && info?.mint === USDC_MINT && info?.source === source.toBase58() &&
-      info?.destination === vaults.spendingUsdc.toBase58() && info?.tokenAmount?.amount === spending.toString()
+    if (type !== 'transferChecked' || info?.mint !== USDC_MINT) return []
+    const source = balances.find(({ account, owner }) => account === info.source && owner === info.authority)
+    const target = balances.find(({ account }) => account === info.destination)
+    if (!source || !target || target.delta <= 0n || target.delta !== -source.delta ||
+        info.tokenAmount?.amount !== target.delta.toString()) return []
+    return [{ source, target }]
   })
-  if (spending > 0n && savings === -spending && movedToSpending(vaults.savingsUsdc)) {
-    const earnings = instructions.some((instruction) => 'parsed' in instruction &&
-      instruction.programId.equals(MEMO_PROGRAM) && instruction.parsed === YIELD_SHARE_MEMO)
-    return { title: earnings ? 'Shared savings earnings' : 'Moved savings to spending', amount: spending }
-  }
-  if (spending > 0n && credit === -spending && movedToSpending(vaults.creditUsdc)) {
-    return { title: 'Moved credit to spending', amount: spending }
+  if (moves.length === 1) {
+    const { source, target } = moves[0]
+    const earnings = source.name === 'savings' && target.name === 'spending' && instructions.some((instruction) =>
+      'parsed' in instruction && instruction.programId.equals(MEMO_PROGRAM) && instruction.parsed === YIELD_SHARE_MEMO)
+    return { title: earnings ? 'Shared savings earnings' : `Moved ${source.name} to ${target.name}`, amount: target.delta }
   }
   if (spending !== 0n) return { title: spending < 0n ? 'Spending vault payment' : 'Spending vault funded', amount: spending }
   if (savings > 0n) return { title: 'Savings vault funded', amount: savings }

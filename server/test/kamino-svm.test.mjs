@@ -26,7 +26,7 @@ const all = (1n << 64n) - 1n
 const walletFixturePath = process.env.KINRILL_WALLET_REVIEW_FIXTURE
 const walletFixtureColumns = [
   'action', 'wallet', 'family', 'transaction', 'feeLamports', 'minContextSlot', 'lastValidBlockHeight', 'proposalIndex',
-  'amount', 'vault', 'index', 'market', 'member', 'recipient', 'recipients', 'period', 'activeAllowance', 'withdrawalRate',
+  'amount', 'vault', 'index', 'market', 'member', 'recipient', 'recipients', 'period', 'activeAllowance', 'withdrawalRate', 'toVault',
 ]
 
 function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), lamports) {
@@ -68,6 +68,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   const spending = getVault(family, 'spending')
   const savings = getVault(family, 'savings')
   const credit = getVault(family, 'credit')
+  const spendingUsdc = getUsdcAccount(spending)
   const savingsUsdc = getUsdcAccount(savings)
   const creditUsdc = getUsdcAccount(credit)
   const creditWsol = getAssociatedTokenAddressSync(NATIVE_MINT, credit, true)
@@ -80,7 +81,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   for (const wallet of [owner, member, merchant, spending, savings, credit]) {
     putAccount(sim.runtime, wallet, SystemProgram.programId, undefined, 700_000_000n)
   }
-  putUsdcAccount(sim.runtime, savingsUsdc, savings, 1_000_000n)
+  putUsdcAccount(sim.runtime, spendingUsdc, spending, 1_000_000n)
   putUsdcAccount(sim.runtime, getUsdcAccount(member), member, 500_000n)
 
   const account = (key) => sim.runtime.getAccount(address(key.toBase58()))
@@ -121,6 +122,28 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     sim.adoptSimulation()
   }
   const execute = (operation, amount, description) => submitProposal({ kind: 'kamino', operation, amount: String(amount) }, description)
+
+  await t.test('moves Spending funds into a new Savings token account without SOL in Spending', async () => {
+    putAccount(sim.runtime, spending, SystemProgram.programId, undefined, 0n)
+    assert.equal(account(savingsUsdc).exists, false)
+    const fields = { kind: 'move', vault: 'spending', toVault: 'savings', amount: '1000000' }
+    await assert.rejects(prepareFamilyAction({ ...action, ...fields, toVault: 'spending' }), /two different family vaults/)
+    await assert.rejects(prepareFamilyAction({ ...action, ...fields, amount: '1000001' }), /source vault’s USDC balance/)
+    await assert.rejects(prepareFamilyAction({ ...action, ...fields, wallet: member.toBase58() }), /administrator/)
+    const proposed = await prepareReview(fields)
+    assert.equal(proposed.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    assert.equal(tokens(savingsUsdc), 0n)
+    assert.equal(tokens(spendingUsdc), 1_000_000n)
+    const pending = (await getFamily(action.family)).proposals.find(({ index }) => index === proposed.proposalIndex)
+    assert.ok(pending?.description.includes('Transfer 1 USDC to Savings vault'), pending?.description)
+    await prepareReview({ kind: 'execute', index: proposed.proposalIndex })
+    sim.adoptSimulation()
+    assert.equal(tokens(spendingUsdc), 0n)
+    assert.equal(tokens(savingsUsdc), 1_000_000n)
+    assert.equal(account(spending).lamports ?? 0n, 0n)
+    putAccount(sim.runtime, spending, SystemProgram.programId, undefined, 700_000_000n)
+  })
 
   await t.test('deposit and partial and full redemptions reconcile the Savings vault', async () => {
     const deposit = 250_000n
@@ -184,7 +207,8 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     await assert.rejects(prepareFamilyAction({ ...action, ...payment, amount: '1' }), /Devnet rejected.*spending limit/i)
     assert.equal(tokens(getUsdcAccount(merchant)), allowance)
 
-    await prepareReview({ kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '100000' })
+    await submitProposal({ kind: 'move', vault: 'savings', toVault: 'credit', amount: '50000' }, 'Transfer 0.05 USDC to Credit vault')
+    await prepareReview({ kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '50000' })
     sim.adoptSimulation()
     assert.equal(tokens(creditUsdc), 100_000n)
     await execute('repay', all, 'Repay the full Kamino USDC debt from Credit')
@@ -292,7 +316,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   })
 
   if (walletFixturePath) {
-    assert.equal(walletReviews.length, 21, 'The Android fixture requires every accepted transaction in the scenario.')
+    assert.equal(walletReviews.length, 25, 'The Android fixture requires every accepted transaction in the scenario.')
     const records = walletReviews.map((review) => walletFixtureColumns.map((key) => review[key] ?? '-').join('\t'))
     await writeFile(walletFixturePath, [`# Unsigned transactions accepted by the Devnet program simulations at slot ${sim.slot}.`,
       walletFixtureColumns.join('\t'), ...records, ''].join('\n'))

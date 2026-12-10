@@ -37,6 +37,15 @@ suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview)
         }
         FamilyAction.Fund -> verifyUsdcTransfer(instructions, review.wallet, vault(review.family, vaultIndex(intent.vault)), intent.amount)
         FamilyAction.Pay -> verifyAllowancePayment(instructions, review)
+        FamilyAction.Move -> {
+            if (intent.toVault == null) {
+                verifyProposalCreation(instructions, review)
+            } else {
+                require(instructions.size == 4) { "Unexpected family transfer instructions." }
+                verifyTokenSetup(instructions.first(), review.wallet, vault(review.family, vaultIndex(intent.toVault)), DevnetUsdcMint)
+                verifyProposalCreation(instructions.drop(1), review)
+            }
+        }
         FamilyAction.Settle -> {
             val payments = intent.settlement
             require(payments.size in 1..MaxSettlementRecipients && instructions.size == payments.size + 3) {
@@ -280,7 +289,13 @@ private suspend fun verifyVaultChange(ix: WireInstruction, review: TransactionRe
                 verifyUsdcDebit(message.instructions[position], owner, tokenAccount(payment.recipient, DevnetUsdcMint), payment.amount)
             }
         }
-        FamilyAction.Move -> verifyUsdcTransfer(message.instructions, owner, vault(review.family, 0), intent.amount)
+        FamilyAction.Move -> {
+            val destinationIndex = vaultIndex(intent.toVault ?: "spending")
+            require(destinationIndex != index) { "Use two different family vaults." }
+            val destination = vault(review.family, destinationIndex)
+            if (intent.toVault == null) verifyUsdcTransfer(message.instructions, owner, destination, intent.amount)
+            else verifyUsdcDebit(message.instructions.single(), owner, tokenAccount(destination, DevnetUsdcMint), intent.amount)
+        }
         FamilyAction.WithdrawSol -> verifySolTransfer(message.instructions.single(), owner, requireNotNull(intent.recipient), intent.amount)
         FamilyAction.ShareYield -> {
             require(message.instructions.size == 3)

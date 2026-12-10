@@ -16,6 +16,8 @@ import { MEMO_PROGRAM, USDC_MINT } from '../chain/types.ts'
 const publicKey = (byte) => new PublicKey(new Uint8Array(32).fill(byte))
 const family = publicKey(1)
 const spending = getUsdcAccount(getVault(family, 'spending'))
+const spendingVault = getVault(family, 'spending')
+const savings = getUsdcAccount(getVault(family, 'savings'))
 const creditVault = getVault(family, 'credit')
 const credit = getUsdcAccount(creditVault)
 const encode = getBase58Decoder()
@@ -59,18 +61,25 @@ test('classifies a Kamino borrow executed inside the Squads proposal for the cre
   assert.deepEqual(describeActivity(parsed, family), { title: 'Credit vault funded', amount: 250_000n })
 })
 
-test('requires an SPL transfer in addition to matching vault balance changes to label a move', () => {
-  const entry = { accounts: [credit, spending], before: [250_000, 0], after: [0, 250_000] }
-  const instruction = {
-    programId: TOKEN_PROGRAM_ID,
-    parsed: { type: 'transferChecked', info: {
-      source: credit.toBase58(), destination: spending.toBase58(), mint: USDC_MINT, tokenAmount: { amount: '250000' },
-    } },
+test('labels moves between any family vaults using the exact SPL transfer and balance changes', () => {
+  for (const { source, target, authority, title, fallback } of [
+    { source: credit, target: spending, authority: creditVault, title: 'Moved credit to spending', fallback: 'Spending vault funded' },
+    { source: spending, target: savings, authority: spendingVault, title: 'Moved spending to savings', fallback: 'Spending vault payment' },
+    { source: savings, target: credit, authority: getVault(family, 'savings'), title: 'Moved savings to credit', fallback: 'Credit vault funded' },
+  ]) {
+    const entry = { accounts: [source, target], before: [250_000, 0], after: [0, 250_000] }
+    const instruction = {
+      programId: TOKEN_PROGRAM_ID,
+      parsed: { type: 'transferChecked', info: {
+        source: source.toBase58(), destination: target.toBase58(), authority: authority.toBase58(),
+        mint: USDC_MINT, tokenAmount: { amount: '250000' },
+      } },
+    }
+    assert.equal(describeActivity(transaction(entry), family).title, fallback)
+    assert.deepEqual(describeActivity(transaction({ ...entry, inner: [instruction] }), family), { title, amount: 250_000n })
+    instruction.parsed.info.authority = publicKey(9).toBase58()
+    assert.equal(describeActivity(transaction({ ...entry, inner: [instruction] }), family).title, fallback)
   }
-  assert.deepEqual(describeActivity(transaction(entry), family), { title: 'Spending vault funded', amount: 250_000n })
-  assert.deepEqual(describeActivity(transaction({ ...entry, inner: [instruction] }), family), {
-    title: 'Moved credit to spending', amount: 250_000n,
-  })
 })
 
 test('keeps confirmed signatures when the RPC cannot return every parsed transaction', async (t) => {

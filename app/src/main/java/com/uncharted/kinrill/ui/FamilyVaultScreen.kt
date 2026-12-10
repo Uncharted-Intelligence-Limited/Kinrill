@@ -171,6 +171,7 @@ fun FamilyVaultScreen(
     var seedPeriod by rememberSaveable { mutableStateOf(SpendingPeriod.Month) }
     var merchantNote by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var vault by rememberSaveable { mutableStateOf("spending") }
+    var moveDestination by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var qr by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val pages = if (state.admin) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
@@ -192,7 +193,7 @@ fun FamilyVaultScreen(
     }
     fun openAction(
         kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
-        merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null,
+        merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null, destination: String? = null,
     ) {
         if (kind == FamilyAction.Pay && !request) onClearAllowancePaymentFailure()
         action = kind
@@ -206,6 +207,7 @@ fun FamilyVaultScreen(
             listOfNotNull("Solana Pay QR · Devnet USDC", it.label, it.message).joinToString("\n")
         }
         vault = target
+        moveDestination = destination
     }
     LaunchedEffect(state.incoming) {
         state.incoming?.let { link ->
@@ -339,7 +341,8 @@ fun FamilyVaultScreen(
                         onRemove = { onRemovePaymentRequest(selectedPayment.id); selectedPaymentRequestId = null },
                         onPlan = { tab = Page.Credit },
                         onPayment = { onPrepare(FamilyAction.DirectPay, mapOf("approvalId" to selectedPayment.id)) },
-                        onTransfer = { amount -> openAction(FamilyAction.Move, "credit", amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
+                        onTransfer = { amount -> openAction(FamilyAction.Move, "credit", destination = "spending",
+                            amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
                         onBorrow = { amount -> openAction(FamilyAction.Borrow, amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
                         onRefresh = onRefresh,
                     )
@@ -414,7 +417,7 @@ fun FamilyVaultScreen(
                                 FilledTonalButton(onClick = { openAction(FamilyAction.Redeem) }, enabled = !state.isLoading) { Text("Redeem") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.Fund, "savings") }) { Text("Add USDC") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.FundSol, "savings") }) { Text("Add SOL for rent") }
-                                OutlinedButton(onClick = { openAction(FamilyAction.Move, "savings") }) { Text("Move to spending") }
+                                OutlinedButton(onClick = { openAction(FamilyAction.Move, "savings") }) { Text("Move USDC") }
                             } else OutlinedButton(onClick = onRefresh) { Text("Refresh position") }
                         }
                         if (state.admin && (state.family != null || state.earnings != null)) {
@@ -449,7 +452,7 @@ fun FamilyVaultScreen(
                                 OutlinedButton(onClick = { openAction(FamilyAction.Collateralize) }) { Text("Post collateral") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.Release) }) { Text("Release") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.Fund, "credit") }) { Text("Add USDC") }
-                                OutlinedButton(onClick = { openAction(FamilyAction.Move, "credit") }) { Text("Move to spending") }
+                                OutlinedButton(onClick = { openAction(FamilyAction.Move, "credit") }) { Text("Move USDC") }
                             }
                             OutlinedButton(onClick = { onRefresh(); onMarketHistory() }) { Text("Refresh market") }
                         }
@@ -474,6 +477,7 @@ fun FamilyVaultScreen(
                                     if (state.family != null && (state.admin || ownAllowances.isNotEmpty())) {
                                         OutlinedButton(onClick = { openAction(FamilyAction.Fund) }) { Text("Add funds") }
                                         OutlinedButton(onClick = { openAction(if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay) }) { Text("Pay") }
+                                        if (state.admin) OutlinedButton(onClick = { openAction(FamilyAction.Move) }) { Text("Move USDC") }
                                         if (state.admin && state.spending?.signum() == 1) {
                                             OutlinedButton(onClick = { showSettlement = true }, enabled = !state.isLoading) { Text("Settle balance") }
                                         }
@@ -714,7 +718,19 @@ fun FamilyVaultScreen(
             onPrepare(FamilyAction.Repay, mapOf("amount" to amount))
         }
     }
-    action?.takeUnless { it == FamilyAction.Repay || (it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay) }?.let { kind ->
+    if (action == FamilyAction.Move && state.admin) {
+        val balance = when (vault) {
+            "savings" -> state.savings
+            "credit" -> state.creditUsdc
+            else -> state.spending
+        }
+        VaultTransferDialog(vault, balance, moveDestination, seedAmount, onDismiss = { action = null }) { amount, destination ->
+            action = null
+            onPrepare(FamilyAction.Move, mapOf("amount" to amount, "vault" to vault, "toVault" to destination))
+        }
+    }
+    action?.takeUnless { it == FamilyAction.Repay || it == FamilyAction.Move ||
+        (it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay) }?.let { kind ->
         val allowancePayment = kind == FamilyAction.Pay && !state.admin && !approvalOnly
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
             initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
@@ -1356,7 +1372,7 @@ private fun ActionDialog(
                         put("period", period.name)
                         replacedLimit?.let { put("limit", it) }
                     }
-                    if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.Move, FamilyAction.WithdrawSol)) put("vault", sourceVault)
+                    if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.WithdrawSol)) put("vault", sourceVault)
                 }) }) { Text(if (approvalOnly) "Create request" else "Review") }
         },
     )

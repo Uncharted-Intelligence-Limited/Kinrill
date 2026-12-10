@@ -16,7 +16,7 @@ enum class FamilyAction(val code: String, val title: String) {
     Reject("reject", "Reject family proposal"),
     Cancel("cancel", "Cancel approved proposal"),
     Pay("pay", "Pay from allowance"),
-    Move("move", "Move USDC to spending"),
+    Move("move", "Move USDC between vaults"),
     ShareYield("shareYield", "Share redeemed earnings"),
     DirectPay("directPay", "Pay as administrator"),
     Settle("settle", "Settle spending balance"),
@@ -62,6 +62,7 @@ data class TransactionIntent(
     val settlement: List<SettlementPayment> = emptyList(),
     val newThreshold: Int? = null,
     val trackedRequestId: String? = null,
+    val toVault: String? = null,
 )
 data class FamilyReceipt(
     val signature: String,
