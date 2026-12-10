@@ -1,8 +1,12 @@
 package com.uncharted.kinrill
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,6 +23,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.then
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.LiquiditySource
@@ -73,6 +80,18 @@ class FamilyVaultScreenTest {
     private var nextRequestPhase = PaymentRequestPhase.Waiting
     private var sharedRequest: String? = null
     private var inboxActions = 0
+
+    @Test
+    fun narrowScreenAtLargeFontKeepsTheWalletAndAllPagesReachable() {
+        state.value = state.value.copy(address = "DcZ27rcLV2VfNGkFtKCMRANA3Th36P6yGaZbY7R93syK", spending = 60_000_000.toBigInteger())
+        openScreen(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 700.dp)) then DeviceConfigurationOverride.FontScale(2f))
+        compose.onNodeWithText("Kinrill").assertIsDisplayed()
+        compose.onNodeWithText("Wallet").assertIsEnabled()
+        compose.onNodeWithText("60.00 USDC").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Navigate").performClick()
+        compose.onNodeWithText("Activity").performScrollTo().performClick()
+        compose.onNodeWithText("Receipts on Solana Devnet").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun transactionReviewShowsTheSimulatedWalletChangeSeparatelyFromTheNetworkFee() {
@@ -870,8 +889,8 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("0.00").assertExists()
     }
 
-    private fun openScreen() {
-        compose.setContent {
+    private fun openScreen(configuration: DeviceConfigurationOverride? = null) {
+        val content: @Composable () -> Unit = {
             FamilyVaultTheme {
                 FamilyVaultScreen(
                     state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {
@@ -895,6 +914,10 @@ class FamilyVaultScreenTest {
                     onReserveLiquidity = { liquidityRefreshes++ },
                 )
             }
+        }
+        compose.setContent {
+            if (configuration == null) content()
+            else DeviceConfigurationOverride(configuration, content)
         }
     }
 }

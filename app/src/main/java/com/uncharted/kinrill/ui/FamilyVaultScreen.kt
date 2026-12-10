@@ -5,12 +5,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,14 +29,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -43,6 +49,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -69,6 +77,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.R
@@ -282,41 +291,12 @@ fun FamilyVaultScreen(
         }
     }
     val colors = MaterialTheme.colorScheme
-    Scaffold(
-        containerColor = colors.surface,
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                IconTile(Page.Home, 44)
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
-                    state.family?.let { address ->
-                        Text(familyName ?: "Vault ${shorten(address)}", style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                FilledTonalButton(onClick = { input = Input.Wallet }, enabled = !state.isLoading) {
-                    Text(state.address?.let(::shorten) ?: "Wallet")
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(containerColor = colors.surfaceContainerHigh) {
-                pages.forEach { page ->
-                    NavigationBarItem(
-                        selected = activeTab == page, onClick = { tab = page },
-                        icon = { PageIcon(page, if (activeTab == page) colors.onSecondaryContainer else colors.onSurfaceVariant) },
-                        label = { Text(page.label) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = colors.secondaryContainer),
-                    )
-                }
-            }
-        },
-    ) { padding ->
+    FamilyScaffold(
+        pages = pages, activeTab = activeTab, snackbar = snackbar,
+        subtitle = state.family?.let { familyName ?: "Vault ${shorten(it)}" },
+        walletLabel = state.address?.let(::shorten) ?: "Wallet", loading = state.isLoading,
+        onWallet = { input = Input.Wallet }, onNavigate = { tab = it },
+    ) { padding, stackAccountValues ->
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(pageScroll)
@@ -420,6 +400,7 @@ fun FamilyVaultScreen(
                             },
                             onReserveScenario = { reserveScenario = true },
                             onCurrency = { showReferenceCurrencies = true },
+                            stackAccountValues = stackAccountValues,
                             navigate = { tab = it },
                         )
                     }
@@ -1013,10 +994,98 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Un
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FamilyScaffold(
+    pages: List<Page>, activeTab: Page, snackbar: SnackbarHostState, subtitle: String?, walletLabel: String,
+    loading: Boolean, onWallet: () -> Unit, onNavigate: (Page) -> Unit,
+    content: @Composable (PaddingValues, Boolean) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val colors = MaterialTheme.colorScheme
+        val type = MaterialTheme.typography
+        val appName = stringResource(R.string.app_name)
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val headerTextWidth = with(density) {
+            (measurer.measure(appName, type.titleLarge, softWrap = false).size.width +
+                measurer.measure(walletLabel, type.labelLarge, softWrap = false).size.width).toDp()
+        }
+        // Full header insets, icon, gaps and tonal button padding.
+        val compactHeader = headerTextWidth + (36 + 44 + 20 + 48).dp > maxWidth
+        val navigationLabelWidth = (maxWidth - ((pages.size - 1) * 8).dp) / pages.size - 8.dp
+        val useNavigationSheet = pages.any {
+            with(density) { measurer.measure(it.label, type.labelMedium, softWrap = false).size.width.toDp() } > navigationLabelWidth
+        }
+        var showNavigation by rememberSaveable(useNavigationSheet) { mutableStateOf(false) }
+        Scaffold(
+            containerColor = colors.surface,
+            snackbarHost = { SnackbarHost(snackbar) },
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!compactHeader) IconTile(Page.Home, 44)
+                    Column(Modifier.weight(1f)) {
+                        Text(appName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        subtitle?.let {
+                            Text(it, style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    FilledTonalButton(onClick = onWallet, enabled = !loading) {
+                        Text(if (compactHeader) "Wallet" else walletLabel)
+                    }
+                }
+            },
+            bottomBar = {
+                if (useNavigationSheet) Surface(color = colors.surfaceContainerHigh) {
+                    FlowRow(
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(activeTab.label, style = type.titleMedium, modifier = Modifier.padding(vertical = 8.dp))
+                        TextButton(onClick = { showNavigation = true }) { Text("Navigate") }
+                    }
+                } else NavigationBar(containerColor = colors.surfaceContainerHigh) {
+                    pages.forEach { page ->
+                        NavigationBarItem(
+                            selected = activeTab == page, onClick = { onNavigate(page) },
+                            icon = { PageIcon(page, if (activeTab == page) colors.onSecondaryContainer else colors.onSurfaceVariant) },
+                            label = { Text(page.label) },
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = colors.secondaryContainer),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            content(padding, useNavigationSheet || compactHeader)
+        }
+        if (useNavigationSheet && showNavigation) {
+            ModalBottomSheet(
+                onDismissRequest = { showNavigation = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pages.forEach { page ->
+                        NavigationDrawerItem(
+                            label = { Text(page.label) }, icon = { PageIcon(page, colors.onSurface) }, selected = activeTab == page,
+                            onClick = { onNavigate(page); showNavigation = false },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Home(
     state: WalletUiState, budgetSectionModifier: Modifier, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit,
-    onBudget: () -> Unit, onReserveScenario: () -> Unit, onCurrency: () -> Unit, navigate: (Page) -> Unit,
+    onBudget: () -> Unit, onReserveScenario: () -> Unit, onCurrency: () -> Unit, stackAccountValues: Boolean, navigate: (Page) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val quotes = state.priceSnapshot
@@ -1041,7 +1110,10 @@ private fun Home(
                 Modifier.fillMaxWidth().padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("Estimated net assets", style = MaterialTheme.typography.labelLarge)
                     Surface(color = Color(0xFF466F55), contentColor = softWhite, shape = RoundedCornerShape(24.dp)) {
                         Text("Devnet", Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
@@ -1078,21 +1150,22 @@ private fun Home(
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Section("Family accounts")
-        FamilyAccountRow(Page.Family, "Spending", "Family allowances", state.spending?.let(::usdc), true, false, navigate)
+        FamilyAccountRow(Page.Family, "Spending", "Family allowances", state.spending?.let(::usdc), true, false, stackAccountValues, navigate)
         val realized = state.earnings?.realized?.takeIf { state.admin && state.earnings.complete }
         FamilyAccountRow(Page.Earn, "Savings", realized?.let { "${usdc(it)} realized" } ?: "Kamino Lend",
-            state.savings?.let { usdc(it + (state.savingsSupplied ?: BigInteger.ZERO)) }, false, false, navigate)
-        FamilyAccountRow(Page.Credit, "Credit", "SOL-backed USDC", state.debt?.let(::usdc), false, true, navigate)
+            state.savings?.let { usdc(it + (state.savingsSupplied ?: BigInteger.ZERO)) }, false, false, stackAccountValues, navigate)
+        FamilyAccountRow(Page.Credit, "Credit", "SOL-backed USDC", state.debt?.let(::usdc), false, true, stackAccountValues, navigate)
     }
 
     Column(budgetSectionModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
             Section("Household budget")
             TextButton(onClick = onBudget) { Text("Edit budget") }
         }
         Panel {
             val spent = state.monthlySpending?.spend
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                maxItemsInEachRow = if (stackAccountValues) 1 else 2) {
                 Metric("Spent this month", spent?.let(::usdc) ?: "—", Modifier.weight(1f))
                 Metric(if (state.budgetRevision > 0) "Shared monthly plan" else "Monthly plan",
                     usdc(state.budget, minDecimals = 0), Modifier.weight(1f))
@@ -1145,7 +1218,9 @@ private fun BoxScope.HeroRings() {
 }
 
 @Composable
-private fun FamilyAccountRow(page: Page, title: String, detail: String, value: String?, first: Boolean, last: Boolean, onClick: (Page) -> Unit) {
+private fun FamilyAccountRow(
+    page: Page, title: String, detail: String, value: String?, first: Boolean, last: Boolean, stackValue: Boolean, onClick: (Page) -> Unit,
+) {
     val top = if (first) 24.dp else 7.dp
     val bottom = if (last) 24.dp else 7.dp
     Surface(
@@ -1158,8 +1233,9 @@ private fun FamilyAccountRow(page: Page, title: String, detail: String, value: S
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (stackValue && value != null) Text(value, style = MaterialTheme.typography.labelLarge)
             }
-            if (value != null) Text(value, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!stackValue && value != null) Text(value, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
