@@ -1,6 +1,8 @@
 package com.uncharted.kinrill.data
 
 import com.uncharted.kinrill.BuildConfig
+import com.uncharted.kinrill.domain.Devnet
+import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
@@ -15,8 +17,20 @@ import java.net.URLEncoder
 private val poolAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
+data class WalletFunds(val solLamports: BigInteger, val usdc: BigInteger, val usdcFrozen: Boolean = false)
 
 class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
+    suspend fun walletFunds(address: String): WalletFunds {
+        val response = request("/api/wallet?address=${encode(address)}")
+        require(response.getString("address") == address && response.getString("cluster") == Devnet) {
+            "Balances are unavailable for this Devnet wallet."
+        }
+        val sol = response.getString("solLamports").toBigInteger()
+        val usdc = response.getString("usdc").toBigInteger()
+        require(sol in BigInteger.ZERO..MaxTokenAmount && usdc in BigInteger.ZERO..MaxTokenAmount)
+        return WalletFunds(sol, usdc, response.getBoolean("usdcFrozen"))
+    }
+
     suspend fun prices(): MarketPrices {
         val response = request("/api/quotes")
         val quotes = response.getJSONArray("quotes")

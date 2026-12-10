@@ -20,6 +20,15 @@ export function getUsdcAccount(owner: PublicKey) {
   return getAssociatedTokenAddressSync(stableMint, owner, true, TOKEN_PROGRAM_ID)
 }
 
+export async function readWalletFunds(owner: PublicKey) {
+  const associatedUsdc = getUsdcAccount(owner)
+  const [wallet, token] = await connection.getMultipleAccountsInfo([owner, associatedUsdc], 'confirmed')
+  const usdc = token ? unpackAccount(associatedUsdc, token, TOKEN_PROGRAM_ID) : null
+  if (usdc && (!usdc.owner.equals(owner) || !usdc.mint.equals(stableMint))) throw new Error('The wallet USDC account could not be verified.')
+  return { address: owner.toBase58(), cluster: 'solana:devnet', solLamports: BigInt(wallet?.lamports ?? 0),
+    usdc: usdc?.amount ?? 0n, usdcFrozen: usdc?.isFrozen ?? false }
+}
+
 export async function loadSquad(multisigPda: PublicKey) {
   const info = await connection.getAccountInfo(multisigPda, 'confirmed')
   if (!info || info.data.length < 8 || !info.owner.equals(squads.PROGRAM_ID) ||

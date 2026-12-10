@@ -109,6 +109,7 @@ fun FamilyVaultScreen(
     onDisconnect: () -> Unit,
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshWalletFunds: () -> Unit = {},
     onBudget: (String) -> Unit,
     onSaveEarningsShare: (Int?) -> Unit = {},
     onReferenceCurrency: (String) -> Unit = {},
@@ -252,6 +253,12 @@ fun FamilyVaultScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (activeTab == Page.Home && !state.walletFundsLoading && state.walletFunds?.solLamports?.signum() == 0) {
+                    Panel {
+                        Text("This wallet needs test SOL for fees.", style = MaterialTheme.typography.titleMedium)
+                        FilledTonalButton(onClick = { input = Input.Wallet }) { Text("Get test funds") }
+                    }
+                }
                 state.pendingLink?.let { link ->
                     Panel {
                         Text(link.title, style = MaterialTheme.typography.titleMedium)
@@ -541,13 +548,10 @@ fun FamilyVaultScreen(
             title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "Open QR code"; Input.Request -> "Payment request QR" }) },
             text = {
                 if (type == Input.Wallet) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(state.address ?: "Connect a Mobile Wallet Adapter wallet on Solana Devnet.")
-                        TextButton(onClick = { input = null; showReferenceCurrencies = true }) { Text("Currency · ${state.referenceCurrency}") }
-                        state.accounts.filter { it != state.address }.forEach { account ->
-                            OutlinedButton(onClick = { onSwitchWallet(account); input = null }) { Text("Switch to ${shorten(account)}") }
-                        }
-                    }
+                    WalletDetails(
+                        state, onCurrency = { input = null; showReferenceCurrencies = true },
+                        onSwitchWallet = { onSwitchWallet(it); input = null }, onRefresh = onRefreshWalletFunds,
+                    )
                 } else {
                     OutlinedTextField(
                         modifier = Modifier.fillMaxWidth(), value = field, onValueChange = { field = it }, singleLine = true,

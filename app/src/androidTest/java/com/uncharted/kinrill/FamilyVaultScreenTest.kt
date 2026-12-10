@@ -25,6 +25,7 @@ import com.uncharted.kinrill.data.LiquiditySource
 import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReservePool
+import com.uncharted.kinrill.data.WalletFunds
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
@@ -60,6 +61,7 @@ class FamilyVaultScreenTest {
     private var familyRename: String? = null
     private var archiveRequested = false
     private var liquidityRefreshes = 0
+    private var walletBalanceRefreshes = 0
 
     @Test
     fun jointAdministratorsReviewRemovalAndThresholdChangesSeparately() {
@@ -521,11 +523,44 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Currency · EUR").performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun demoWalletFundsShowFeesAndKeepBalancesSeparateWhenSwitchingAccounts() {
+        val first = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val second = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        state.value = WalletUiState(address = first, accounts = listOf(first, second),
+            walletFunds = WalletFunds(BigInteger.ZERO, BigInteger.valueOf(10_000_000)))
+        openScreen()
+        compose.onNodeWithText("Get test funds").performClick()
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNodeWithText("SOL for fees").assertExists()
+        compose.onNodeWithText("0.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Circle test USDC").assertExists()
+        compose.onNodeWithText("10.00").assertExists()
+        compose.onNodeWithText("SOL faucet").assertExists()
+        compose.onNodeWithText("USDC faucet").assertExists()
+        compose.onNodeWithText("Refresh balances").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, walletBalanceRefreshes) }
+
+        val nextWallet = "${second.take(5)}…${second.takeLast(4)}"
+        compose.onNodeWithText("Switch to $nextWallet").performScrollTo().performClick()
+        compose.onNodeWithText(nextWallet).performClick()
+        compose.onNodeWithText(second).assertIsDisplayed()
+        compose.onNodeWithText("10.00").assertDoesNotExist()
+        compose.onNodeWithText("Checking wallet balances…").assertExists()
+        compose.runOnIdle { state.value = state.value.copy(walletFunds = WalletFunds(50_000_000.toBigInteger(), BigInteger.ZERO),
+            walletFundsLoading = false) }
+        compose.onNodeWithText("0.05").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("0.00").assertExists()
+    }
+
     private fun openScreen() {
         compose.setContent {
             FamilyVaultTheme {
                 FamilyVaultScreen(
-                    state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {},
+                    state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {
+                        state.value = state.value.copy(address = it, walletFunds = null, walletFundsLoading = true)
+                    },
+                    onRefreshWalletFunds = { walletBalanceRefreshes++ },
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onArchiveFamily = { archiveRequested = true },
                     onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},

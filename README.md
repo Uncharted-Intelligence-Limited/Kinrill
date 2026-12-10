@@ -28,6 +28,8 @@ node --test server/test/*.test.mjs
 
 The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
 
+For a two-wallet demo, open Wallet in Kinrill to copy the selected address and check its confirmed Devnet SOL and Circle USDC balances. Both wallets need test SOL for fees and account rent. The funding wallet also needs test USDC. The wallet dialog links to the Solana Foundation and Circle faucets. Select Solana Devnet and USDC on Circle's faucet. After receiving test funds, tap Refresh balances and repeat for the second wallet.
+
 ## Build an installable review APK
 
 Use the HTTPS origin where the reviewer can reach the Kinrill API. The `review` variant uses Android's normal HTTPS trust, has debugging disabled, and uses the local Android debug signing key so the APK is installable for Devnet review. App identity defaults to the API's origin. Set `kinrillIdentity` if the wallet identity files are hosted on a separate HTTPS origin.

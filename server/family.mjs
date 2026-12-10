@@ -5,7 +5,7 @@ import { loadActivity } from './chain/activity.ts'
 import { loadMonthlySpending } from './chain/budget.ts'
 import {
   addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
-  proposeVaultAction, readFamily, readLimits, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction,
+  proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
@@ -44,6 +44,10 @@ async function requireWalletRecipients(recipients) {
 
 export function getFamily(address) {
   return readFamily(key(address))
+}
+
+export function getWalletFunds(address) {
+  return readWalletFunds(key(address))
 }
 
 export async function getActivity(address, wallet) {

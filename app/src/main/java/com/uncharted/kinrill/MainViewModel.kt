@@ -28,6 +28,7 @@ import com.uncharted.kinrill.data.saveEarningsSharePercent
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
 import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
+import com.uncharted.kinrill.data.WalletFunds
 import com.uncharted.kinrill.data.referenceCurrency
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
@@ -81,6 +82,8 @@ data class PendingLinkUi(
 data class WalletUiState(
     val address: String? = null,
     val accounts: List<String> = emptyList(),
+    val walletFunds: WalletFunds? = null,
+    val walletFundsLoading: Boolean = false,
     val family: String? = null,
     val priceSnapshot: MarketPrices? = null,
     val referenceCurrency: String = DefaultReferenceCurrency,
@@ -131,6 +134,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
     private val api = FamilyVaultApi()
     private var familyRefreshRequest: Job? = null
+    private var walletFundsRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val families = SavedFamilies(preferences)
     private val paymentInbox = ReceivedPaymentRequests(preferences)
@@ -190,10 +194,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
             return
         }
         boundWallet = true
+        walletFundsRequest?.cancel()
         val family = address?.let(families::current)
         val savedFamilies = address?.let(families::list).orEmpty()
         _uiState.update {
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
+                walletFunds = null, walletFundsLoading = false,
                 referenceCurrency = savedReferenceCurrency(address),
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
@@ -210,6 +216,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     fun refresh() {
         _uiState.value.address?.let(::resumeSubmissions)
+        refreshWalletFunds()
         viewModelScope.launch {
             val snapshot = runCatching { api.prices() }.getOrNull()
             _uiState.update { it.copy(priceSnapshot = snapshot ?: it.priceSnapshot?.copy(stale = true)) }
@@ -292,6 +299,25 @@ class MainViewModel(application: Application, private val savedState: SavedState
                             activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) })
                     }
                 }
+            }
+        }
+    }
+
+    fun refreshWalletFunds() {
+        val state = _uiState.value
+        val address = state.address ?: return
+        if (state.walletFundsLoading) return
+        _uiState.update { it.copy(walletFundsLoading = true) }
+        walletFundsRequest = viewModelScope.launch {
+            val funds = try {
+                api.walletFunds(address)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            _uiState.update {
+                if (isActive && it.address == address) it.copy(walletFunds = funds, walletFundsLoading = false) else it
             }
         }
     }
