@@ -18,6 +18,10 @@ import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCach
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.uncharted.kinrill.data.FamilyVaultApi
 import com.uncharted.kinrill.data.FamilyAlerts
+import com.uncharted.kinrill.data.BudgetUpdate
+import com.uncharted.kinrill.data.SharedBudgetPlan
+import com.uncharted.kinrill.data.cacheSharedBudget
+import com.uncharted.kinrill.data.cachedSharedBudget
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.DefaultMonthlyBudget
@@ -123,6 +127,7 @@ data class WalletUiState(
     val incomingPaymentRequestId: String? = null,
     val alertsEnabled: Boolean = false,
     val budget: BigInteger = DefaultMonthlyBudget,
+    val budgetRevision: Long = 0,
     val monthlySpending: MonthlySpending? = null,
     val monthlySpendingLoading: Boolean = false,
     val isLoading: Boolean = false,
@@ -199,6 +204,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         boundWallet = true
         walletFundsRequest?.cancel()
         val family = address?.let(families::current)
+        val sharedBudget = preferences.cachedSharedBudget(family)
         val savedFamilies = address?.let(families::list).orEmpty()
         _uiState.update {
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
@@ -208,7 +214,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
-                incomingPaymentRequestId = null, budget = preferences.monthlyBudget(family),
+                incomingPaymentRequestId = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(family),
+                budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(family),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
@@ -269,8 +276,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
             }
             if (admin) {
                 launch {
-                    val spending = runCatching { api.monthlySpending(family) }.getOrNull()
-                    updateFamily { it.copy(monthlySpending = spending, monthlySpendingLoading = false) }
+                    val overview = runCatching { api.familyBudget(family) }.getOrNull()
+                    if (!isActive) return@launch
+                    val plan = preferences.cacheSharedBudget(family, overview?.shared)
+                    updateFamily { it.withSharedBudget(plan).copy(monthlySpending = overview?.monthly, monthlySpendingLoading = false) }
                 }
                 launch {
                     val earnings = runCatching { decodeEarnings(api.earnings(family)) }
@@ -653,13 +662,15 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private fun showFamily(wallet: String, address: String?) {
         val list = families.list(wallet)
+        val sharedBudget = preferences.cachedSharedBudget(address)
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
                 allowancePaymentFailure = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
-                approvalToShare = null, budget = preferences.monthlyBudget(address),
+                approvalToShare = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(address),
+                budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
@@ -723,14 +734,42 @@ class MainViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun saveBudget(rawAmount: String) {
-        try {
-            val amount = parseAmount(rawAmount, UsdcDecimals)
-            val key = _uiState.value.family?.let { "budget:$it" } ?: "budget"
-            preferences.edit().putString(key, amount.toString()).apply()
+    fun saveBudget(host: ComponentActivity, rawAmount: String, revision: Long) {
+        val amount = try { parseAmount(rawAmount, UsdcDecimals) } catch (error: IllegalArgumentException) {
+            showError(error)
+            return
+        }
+        val state = _uiState.value
+        val family = state.family
+        if (family == null) {
+            preferences.edit().putString("budget", amount.toString()).apply()
             _uiState.update { it.copy(budget = amount) }
-        } catch (error: IllegalArgumentException) { showError(error) }
+            return
+        }
+        val wallet = state.address ?: return
+        if (!state.admin) return
+        if (revision != state.budgetRevision) {
+            notice("The family budget changed. Open the budget again before saving.")
+            return
+        }
+        host.lifecycleScope.launch {
+            perform(onFailure = { error -> showError(error); refresh() }) {
+                val update = BudgetUpdate(family, wallet, amount, revision, System.currentTimeMillis() / 1000 + 300)
+                val message = update.message()
+                val signedPayload = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                val signature = Base58.encodeToString(walletMessageSignature(message, signedPayload))
+                val current = _uiState.value
+                check(current.address == wallet && current.family == family) { "The active wallet or family changed. Open the budget again." }
+                val plan = preferences.cacheSharedBudget(family, api.saveBudgetPlan(update, signature))
+                _uiState.update {
+                    if (it.address == wallet && it.family == family) it.withSharedBudget(plan).copy(message = "Shared monthly budget saved.") else it
+                }
+            }
+        }
     }
+
+    private fun WalletUiState.withSharedBudget(plan: SharedBudgetPlan?): WalletUiState =
+        if (plan != null && plan.revision >= budgetRevision) copy(budget = plan.amount, budgetRevision = plan.revision) else this
 
     fun saveReferenceCurrency(code: String) {
         val state = _uiState.value

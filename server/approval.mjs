@@ -1,21 +1,8 @@
-import { createHash, createPublicKey, verify } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { getBase58Encoder } from '@solana/kit'
+import { createHash } from 'node:crypto'
 import { PublicKey } from '@solana/web3.js'
 import { readLimits } from './chain/squads.ts'
-
-let database
-
-function storage() {
-  if (database) return database
-  const path = resolve(process.env.KINRILL_APPROVAL_DB || process.env.FAMILYVAULT_APPROVAL_DB || 'server/.data/approvals.sqlite')
-  mkdirSync(dirname(path), { recursive: true })
-  database = new DatabaseSync(path)
-  database.exec('CREATE TABLE IF NOT EXISTS approval (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, transaction_json TEXT NOT NULL)')
-  return database
-}
+import { storage } from './storage.mjs'
+import { verifyWalletSignature } from './wallet-signatures.mjs'
 
 export function initializeApprovalStorage() {
   storage()
@@ -37,9 +24,7 @@ export async function verifyApproval(payload) {
   const paymentFields = ['solana:devnet', family, requester, recipient, amount, expires, nonce].join('\n')
   const legacyMessage = `FamilyVault payment approval v1\n${paymentFields}`
   const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
-  const key = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), owners[1].toBuffer()]), format: 'der', type: 'spki' })
-  const signatureBytes = getBase58Encoder().encode(signature)
-  if (![kinrillMessage, legacyMessage].some((message) => verify(null, Buffer.from(message), key, signatureBytes))) {
+  if (!verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
   const limits = await readLimits(owners[0])

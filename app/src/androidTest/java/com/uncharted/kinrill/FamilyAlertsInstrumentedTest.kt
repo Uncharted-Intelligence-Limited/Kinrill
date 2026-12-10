@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import com.funkatronics.encoders.Base58
 import com.uncharted.kinrill.data.FamilyAlertWorker
 import com.uncharted.kinrill.data.FamilyAlerts
+import com.uncharted.kinrill.data.SharedBudgetPlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -123,6 +124,17 @@ class FamilyAlertsInstrumentedTest {
                 api.spendingBalance = 100_000_000
                 checkAgain()
                 assertEquals(setOf(funding), titles())
+                clearVisibleAlerts()
+
+                api.sharedPlan = SharedBudgetPlan(75_000_000.toBigInteger(), 2)
+                checkAgain()
+                assertEquals(setOf(monthly), titles())
+                clearVisibleAlerts()
+
+                api.monthStart += 31 * 86_400
+                api.sharedPlan = SharedBudgetPlan(300_000_000.toBigInteger(), 1)
+                checkAgain()
+                assertEquals("An older response must not replace the shared plan", setOf(monthly), titles())
 
                 FamilyAlerts.setEnabled(context, family, false)
                 await("the family's work to cancel and notifications to clear") {
@@ -133,7 +145,8 @@ class FamilyAlertsInstrumentedTest {
             } finally {
                 FamilyAlerts.setEnabled(context, family, false)
                 preferences.edit().remove("alerts:$family").remove("budget:$family").remove("risk:$family")
-                    .remove("budget-alert:$family").remove("spending-funding-alert:$family").commit()
+                    .remove("budget-alert:$family").remove("spending-funding-alert:$family")
+                    .remove("shared-budget:${BuildConfig.API_URL}:$family").commit()
             }
         }
     }
@@ -155,6 +168,7 @@ class FamilyAlertsInstrumentedTest {
         @Volatile var liquidSol = 0L
         @Volatile var solPrice = 50
         @Volatile var staleQuotes = false
+        @Volatile var sharedPlan: SharedBudgetPlan? = null
 
         private val listener = thread(isDaemon = true, name = "Kinrill alert fixture") {
             while (!server.isClosed) {
@@ -174,7 +188,10 @@ class FamilyAlertsInstrumentedTest {
             var header = request.readLine()
             while (!header.isNullOrEmpty()) header = request.readLine()
             val response = when (path) {
-                "/api/budget" -> """{"startsAt":$monthStart,"spend":"$spend"}"""
+                "/api/budget" -> {
+                    val plan = sharedPlan?.let { """{"amount":"${it.amount}","revision":${it.revision}}""" } ?: "null"
+                    """{"startsAt":$monthStart,"spend":"$spend","plan":$plan}"""
+                }
                 "/api/kamino/positions" -> """{"debt":"${if (atRisk) 200_000_000 else 0}","protocolLtv":0.75,
                     "liquidationLtv":0.8,"oraclePrices":{},"collateral":"0","supplied":"0"}"""
                 "/api/family" -> """{"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0","liquidSol":"$liquidSol"}"""

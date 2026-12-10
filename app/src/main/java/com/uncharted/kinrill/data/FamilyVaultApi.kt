@@ -105,11 +105,22 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun earnings(family: String): JSONObject = request("/api/kamino/earnings?family=${encode(family)}")
 
-    suspend fun monthlySpending(family: String): MonthlySpending? {
+    suspend fun familyBudget(family: String): FamilyBudgetSnapshot {
         val response = request("/api/budget?address=${encode(family)}")
-        val startsAt = response.optLong("startsAt").takeIf { it > 0 } ?: return null
-        val spend = response.optString("spend").toBigIntegerOrNull()?.takeIf { it.signum() >= 0 } ?: return null
-        return MonthlySpending(startsAt, spend)
+        val startsAt = response.optLong("startsAt")
+        val spend = response.optString("spend").toBigIntegerOrNull()?.takeIf { it.signum() >= 0 }
+        val monthly = spend?.takeIf { startsAt > 0 }?.let { MonthlySpending(startsAt, it) }
+        return FamilyBudgetSnapshot(monthly, response.optJSONObject("plan")?.toSharedBudgetPlan())
+    }
+
+    internal suspend fun saveBudgetPlan(update: BudgetUpdate, signature: String): SharedBudgetPlan =
+        request("/api/budget/plan", update.toJson(signature)).toSharedBudgetPlan()
+
+    private fun JSONObject.toSharedBudgetPlan(): SharedBudgetPlan {
+        val amount = getString("amount").toBigInteger()
+        val revision = getLong("revision")
+        require(amount in BigInteger.ONE..MaxTokenAmount && revision > 0) { "The family budget could not be read." }
+        return SharedBudgetPlan(amount, revision)
     }
 
     suspend fun family(family: String): JSONObject = request("/api/family?address=${encode(family)}")

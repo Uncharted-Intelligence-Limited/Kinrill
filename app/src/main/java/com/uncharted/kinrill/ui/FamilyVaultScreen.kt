@@ -113,7 +113,7 @@ fun FamilyVaultScreen(
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
     onRefreshWalletFunds: () -> Unit = {},
-    onBudget: (String) -> Unit,
+    onBudget: (String, Long) -> Unit,
     onSaveEarningsShare: (Int?) -> Unit = {},
     onReferenceCurrency: (String) -> Unit = {},
     onOpenCode: (String) -> Unit,
@@ -140,6 +140,9 @@ fun FamilyVaultScreen(
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
     var input by rememberSaveable { mutableStateOf<Input?>(null) }
     var field by rememberSaveable { mutableStateOf("") }
+    var budgetDraftWallet by rememberSaveable { mutableStateOf<String?>(null) }
+    var budgetDraftFamily by rememberSaveable { mutableStateOf<String?>(null) }
+    var budgetDraftRevision by rememberSaveable { mutableStateOf(0L) }
     var action by rememberSaveable(state.address, state.family) { mutableStateOf<FamilyAction?>(null) }
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
@@ -168,6 +171,11 @@ fun FamilyVaultScreen(
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
+    val budgetDraftAvailable = state.address == budgetDraftWallet && state.family == budgetDraftFamily &&
+        (state.family == null || state.admin)
+    LaunchedEffect(budgetDraftAvailable) {
+        if (input == Input.Budget && !budgetDraftAvailable) input = null
+    }
     fun openAction(
         kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
         merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null,
@@ -345,6 +353,9 @@ fun FamilyVaultScreen(
                             onCreate = { onPrepare(FamilyAction.Create, emptyMap()) },
                             onBudget = {
                                 field = formatAmount(state.budget, minimumDecimals = 0).replace(",", "")
+                                budgetDraftWallet = state.address
+                                budgetDraftFamily = state.family
+                                budgetDraftRevision = state.budgetRevision
                                 input = Input.Budget
                             },
                             onReserveScenario = { reserveScenario = true },
@@ -550,7 +561,7 @@ fun FamilyVaultScreen(
         )
     }
 
-    input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
+    input?.takeUnless { it == Input.Budget && !budgetDraftAvailable }?.let { type ->
         AlertDialog(
             onDismissRequest = { input = null },
             title = { Text(when (type) { Input.Wallet -> "Wallet"; Input.Budget -> "Monthly budget"; Input.Code -> "Open QR code"; Input.Request -> "Payment request QR" }) },
@@ -564,6 +575,12 @@ fun FamilyVaultScreen(
                     OutlinedTextField(
                         modifier = Modifier.fillMaxWidth(), value = field, onValueChange = { field = it }, singleLine = true,
                         label = { Text(when (type) { Input.Budget -> "Budget in USDC"; Input.Request -> "Amount in USDC"; else -> "Paste QR contents" }) },
+                        supportingText = if (type == Input.Budget) {
+                            {
+                                Text(if (state.family == null) "Saved on this device."
+                                else "Anyone with the family vault address can read the shared plan. Your wallet signs the update.")
+                            }
+                        } else null,
                     )
                 }
             },
@@ -575,7 +592,7 @@ fun FamilyVaultScreen(
                         input = null
                         when (type) {
                             Input.Wallet -> if (state.address == null) onConnect() else onDisconnect()
-                            Input.Budget -> onBudget(field)
+                            Input.Budget -> onBudget(field, budgetDraftRevision)
                             Input.Code -> onOpenCode(field)
                             Input.Request -> runCatching {
                                 val wallet = requireNotNull(state.address)
@@ -583,7 +600,14 @@ fun FamilyVaultScreen(
                             }.onSuccess { qr = it }.onFailure { input = Input.Request }
                         }
                     },
-                ) { Text(when (type) { Input.Wallet -> if (state.address == null) "Connect" else "Disconnect"; Input.Budget -> "Save"; Input.Code -> "Open code"; Input.Request -> "Show QR" }) }
+                ) {
+                    Text(when (type) {
+                        Input.Wallet -> if (state.address == null) "Connect" else "Disconnect"
+                        Input.Budget -> if (state.family == null) "Save" else "Sign and save"
+                        Input.Code -> "Open code"
+                        Input.Request -> "Show QR"
+                    })
+                }
             },
         )
     }
@@ -861,7 +885,8 @@ private fun Home(
             val spent = state.monthlySpending?.spend
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Metric("Spent this month", spent?.let(::usdc) ?: "—", Modifier.weight(1f))
-                Metric("Monthly plan", usdc(state.budget, minDecimals = 0), Modifier.weight(1f))
+                Metric(if (state.budgetRevision > 0) "Shared monthly plan" else "Monthly plan",
+                    usdc(state.budget, minDecimals = 0), Modifier.weight(1f))
             }
             if (spent != null) {
                 val progress = (spent.toDouble() / state.budget.toDouble()).toFloat().coerceIn(0f, 1f)

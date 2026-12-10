@@ -65,8 +65,9 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         if (!prefs.getBoolean("alerts:$family", false) || !hasPermission()) return Result.success()
         return try {
             val api = FamilyVaultApi()
-            val budget = prefs.monthlyBudget(family)
-            val monthly = monthlySpending(api, family)
+            val overview = familyBudget(api, family)
+            val budget = prefs.cacheSharedBudget(family, overview?.shared)?.amount ?: prefs.monthlyBudget(family)
+            val monthly = overview?.monthly
             if (monthly != null && monthly.spend >= budget) notifyBudgetReached(family, prefs, monthly.startsAt)
             val positions = api.positions(family)
             val debt = positions.getString("debt").toBigInteger()
@@ -100,9 +101,9 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
-    private suspend fun monthlySpending(api: FamilyVaultApi, family: String): MonthlySpending? =
+    private suspend fun familyBudget(api: FamilyVaultApi, family: String): FamilyBudgetSnapshot? =
         try {
-            api.monthlySpending(family)
+            api.familyBudget(family)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {

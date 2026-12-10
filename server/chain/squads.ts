@@ -496,7 +496,7 @@ function administratorMembers(account: squads.generated.Multisig) {
   return account.members.filter(({ permissions }) => permissions.mask === adminPermissions)
 }
 
-function requireAdministrator(account: squads.generated.Multisig, payer: PublicKey) {
+export function requireAdministrator(account: squads.generated.Multisig, payer: PublicKey) {
   if (!administratorMembers(account).some(({ key }) => key.equals(payer))) {
     throw new Error('This action requires a Kinrill administrator.')
   }

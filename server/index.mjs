@@ -81,13 +81,29 @@ createServer(async (request, response) => {
       if (path === '/api/wallet' && request.method === 'GET') return json(response, 200, await getWalletFunds(query.get('address')))
       if (path === '/api/family' && request.method === 'GET') return json(response, 200, await getFamily(query.get('address')))
       if (path === '/api/activity' && request.method === 'GET') return json(response, 200, await getActivity(query.get('address'), query.get('wallet')))
-      if (path === '/api/budget' && request.method === 'GET') return json(response, 200, await getMonthlySpending(query.get('address')))
+      if (path === '/api/budget' && request.method === 'GET') {
+        const { getBudgetPlan } = await import('./budget-plan.mjs')
+        const address = query.get('address')
+        const monthly = await getMonthlySpending(address)
+        return json(response, 200, { ...monthly, plan: getBudgetPlan(address) })
+      }
       if (path === '/api/receipt' && request.method === 'GET') {
         return json(response, 200, await getReceipt(query.get('signature'), query.get('lastValidBlockHeight')))
       }
       if (path === '/api/prepare' && request.method === 'POST') return json(response, 200, await prepareFamilyAction(await readJson(request)))
     } catch (error) {
       return json(response, 422, { message: error instanceof Error ? error.message : 'The Devnet action failed.' })
+    }
+  }
+  if (path === '/api/budget/plan' && request.method === 'POST') {
+    const { BudgetPlanConflict, saveBudgetPlan } = await import('./budget-plan.mjs')
+    try {
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      await verifyDevnet()
+      return json(response, 200, await saveBudgetPlan(await readJson(request)))
+    } catch (error) {
+      return json(response, error instanceof BudgetPlanConflict ? 409 : 422,
+        { message: error instanceof Error ? error.message : 'The family budget could not be saved.' })
     }
   }
   if (path === '/api/approval/verify' && request.method === 'POST') {

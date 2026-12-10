@@ -63,6 +63,19 @@ class FamilyVaultScreenTest {
     private var archiveRequested = false
     private var liquidityRefreshes = 0
     private var walletBalanceRefreshes = 0
+    private var budgetRequest: Pair<String, Long>? = null
+
+    @Test
+    fun budgetEditorKeepsTheRevisionTheAdministratorOpened() {
+        state.value = state.value.copy(address = "administrator", budgetRevision = 5)
+        openScreen()
+        compose.onNodeWithText("Shared monthly plan").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Edit budget").performScrollTo().performClick()
+        compose.onNodeWithText("Budget in USDC").performTextReplacement("425.50")
+        compose.runOnIdle { state.value = state.value.copy(budgetRevision = 6) }
+        compose.onNodeWithText("Sign and save").performClick()
+        compose.runOnIdle { assertEquals("425.50" to 5L, budgetRequest) }
+    }
 
     @Test
     fun jointAdministratorsReviewRemovalAndThresholdChangesSeparately() {
@@ -614,7 +627,8 @@ class FamilyVaultScreenTest {
                     onRefreshWalletFunds = { walletBalanceRefreshes++ },
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onArchiveFamily = { archiveRequested = true },
-                    onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
+                    onRefresh = {}, onDismissMessage = {}, onBudget = { amount, revision -> budgetRequest = amount to revision },
+                    onScanCode = { scanRequested = true }, onOpenCode = {},
                     onSaveEarningsShare = { state.value = state.value.copy(earningsSharePercent = it) },
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
