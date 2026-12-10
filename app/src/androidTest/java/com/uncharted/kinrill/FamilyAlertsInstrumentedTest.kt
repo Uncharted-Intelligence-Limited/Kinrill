@@ -44,15 +44,20 @@ class FamilyAlertsInstrumentedTest {
         val monthly = "Monthly spending reached the plan"
         val collateral = "Collateral buffer is low"
         val reserves = "Family reserves cover less than one month"
+        val funding = "Spending vault needs more USDC"
         fun familyNotifications() = notifications.activeNotifications.filter { it.tag == family }
         fun titles() = familyNotifications().map { it.notification.extras.getString(Notification.EXTRA_TITLE) }.toSet()
         fun clearVisibleAlerts() = familyNotifications().forEach { notifications.cancel(it.tag, it.id) }
-        fun checkAgain() {
+        fun checkAgain(retries: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<FamilyAlertWorker>().setInputData(workDataOf("family" to family)).build()
             try {
                 work.enqueue(request).result.get(5, TimeUnit.SECONDS)
-                await("one-time alert evaluation") { work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state?.isFinished == true }
-                assertEquals(WorkInfo.State.SUCCEEDED, work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state)
+                await("one-time alert evaluation") {
+                    val info = work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS) ?: return@await false
+                    info.state.isFinished || (retries && info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount > 0)
+                }
+                val expected = if (retries) WorkInfo.State.ENQUEUED else WorkInfo.State.SUCCEEDED
+                assertEquals(expected, work.getWorkInfoById(request.id).get(2, TimeUnit.SECONDS)?.state)
             } finally {
                 work.cancelWorkById(request.id)
             }
@@ -82,6 +87,42 @@ class FamilyAlertsInstrumentedTest {
                 api.atRisk = true
                 checkAgain()
                 assertEquals(setOf(collateral, reserves), titles())
+                clearVisibleAlerts()
+
+                api.atRisk = false
+                api.spend = 75_000_000
+                api.spendingBalance = 100_000_000
+                api.liquidSol = 5_000_000_000
+                api.staleQuotes = true
+                checkAgain(retries = true)
+                assertTrue("Stale prices should not trigger a funding alert", familyNotifications().isEmpty())
+
+                api.staleQuotes = false
+                checkAgain()
+                assertEquals(setOf(funding), titles())
+                val detail = familyNotifications().single().notification.extras.getString(Notification.EXTRA_TEXT)
+                assertTrue("The alert uses the remaining plan after $75 in confirmed payments", detail?.startsWith("125.00 USDC") == true)
+                clearVisibleAlerts()
+                checkAgain()
+                assertTrue("An open gap should only notify once in the same month", familyNotifications().isEmpty())
+
+                api.monthStart += 31 * 86_400
+                checkAgain()
+                assertEquals(setOf(funding), titles())
+                api.solPrice = 20
+                checkAgain()
+                assertEquals(setOf(reserves), titles())
+                clearVisibleAlerts()
+
+                api.solPrice = 50
+                checkAgain()
+                assertEquals(setOf(funding), titles())
+                api.spendingBalance = 225_000_000
+                checkAgain()
+                assertTrue("Funding to the exact remaining plan should clear the alert", familyNotifications().isEmpty())
+                api.spendingBalance = 100_000_000
+                checkAgain()
+                assertEquals(setOf(funding), titles())
 
                 FamilyAlerts.setEnabled(context, family, false)
                 await("the family's work to cancel and notifications to clear") {
@@ -92,7 +133,7 @@ class FamilyAlertsInstrumentedTest {
             } finally {
                 FamilyAlerts.setEnabled(context, family, false)
                 preferences.edit().remove("alerts:$family").remove("budget:$family").remove("risk:$family")
-                    .remove("budget-alert:$family").commit()
+                    .remove("budget-alert:$family").remove("spending-funding-alert:$family").commit()
             }
         }
     }
@@ -109,6 +150,11 @@ class FamilyAlertsInstrumentedTest {
         private val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
         @Volatile var monthStart = 1_796_083_200L
         @Volatile var atRisk = true
+        @Volatile var spend = 300_000_000L
+        @Volatile var spendingBalance = 500_000_000L
+        @Volatile var liquidSol = 0L
+        @Volatile var solPrice = 50
+        @Volatile var staleQuotes = false
 
         private val listener = thread(isDaemon = true, name = "Kinrill alert fixture") {
             while (!server.isClosed) {
@@ -128,11 +174,12 @@ class FamilyAlertsInstrumentedTest {
             var header = request.readLine()
             while (!header.isNullOrEmpty()) header = request.readLine()
             val response = when (path) {
-                "/api/budget" -> """{"startsAt":$monthStart,"spend":"300000000"}"""
+                "/api/budget" -> """{"startsAt":$monthStart,"spend":"$spend"}"""
                 "/api/kamino/positions" -> """{"debt":"${if (atRisk) 200_000_000 else 0}","protocolLtv":0.75,
                     "liquidationLtv":0.8,"oraclePrices":{},"collateral":"0","supplied":"0"}"""
-                "/api/family" -> """{"spending":"${if (atRisk) 100_000_000 else 500_000_000}","savings":"0","credit":"0","liquidSol":"0"}"""
-                "/api/quotes" -> """{"quotes":[{"asset":"USDC","usd":"1","updatedAt":${System.currentTimeMillis()}}],"stale":false}"""
+                "/api/family" -> """{"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0","liquidSol":"$liquidSol"}"""
+                "/api/quotes" -> """{"quotes":[{"asset":"USDC","usd":"1","updatedAt":${System.currentTimeMillis()}},
+                    {"asset":"SOL","usd":"$solPrice","updatedAt":${System.currentTimeMillis()}}],"stale":$staleQuotes}"""
                 else -> null
             }
             val body = response ?: "{}"

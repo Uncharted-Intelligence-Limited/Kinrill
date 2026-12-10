@@ -59,6 +59,18 @@ class FamilyRulesTest {
     }
 
     @Test
+    fun roundedMonthsCannotHideASmallReserveShortfall() {
+        val budget = parseAmount("300", 6)
+        val holdings = mapOf("USDC" to "299.999999".toBigDecimal())
+        val prices = mapOf("USDC" to "0.97".toBigDecimal())
+        val coverage = calculateCoverage(holdings, prices, BigInteger.ZERO, BigInteger.ZERO, budget)
+        assertEquals("1.00", coverage.months?.toPlainString())
+        assertEquals(false, coverage.canCover(budget))
+        assertEquals(true, coverage.canCover(budget - BigInteger.ONE))
+        assertNull(calculateCoverage(holdings, emptyMap(), BigInteger.ZERO, BigInteger.ZERO, budget).canCover(budget))
+    }
+
+    @Test
     fun changingSolAndSkrPricesChangesCoverageWithoutIncreasingSpendableUsdc() {
         val portfolio = ReservePortfolio(
             holdings = mapOf("SOL" to "5".toBigDecimal(), "SKR" to "5000".toBigDecimal(), "USDC" to "100".toBigDecimal()),

@@ -64,7 +64,18 @@ data class SpendingLimit(
         }
 }
 
-data class BudgetCoverage(val netValue: BigDecimal?, val months: BigDecimal?, val spendingGap: BigInteger)
+data class BudgetCoverage(
+    val netValue: BigDecimal?,
+    val months: BigDecimal?,
+    val spendingGap: BigInteger,
+    private val usdcPrice: BigDecimal?,
+) {
+    fun canCover(amount: BigInteger): Boolean? {
+        val net = netValue ?: return null
+        val price = usdcPrice ?: return null
+        return net >= amount.toBigDecimal(UsdcDecimals) * price
+    }
+}
 
 fun calculateCoverage(
     holdings: Map<String, BigDecimal>,
@@ -77,13 +88,13 @@ fun calculateCoverage(
     val active = holdings.filterValues { it.signum() > 0 }
     val stable = prices["USDC"]?.takeIf { it.signum() > 0 }
     if (active.any { (asset, _) -> prices[asset]?.signum() != 1 } || (debt.signum() > 0 && stable == null)) {
-        return BudgetCoverage(null, null, gap)
+        return BudgetCoverage(null, null, gap, stable)
     }
     val gross = active.entries.fold(BigDecimal.ZERO) { total, (asset, units) -> total + units * prices.getValue(asset) }
     val net = gross - debt.toBigDecimal(UsdcDecimals) * (stable ?: BigDecimal.ZERO)
     val monthlyValue = stable?.times(monthlyBudget.toBigDecimal(UsdcDecimals))
     val months = monthlyValue?.takeIf { it.signum() > 0 }?.let { net.max(BigDecimal.ZERO).divide(it, 2, RoundingMode.HALF_UP) }
-    return BudgetCoverage(net, months, gap)
+    return BudgetCoverage(net, months, gap, stable)
 }
 
 data class FamilyLink(

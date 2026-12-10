@@ -272,11 +272,26 @@ class FamilyVaultScreenTest {
     @Test
     fun householdBudgetUsesConfirmedMonthlySpendAndTheRemainingFundingNeed() {
         val month = MonthlySpending(1_796_083_200, BigInteger.valueOf(386_500_000))
+        val livePrices = MarketPrices(mapOf("SOL" to "120".toBigDecimal(), "USDC" to "1".toBigDecimal()), 1, false)
         state.value = WalletUiState(admin = true, family = "family", budget = BigInteger.valueOf(1_000_000_000),
-            spending = BigInteger.valueOf(280_000_000), monthlySpending = month)
+            spending = BigInteger.valueOf(280_000_000), monthlySpending = month, savings = BigInteger.valueOf(200_000_000),
+            debt = BigInteger.ZERO, liquidSol = BigInteger.valueOf(5_000_000_000), collateral = BigInteger.ZERO,
+            savingsSupplied = BigInteger.ZERO, creditUsdc = BigInteger.ZERO, priceSnapshot = livePrices)
         openScreen()
         compose.onNodeWithText("386.50 USDC").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("613.50 USDC left in the plan").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("333.50 USDC still needed in Spending").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Estimated reserves cover the rest of this month’s plan.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Net reserves cover less than a full month.").assertDoesNotExist()
+
+        val afterPriceDrop = livePrices.copy(prices = livePrices.prices + ("SOL" to "1".toBigDecimal()))
+        compose.runOnIdle { state.value = state.value.copy(priceSnapshot = afterPriceDrop) }
+        compose.onNodeWithText("Net reserves cover less than a full month.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Estimated reserves cover the rest of this month’s plan.").assertDoesNotExist()
+        compose.onNodeWithText("333.50 USDC still needed in Spending").performScrollTo().assertIsDisplayed()
+
+        compose.runOnIdle { state.value = state.value.copy(priceSnapshot = afterPriceDrop.copy(stale = true)) }
+        compose.onNodeWithText("Net reserves cover less than a full month.").assertDoesNotExist()
         compose.onNodeWithText("333.50 USDC still needed in Spending").performScrollTo().assertIsDisplayed()
 
         compose.runOnIdle {

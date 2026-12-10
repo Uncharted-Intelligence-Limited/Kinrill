@@ -450,7 +450,8 @@ fun FamilyVaultScreen(
                         }
                         if (state.admin) Panel {
                             Text("Budget and credit alerts", style = MaterialTheme.typography.titleMedium)
-                            Text("Android can check connected family reserves and collateral risk in the background.", color = colors.onSurfaceVariant)
+                            Text("Android checks spending, USDC funding, reserve coverage and collateral risk in the background.",
+                                color = colors.onSurfaceVariant)
                             OutlinedButton(onClick = { onAlerts(!state.alertsEnabled) }) { Text(if (state.alertsEnabled) "Turn off alerts" else "Turn on alerts") }
                         }
                     }
@@ -753,8 +754,16 @@ private fun Home(
     val code = state.referenceCurrency
     val money = remember(code) { referenceMoneyFormatter(code) }
     val marketPrices = quotes?.forCurrency(code).orEmpty()
-    val coverage = calculateCoverage(state.reserveHoldings(), marketPrices, state.debt ?: BigInteger.ZERO,
-        state.spending ?: BigInteger.ZERO, state.budget)
+    val spending = state.spending
+    val debt = state.debt
+    val holdings = state.reserveHoldings()
+    val coverage = if (spending != null && debt != null && state.savings != null && state.creditUsdc != null &&
+        state.liquidSol != null && state.collateral != null && state.savingsSupplied != null) {
+        calculateCoverage(holdings, marketPrices, debt, spending, state.budget)
+    } else null
+    val liveCoverage = if (coverage != null && quotes?.stale == false && spending != null && debt != null) {
+        if (code == DefaultReferenceCurrency) coverage else calculateCoverage(holdings, quotes.prices, debt, spending, state.budget)
+    } else null
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = forest, contentColor = softWhite)) {
         Box {
             HeroRings()
@@ -768,7 +777,7 @@ private fun Home(
                         Text("Devnet", Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                val value = coverage.netValue?.takeIf { showAmounts && marketPrices.isNotEmpty() }
+                val value = coverage?.netValue?.takeIf { marketPrices.isNotEmpty() }
                 Text(value?.let(money::format) ?: "—", style = MaterialTheme.typography.displayMedium)
                 Text(
                     if (showAmounts) "Test assets · $code mainnet reference prices" else "Your household’s shared financial account",
@@ -828,18 +837,23 @@ private fun Home(
                     else "${usdc(remaining)} left in the plan",
                     style = MaterialTheme.typography.bodyMedium, color = if (remaining.signum() < 0) colors.error else colors.onSurface,
                 )
-                val fundingGap = state.spending?.let { remaining - it }?.takeIf { it.signum() > 0 }
-                if (fundingGap != null) Text("${usdc(fundingGap)} still needed in Spending", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
+                val fundingGap = spending?.let { remaining - it }?.takeIf { it.signum() > 0 }
+                if (fundingGap != null) {
+                    Text("${usdc(fundingGap)} still needed in Spending", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (liveCoverage?.canCover(remaining) == true) Text("Estimated reserves cover the rest of this month’s plan.",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
                 Text("Confirmed payments · Calendar month in UTC", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             } else if (state.family != null) {
                 Text(if (state.monthlySpendingLoading) "Checking confirmed payments…" else "Monthly spending is unavailable",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Text(
-                coverage.months?.takeIf { showAmounts }?.let { "Reserve coverage · $it mo." } ?: "Reserve coverage · —",
+                coverage?.months?.let { "Reserve coverage · ≈ $it mo." } ?: "Reserve coverage · —",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             )
+            if (liveCoverage?.canCover(state.budget) == false) Text("Net reserves cover less than a full month.",
+                style = MaterialTheme.typography.bodySmall, color = colors.error)
             if (state.admin) FilledTonalButton(onClick = onReserveScenario) { Text("Test reserve coverage") }
             val time = quotes?.asOf?.let { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) }
             val freshness = if (marketPrices.isEmpty()) "$code reference prices unavailable"
