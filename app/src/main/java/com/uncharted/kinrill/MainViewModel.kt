@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,6 +87,7 @@ data class WalletUiState(
     val market: JSONObject? = null,
     val limits: List<SpendingLimit> = emptyList(),
     val admin: Boolean = false,
+    val familyAccessLoading: Boolean = false,
     val chainTime: Long = 0,
     val receipts: List<FamilyReceipt> = emptyList(),
     val activityDetailsIncomplete: Boolean = false,
@@ -109,7 +111,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     val dialogs = SeekerConnectDialogState()
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
     private val api = FamilyVaultApi()
-    private var monthlySpendingRequest: Job? = null
+    private var familyRefreshRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val checkingSignatures = mutableSetOf<String>()
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
@@ -172,7 +174,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 incoming = null, approvalToShare = null, paymentApproval = null, budget = preferences.monthlyBudget(family),
-                monthlySpending = null, monthlySpendingLoading = false,
+                monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
         }
@@ -186,81 +188,81 @@ class MainViewModel(application: Application, private val savedState: SavedState
             val snapshot = runCatching { api.prices() }.getOrNull()
             _uiState.update { it.copy(priceSnapshot = snapshot ?: it.priceSnapshot?.copy(stale = true)) }
         }
-        monthlySpendingRequest?.cancel()
+        familyRefreshRequest?.cancel()
         val state = _uiState.value
         val family = state.family ?: return
-        _uiState.update { it.copy(monthlySpending = null, monthlySpendingLoading = true) }
-        monthlySpendingRequest = viewModelScope.launch {
-            val spending = try {
-                api.monthlySpending(family)
+        val wallet = state.address ?: return
+        _uiState.update { it.copy(familyAccessLoading = true, monthlySpending = null, monthlySpendingLoading = it.admin) }
+        familyRefreshRequest = viewModelScope.launch {
+            fun updateFamily(change: (WalletUiState) -> WalletUiState) {
+                _uiState.update { if (isActive && it.family == family && it.address == wallet) change(it) else it }
+            }
+            val data = try {
+                api.family(family)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                null
+            } catch (error: Exception) {
+                updateFamily { it.copy(familyAccessLoading = false, monthlySpendingLoading = false, message = error.message) }
+                return@launch
             }
-            _uiState.update {
-                if (it.family != family || it.address != state.address) it
-                else it.copy(monthlySpending = spending, monthlySpendingLoading = false)
+            val admin = wallet in data.getJSONArray("administrators").strings()
+            val limits = data.getJSONArray("limits").objects().map(::decodeLimit)
+            updateFamily { current ->
+                current.copy(
+                    familyAccessLoading = false, admin = admin, chainTime = data.optLong("chainTime"),
+                    limits = if (admin) limits else limits.filter { it.member == wallet },
+                    monthlySpendingLoading = admin,
+                    spending = if (admin) data.getString("spending").toBigInteger() else null,
+                    savings = if (admin) data.getString("savings").toBigInteger() else null,
+                    creditUsdc = if (admin) data.getString("credit").toBigInteger() else null,
+                    savingsSol = if (admin) data.optString("savingsSol").toBigIntegerOrNull() else null,
+                    creditSol = if (admin) data.optString("creditSol").toBigIntegerOrNull() else null,
+                    liquidSol = if (admin) data.getString("liquidSol").toBigInteger() else null,
+                    collateral = current.collateral.takeIf { admin }, debt = current.debt.takeIf { admin },
+                    savingsSupplied = current.savingsSupplied.takeIf { admin }, market = current.market.takeIf { admin },
+                    earnings = current.earnings.takeIf { admin }, approvalThreshold = data.getInt("threshold"),
+                    proposals = if (admin) data.getJSONArray("proposals").objects().map { proposal ->
+                        FamilyProposal(proposal.getString("index"), proposal.getString("status"),
+                            proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"),
+                            proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty())
+                    } else emptyList(),
+                )
             }
-        }
-        viewModelScope.launch {
-            runCatching { api.family(family) }.onSuccess { data ->
-                _uiState.update {
-                    if (it.family != family) it else it.copy(
-                        spending = data.getString("spending").toBigInteger(),
-                        savings = data.getString("savings").toBigInteger(),
-                        creditUsdc = data.getString("credit").toBigInteger(),
-                        savingsSol = data.optString("savingsSol").toBigIntegerOrNull(),
-                        creditSol = data.optString("creditSol").toBigIntegerOrNull(),
-                        liquidSol = data.getString("liquidSol").toBigInteger(),
-                        admin = data.getJSONArray("administrators").strings().contains(it.address),
-                        limits = data.getJSONArray("limits").objects().map(::decodeLimit),
-                        chainTime = data.optLong("chainTime"),
-                        approvalThreshold = data.getInt("threshold"),
-                        proposals = data.getJSONArray("proposals").objects().map { proposal ->
-                            FamilyProposal(proposal.getString("index"), proposal.getString("status"),
-                                proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"),
-                                proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty())
-                        },
-                    )
+            if (admin) {
+                launch {
+                    val spending = runCatching { api.monthlySpending(family) }.getOrNull()
+                    updateFamily { it.copy(monthlySpending = spending, monthlySpendingLoading = false) }
                 }
-                val wallet = _uiState.value.address
-                if (_uiState.value.family == family && _uiState.value.admin && wallet != null) {
+                launch {
                     val earnings = runCatching { decodeEarnings(api.earnings(family)) }
                         .getOrDefault(SavingsEarnings(false, null, null, null, emptyList()))
-                    _uiState.update {
-                        if (it.family == family && it.address == wallet && it.admin) it.copy(earnings = earnings) else it
+                    updateFamily { it.copy(earnings = earnings) }
+                }
+                launch {
+                    runCatching { api.positions(family) }.onSuccess { positions ->
+                        updateFamily {
+                            it.copy(collateral = positions.getString("collateral").toBigInteger(),
+                                debt = positions.getString("debt").toBigInteger(),
+                                savingsSupplied = positions.getString("supplied").toBigInteger(), market = positions)
+                        }
                     }
                 }
-            }.onFailure(::showError)
-        }
-        viewModelScope.launch {
-            runCatching { api.positions(family) }.onSuccess { positions ->
-                _uiState.update {
-                    if (it.family != family) it else it.copy(
-                        collateral = positions.getString("collateral").toBigInteger(),
-                        debt = positions.getString("debt").toBigInteger(),
-                        savingsSupplied = positions.getString("supplied").toBigInteger(),
-                        market = positions,
-                    )
-                }
             }
-        }
-        viewModelScope.launch {
-            runCatching { api.activity(family) }.onSuccess { response ->
-                val entries = response.getJSONArray("activity").objects()
-                val receipts = entries.map { entry ->
-                    FamilyReceipt(entry.getString("signature"), entry.getString("title"),
-                        if (entry.getBoolean("failed")) "Failed" else "Confirmed",
-                        entry.optString("amount").toBigIntegerOrNull(),
-                        entry.optString("member").takeIf { it.isNotEmpty() },
-                        entry.optLong("timestamp").takeIf { it > 0 },
-                        entry.optString("feePayer").takeIf { it.isNotEmpty() })
-                }
-                _uiState.update {
-                    if (it.family != family) it else it.copy(
-                        receipts = receipts, activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) },
-                    )
+            launch {
+                runCatching { api.activity(family, wallet.takeUnless { admin }) }.onSuccess { response ->
+                    val entries = response.getJSONArray("activity").objects()
+                    val receipts = entries.map { entry ->
+                        FamilyReceipt(entry.getString("signature"), entry.getString("title"),
+                            if (entry.getBoolean("failed")) "Failed" else "Confirmed",
+                            entry.optString("amount").toBigIntegerOrNull(),
+                            entry.optString("member").takeIf { it.isNotEmpty() },
+                            entry.optLong("timestamp").takeIf { it > 0 },
+                            entry.optString("feePayer").takeIf { it.isNotEmpty() })
+                    }
+                    updateFamily {
+                        it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },
+                            activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) })
+                    }
                 }
             }
         }
@@ -288,6 +290,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
             perform {
                 val state = _uiState.value
                 val wallet = state.address ?: error("Connect a Devnet wallet to continue.")
+                check(state.admin || action in setOf(FamilyAction.Create, FamilyAction.Fund, FamilyAction.Pay)) {
+                    "Switch to a family administrator wallet for this action."
+                }
                 val payload = JSONObject().put("wallet", wallet).put("kind", action.code)
                 if (action != FamilyAction.Create) payload.put("family", state.family ?: error("Create or join a family first."))
                 fields.forEach { (name, value) ->
@@ -492,7 +497,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, review = null, incoming = null,
                 paymentApproval = null, approvalToShare = null, budget = preferences.monthlyBudget(address),
-                monthlySpending = null, monthlySpendingLoading = false,
+                monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
         }

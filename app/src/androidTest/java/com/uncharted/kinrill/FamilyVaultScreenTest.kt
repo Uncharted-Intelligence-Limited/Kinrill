@@ -18,6 +18,8 @@ import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
+import com.uncharted.kinrill.domain.SpendingLimit
+import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.ui.FamilyVaultScreen
 import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
@@ -33,6 +35,53 @@ class FamilyVaultScreenTest {
 
     private val state = mutableStateOf(WalletUiState(admin = true, family = "family"))
     private var review: Pair<FamilyAction, Map<String, String>>? = null
+    private var paymentRequest: Map<String, String>? = null
+    private var scanRequested = false
+
+    @Test
+    fun memberHomeOffersTheirAllowanceScanAndPaymentRequest() {
+        val wallet = "member-a"
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val limit = SpendingLimit("limit", wallet, setOf(recipient), BigInteger.valueOf(300_000_000),
+            BigInteger.valueOf(172_000_000), SpendingPeriod.Month, 1_800_000_000)
+        state.value = WalletUiState(address = wallet, family = "family", spending = BigInteger.valueOf(999_000_000),
+            debt = BigInteger.valueOf(100_000_000), chainTime = 1_800_086_400,
+            limits = listOf(limit, limit.copy(member = "member-b", remaining = BigInteger.valueOf(19_000_000))),
+            receipts = listOf(
+                FamilyReceipt("one", "Your confirmed payment", "Confirmed", BigInteger.valueOf(-5_500_000), member = wallet),
+                FamilyReceipt("two", "Another member's payment", "Confirmed", null, member = "member-b"),
+            ))
+        openScreen()
+        compose.onNodeWithText("172.00 USDC").assertIsDisplayed()
+        compose.onNodeWithText("19.00 USDC").assertDoesNotExist()
+        compose.onNodeWithText("Earn", substring = false).assertDoesNotExist()
+        compose.onNodeWithText("Credit", substring = false).assertDoesNotExist()
+        compose.onNodeWithText("Estimated net assets").assertDoesNotExist()
+        compose.onNodeWithText("Your confirmed payment").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Another member's payment").assertDoesNotExist()
+        compose.onNodeWithText("Scan to pay").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(true, scanRequested) }
+
+        compose.onNodeWithText("Request payment").performClick()
+        compose.onNodeWithText("Recipient wallet").performTextInput(recipient)
+        compose.onNodeWithText("Amount in USDC").performTextInput("12")
+        compose.onNodeWithText("Create request").performClick()
+        compose.runOnIdle {
+            assertEquals(mapOf("amount" to "12", "recipient" to recipient), paymentRequest)
+            assertEquals(null, review)
+        }
+    }
+
+    @Test
+    fun switchingFromAnAdministratorToAMemberClosesTheCreditPage() {
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("USDC debt").assertExists()
+        compose.runOnIdle { state.value = state.value.copy(address = "member", admin = false) }
+        compose.onNodeWithText("Your spending allowance").assertIsDisplayed()
+        compose.onNodeWithText("USDC debt").assertDoesNotExist()
+        compose.onNodeWithText("Credit", substring = false).assertDoesNotExist()
+    }
 
     @Test
     fun householdBudgetUsesConfirmedMonthlySpendAndTheRemainingFundingNeed() {
@@ -148,6 +197,7 @@ class FamilyVaultScreenTest {
         val trough = SolPriceSample(1_800_003_600_000, "65".toBigDecimal())
         state.value = WalletUiState(
             family = "family",
+            admin = true,
             collateral = BigInteger("20000000000"),
             debt = BigInteger("400000000"),
             market = JSONObject().put("liquidationLtv", 0.8).put("borrowFactor", 1.25).put("borrowApy", 0.12),
@@ -167,9 +217,9 @@ class FamilyVaultScreenTest {
             FamilyVaultTheme {
                 FamilyVaultScreen(
                     state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {},
-                    onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = {}, onOpenCode = {},
+                    onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
-                    onCancelReview = {}, onClearIncoming = {}, onRequestApproval = {},
+                    onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
                     onDismissApprovals = {}, onAlerts = {},
                 )
             }

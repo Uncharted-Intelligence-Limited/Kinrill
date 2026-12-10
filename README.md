@@ -38,6 +38,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 
 Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. Switching to another authorized wallet rechecks an invitation or approval request that could not open with the previous wallet.
 
+Administrators have the family dashboard, Earn, Credit, Family and Activity. An allowance holder sees their allowance, a QR payment shortcut, payment requests and recent confirmed payments. The member activity view searches that wallet's recent transactions for receipts related to the selected family. Members can contribute USDC to the Credit vault without taking out or managing a loan. The account data on Devnet is public.
+
 ## How CoinGecko is used
 
 Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.

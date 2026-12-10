@@ -81,3 +81,27 @@ test('keeps confirmed signatures when the RPC cannot return every parsed transac
   assert.equal(activity[4].detailsAvailable, false)
   assert.equal(activity[4].timestamp, 100)
 })
+
+test('finds a member receipt in their wallet history and excludes unrelated wallet transactions', async (t) => {
+  const member = publicKey(2)
+  const merchant = publicKey(4)
+  const other = publicKey(5)
+  const [, allowance] = payWithAllowance(member, family, publicKey(3), merchant, 250_000n).instructions
+  const payment = transaction({
+    instructions: [{ programId: allowance.programId, data: encode.decode(allowance.data), accounts: allowance.keys.map(({ pubkey }) => pubkey) }],
+    accounts: [member, family, spending], before: [0, 0, 1_000_000], after: [0, 0, 750_000],
+  })
+  const unrelated = transaction({ accounts: [member, merchant], before: [], after: [] })
+  const paidByAnotherWallet = transaction({ accounts: [other, spending, member], before: [], after: [] })
+  const signatures = [entry('unrelated', 500), entry('someone-else', 499), entry('member-receipt', 250)]
+  function entry(signature, slot) { return { signature, slot, blockTime: slot } }
+  const search = t.mock.method(connection, 'getSignaturesForAddress', async (address) => {
+    assert.ok(address.equals(member))
+    return signatures
+  })
+  t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment])
+  const activity = await loadActivity(family, member)
+  assert.equal(search.mock.callCount(), 1)
+  assert.deepEqual(activity.map(({ signature, member: payer, amount }) => [signature, payer, amount]),
+    [['member-receipt', member.toBase58(), -250_000n]])
+})

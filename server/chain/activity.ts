@@ -38,12 +38,15 @@ function vaultAccounts(multisig: PublicKey) {
   }
 }
 
-export async function loadActivity(multisigPda: PublicKey): Promise<ActivityItem[]> {
+export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): Promise<ActivityItem[]> {
   const vaults = vaultAccounts(multisigPda)
   const addresses = [multisigPda, ...Object.values(vaults)]
-  const groups = await Promise.all(addresses.map((address) => connection.getSignaturesForAddress(address, { limit: 12 }, 'confirmed')))
+  const historyAddresses = wallet ? [wallet] : addresses
+  const groups = await Promise.all(historyAddresses.map((address) =>
+    connection.getSignaturesForAddress(address, { limit: wallet ? 48 : 12 }, 'confirmed'),
+  ))
   const entries = [...new Map(groups.flat().map((entry) => [entry.signature, entry])).values()]
-    .sort((a, b) => b.slot - a.slot).slice(0, 16)
+    .sort((a, b) => b.slot - a.slot).slice(0, wallet ? 48 : 16)
   if (!entries.length) return []
   const transactions: (ParsedTransactionWithMeta | null)[] = []
   for (let offset = 0; offset < entries.length; offset += 4) {
@@ -57,12 +60,18 @@ export async function loadActivity(multisigPda: PublicKey): Promise<ActivityItem
       break
     }
   }
-  return entries.map((entry, index) => ({
-    signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!entry.err,
-    feePayer: transactions[index]?.transaction.message.accountKeys[0]?.pubkey.toBase58(),
-    detailsAvailable: !!transactions[index],
-    ...describeActivity(transactions[index] ?? null, multisigPda, vaults),
-  }))
+  const familyAddresses = new Set(addresses.map((address) => address.toBase58()))
+  const personalWallet = wallet?.toBase58()
+  return entries.flatMap((entry, index) => {
+    const transaction = transactions[index]
+    const accounts = transaction?.transaction.message.accountKeys
+    const feePayer = accounts?.[0]?.pubkey.toBase58()
+    if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) return []
+    const details = describeActivity(transaction ?? null, multisigPda, vaults)
+    if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) return []
+    return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!entry.err,
+      feePayer, detailsAvailable: !!transaction, ...details }]
+  }).slice(0, 16)
 }
 
 export function describeActivity(

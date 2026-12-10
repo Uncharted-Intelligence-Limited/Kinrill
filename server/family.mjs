@@ -32,8 +32,8 @@ export function getFamily(address) {
   return readFamily(key(address))
 }
 
-export async function getActivity(address) {
-  return { activity: await loadActivity(key(address)) }
+export async function getActivity(address, wallet) {
+  return { activity: await loadActivity(key(address), wallet ? key(wallet) : undefined) }
 }
 
 export async function getMonthlySpending(address) {
