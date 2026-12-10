@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
@@ -20,6 +21,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.uncharted.familyvault.MainActivity
+import com.uncharted.familyvault.domain.FamilyLink
 import com.uncharted.familyvault.domain.calculateCoverage
 import kotlinx.coroutines.CancellationException
 import java.math.BigInteger
@@ -104,8 +106,10 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
     private fun notify(family: String, title: String, detail: String) {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = Intent(applicationContext, MainActivity::class.java)
-        val pending = PendingIntent.getActivity(applicationContext, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = Intent(applicationContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setData(Uri.parse(FamilyLink(FamilyLink.Kind.Family, family).encode()))
+        val pending = PendingIntent.getActivity(applicationContext, family.hashCode(), open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val alert = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
             .setContentText(detail)

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.familyvault.data.MarketPrices
+import com.uncharted.familyvault.domain.FamilyLink
 import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyReceipt
 import com.uncharted.familyvault.domain.SavingsEarnings
@@ -81,6 +82,17 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Your vault deposit").assertExists()
         compose.onNodeWithText("Submitted payment").assertExists()
         compose.onNodeWithText("Another member's payment").assertDoesNotExist()
+    }
+
+    @Test
+    fun scannedPaymentUsesTheConnectedAdministratorsPaymentFlow() {
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        state.value = WalletUiState(admin = true, family = "family", incoming = FamilyLink(FamilyLink.Kind.Pay, recipient, "1.25"))
+        openScreen()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.DirectPay to mapOf("recipient" to recipient, "amount" to "1.25"), review)
+        }
     }
 
     @Test

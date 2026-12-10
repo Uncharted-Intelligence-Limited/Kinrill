@@ -36,6 +36,8 @@ Android decodes the prepared Solana message before displaying it and again befor
 
 Squads allocates separate spending, savings and credit vaults. A member allowance binds a wallet and recipient allowlist to Circle Devnet USDC. Family administrators create and revoke allowances. A 30-day allowance follows the Squads program’s period. Adding a co-administrator establishes a two-approval threshold. Members can sign a one-time payment request and share it using a QR code or Android’s share sheet. Vault actions that need a Squads proposal have distinct approval and execution steps. Confirmed transactions appear in Activity with links to Explorer.
 
+Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. Switching to another authorized wallet rechecks an invitation or approval request that could not open with the previous wallet.
+
 ## How CoinGecko is used
 
 Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.

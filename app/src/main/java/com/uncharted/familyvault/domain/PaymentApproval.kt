@@ -30,7 +30,8 @@ data class PaymentApproval(
 
         fun parse(link: String): PaymentApproval {
             val uri = URI(link)
-            val payload = uri.rawQuery?.removePrefix("payload=") ?: error("The approval code is incomplete.")
+            val query = uri.rawQuery?.takeIf { it.startsWith("payload=") } ?: error("The approval code is incomplete.")
+            val payload = query.removePrefix("payload=")
             require(uri.scheme == "familyvault" && uri.host == "approval" && uri.path.isNullOrEmpty() &&
                 uri.userInfo == null && uri.port == -1 && uri.fragment == null && Regex("[A-Za-z0-9_-]{1,1200}").matches(payload)) {
                 "The approval code is invalid."

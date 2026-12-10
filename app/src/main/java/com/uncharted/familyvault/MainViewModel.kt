@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.funkatronics.encoders.Base58
@@ -25,6 +26,7 @@ import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyLink
 import com.uncharted.familyvault.domain.FamilyProposal
 import com.uncharted.familyvault.domain.FamilyReceipt
+import com.uncharted.familyvault.domain.IncomingLink
 import com.uncharted.familyvault.domain.MaxTokenAmount
 import com.uncharted.familyvault.domain.PaymentApproval
 import com.uncharted.familyvault.domain.SavingsEarnings
@@ -51,6 +53,14 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
+
+data class PendingLinkUi(
+    val title: String,
+    val detail: String,
+    val connecting: Boolean = false,
+    val checking: Boolean = false,
+    val retryable: Boolean = false,
+)
 
 data class WalletUiState(
     val address: String? = null,
@@ -86,14 +96,21 @@ data class WalletUiState(
     val isLoading: Boolean = false,
     val message: String? = null,
     val incoming: FamilyLink? = null,
+    val pendingLink: PendingLinkUi? = null,
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
     val dialogs = SeekerConnectDialogState()
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
     private val api = FamilyVaultApi()
     private val submissions = SubmittedTransactions(preferences)
     private val checkingSignatures = mutableSetOf<String>()
+    private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
+        runCatching { IncomingLink.parse(raw) }.getOrNull()
+    }
+    private var lastLinkAttempt: LinkAttempt? = null
+    private var checkingLink = false
+    private var boundWallet = false
     private val seekerConnect = SeekerConnect(
         SeekerConnectConfig(
             identity = DappIdentity(application.getString(R.string.app_name), BuildConfig.IDENTITY_URL, "favicon.ico"),
@@ -116,6 +133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bindWallet(accounts, accounts.firstOrNull { it == saved } ?: accounts.firstOrNull())
         }.launchIn(viewModelScope)
         viewModelScope.launch { seekerConnect.restore() }
+        resolvePendingLink()
     }
 
     fun connect(host: ComponentActivity) {
@@ -134,16 +152,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun bindWallet(accounts: List<String>, address: String?) {
+        val state = _uiState.value
+        if (boundWallet && state.address == address) {
+            _uiState.update { it.copy(accounts = accounts) }
+            resolvePendingLink()
+            return
+        }
+        boundWallet = true
         val family = address?.let { preferences.getString("family:$it", null) }
         _uiState.update {
             it.copy(address = address, accounts = accounts, family = family, spending = null, savings = null,
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
-                approvalToShare = null, paymentApproval = null,
+                incoming = null, approvalToShare = null, paymentApproval = null,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
         }
         refresh()
+        resolvePendingLink()
     }
 
     fun refresh() {
@@ -393,9 +419,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun dismissReview() = _uiState.update { it.copy(review = null) }
+    fun dismissReview() {
+        _uiState.update { it.copy(review = null) }
+        resolvePendingLink()
+    }
 
-    fun clearIncoming() = _uiState.update { it.copy(incoming = null) }
+    fun clearIncoming() {
+        _uiState.update { it.copy(incoming = null) }
+        resolvePendingLink()
+    }
 
     fun requestApproval(host: ComponentActivity, fields: Map<String, String>) {
         host.lifecycleScope.launch {
@@ -417,7 +449,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun dismissApprovals() = _uiState.update { it.copy(paymentApproval = null, approvalToShare = null) }
+    fun dismissApprovals() {
+        _uiState.update { it.copy(paymentApproval = null, approvalToShare = null) }
+        resolvePendingLink()
+    }
 
     fun setAlerts(enabled: Boolean) {
         val family = _uiState.value.family ?: return
@@ -430,10 +465,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
-                liquidSol = null, market = null, admin = false,
+                liquidSol = null, market = null, admin = false, review = null, incoming = null,
+                paymentApproval = null, approvalToShare = null,
                 receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
         }
+        resolvePendingLink()
     }
 
     fun saveBudget(rawAmount: String) {
@@ -446,37 +483,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openLink(url: String) {
         try {
-            if (url.trim().startsWith("familyvault://approval?")) {
-                val approval = PaymentApproval.parse(url.trim())
-                viewModelScope.launch {
-                    perform {
-                        check(_uiState.value.admin && _uiState.value.family == approval.family) { "Open this request with the family's administrator wallet." }
-                        api.verifyApproval(approval.toJson())
-                        _uiState.update { it.copy(paymentApproval = approval) }
-                    }
-                }
-                return
-            }
-            val link = FamilyLink.decode(url)
-            if (link.kind != FamilyLink.Kind.Family) {
-                _uiState.update { it.copy(incoming = link) }
-                return
-            }
-            val wallet = _uiState.value.address ?: error("Connect a wallet before joining a family.")
-            viewModelScope.launch {
-                perform {
-                    val data = api.family(link.address)
-                    val admins = data.getJSONArray("administrators")
-                    val limits = data.getJSONArray("limits")
-                    val hasAccess = (0 until admins.length()).any { admins.getString(it) == wallet } ||
-                        (0 until limits.length()).any { limits.getJSONObject(it).getString("member") == wallet }
-                    check(hasAccess) { "Ask the administrator to create an allowance for this wallet first." }
-                    chooseFamily(wallet, link.address)
-                    refresh()
-                }
-            }
+            val request = IncomingLink.parse(url)
+            if (request == pendingLink && checkingLink) return
+            pendingLink = request
+            savedState[PendingLinkKey] = url.trim()
+            if (checkingLink) setLinkState(PendingLinkUi(request.title, "Waiting for the previous check to finish…", checking = true))
+            retryLink()
         } catch (error: Exception) { showError(error) }
     }
+
+    fun retryLink() {
+        lastLinkAttempt = null
+        resolvePendingLink()
+    }
+
+    fun dismissPendingLink() {
+        pendingLink = null
+        lastLinkAttempt = null
+        savedState.remove<String>(PendingLinkKey)
+        _uiState.update { it.copy(pendingLink = null) }
+    }
+
+    private fun resolvePendingLink() {
+        val request = pendingLink ?: return
+        val state = _uiState.value
+        val wallet = state.address
+        if (checkingLink) return
+        if (wallet == null) {
+            setLinkState(PendingLinkUi(request.title, "Connect a wallet to continue.", connecting = true))
+            return
+        }
+        if (request.needsCurrentFamily && state.family == null) {
+            setLinkState(PendingLinkUi(request.title, "Create or join a family to open this code."))
+            return
+        }
+        if (state.hasOpenAction()) {
+            setLinkState(PendingLinkUi(request.title, "Finish the current action to open this code."))
+            return
+        }
+        val attempt = LinkAttempt(request, wallet, state.family)
+        if (attempt == lastLinkAttempt) return
+        lastLinkAttempt = attempt
+        checkingLink = true
+        setLinkState(PendingLinkUi(request.title, "Checking family access…", checking = true))
+        viewModelScope.launch {
+            try {
+                val family = when (request) {
+                    is IncomingLink.Approval -> request.request.family
+                    is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) request.link.address else requireNotNull(attempt.family)
+                }
+                val data = api.family(family)
+                val administrator = wallet in data.getJSONArray("administrators").strings()
+                val member = data.getJSONArray("limits").objects().any { it.getString("member") == wallet }
+                when (request) {
+                    is IncomingLink.Approval -> {
+                        check(administrator) { "Switch to an administrator wallet for this family." }
+                        api.verifyApproval(request.request.toJson())
+                    }
+                    is IncomingLink.Code -> when (request.link.kind) {
+                        FamilyLink.Kind.Member -> check(administrator) { "Switch to an administrator wallet to set an allowance." }
+                        else -> check(administrator || member) { "Switch to an invited wallet or ask the administrator to set its allowance." }
+                    }
+                }
+                if (!isCurrent(attempt)) return@launch
+                if (_uiState.value.hasOpenAction()) {
+                    lastLinkAttempt = null
+                    return@launch
+                }
+                dismissPendingLink()
+                if (family != _uiState.value.family) {
+                    chooseFamily(wallet, family)
+                    refresh()
+                }
+                _uiState.update {
+                    when (request) {
+                        is IncomingLink.Approval -> it.copy(admin = true, paymentApproval = request.request)
+                        is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) {
+                            it.copy(admin = administrator, message = "Family account opened.")
+                        } else it.copy(admin = administrator, incoming = request.link)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (isCurrent(attempt)) {
+                    if (_uiState.value.hasOpenAction()) lastLinkAttempt = null
+                    else setLinkState(PendingLinkUi(request.title,
+                        error.message ?: "Could not check family access. Try again.", retryable = true))
+                }
+            } finally {
+                checkingLink = false
+                resolvePendingLink()
+            }
+        }
+    }
+
+    private fun WalletUiState.hasOpenAction() =
+        isLoading || review != null || paymentApproval != null || approvalToShare != null || incoming != null
+
+    private fun isCurrent(attempt: LinkAttempt): Boolean {
+        val state = _uiState.value
+        return pendingLink === attempt.request && state.address == attempt.wallet && state.family == attempt.family
+    }
+
+    private fun setLinkState(value: PendingLinkUi) = _uiState.update { it.copy(pendingLink = value) }
 
     fun dismissMessage() = _uiState.update { it.copy(message = null) }
 
@@ -491,6 +601,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(message = "Wallet: ${error.code}") }
         } catch (error: Exception) { showError(error) } finally {
             _uiState.update { it.copy(isLoading = false) }
+            resolvePendingLink()
         }
     }
 
@@ -498,6 +609,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(message = error.message ?: "Kinrill could not complete that action.") }
     }
 }
+
+private const val PendingLinkKey = "pending-family-link"
+private data class LinkAttempt(val request: IncomingLink, val wallet: String, val family: String?)
 
 private fun JSONArray.strings() = (0 until length()).map(::getString)
 private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)

@@ -50,7 +50,8 @@ export async function readFamily(multisigPda: PublicKey) {
   const [squad, assets, limits, proposals] = await Promise.all([
     loadSquad(multisigPda), readVaultBalances(multisigPda), readLimits(multisigPda), readProposals(multisigPda),
   ])
-  return { ...assets, limits, proposals, administrators: squad.members.map((member) => member.key.toBase58()), threshold: squad.threshold }
+  const administrators = administratorMembers(squad).map(({ key }) => key.toBase58())
+  return { ...assets, limits, proposals, administrators, threshold: squad.threshold }
 }
 
 async function activeProposals(multisigPda: PublicKey) {
@@ -345,9 +346,14 @@ function hasDiscriminator(data: Buffer, expected: number[]) {
   return data.length >= expected.length && expected.every((byte, index) => data[index] === byte)
 }
 
+function administratorMembers(account: squads.generated.Multisig) {
+  if (!account.configAuthority.equals(PublicKey.default)) return []
+  const adminPermissions = squads.types.Permissions.all().mask
+  return account.members.filter(({ permissions }) => permissions.mask === adminPermissions)
+}
+
 function requireAdministrator(account: squads.generated.Multisig, payer: PublicKey) {
-  if (!account.configAuthority.equals(PublicKey.default) ||
-    !account.members.some(({ key, permissions }) => key.equals(payer) && permissions.mask === squads.types.Permissions.all().mask)) {
+  if (!administratorMembers(account).some(({ key }) => key.equals(payer))) {
     throw new Error('This action requires a Kinrill administrator.')
   }
 }

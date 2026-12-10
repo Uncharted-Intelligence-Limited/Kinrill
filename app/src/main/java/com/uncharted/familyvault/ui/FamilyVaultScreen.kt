@@ -109,6 +109,8 @@ fun FamilyVaultScreen(
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
     onMarketHistory: () -> Unit = {},
+    onRetryLink: () -> Unit = {},
+    onDismissLink: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
     var input by rememberSaveable { mutableStateOf<Input?>(null) }
@@ -129,13 +131,16 @@ fun FamilyVaultScreen(
             tab = Page.Family
             when (link.kind) {
                 FamilyLink.Kind.Member -> openAction(FamilyAction.Limit, address = link.address)
-                FamilyLink.Kind.Pay -> openAction(FamilyAction.Pay, address = link.address, amount = link.amount.orEmpty())
+                FamilyLink.Kind.Pay -> openAction(
+                    if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay, address = link.address, amount = link.amount.orEmpty(),
+                )
                 FamilyLink.Kind.Family -> Unit
             }
             onClearIncoming()
         }
     }
     LaunchedEffect(tab) { if (tab == Page.Credit) onMarketHistory() }
+    LaunchedEffect(state.paymentApproval) { if (state.paymentApproval != null) tab = Page.Family }
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.surface,
@@ -172,6 +177,23 @@ fun FamilyVaultScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.pendingLink?.let { link ->
+                    Panel {
+                        Text(link.title, style = MaterialTheme.typography.titleMedium)
+                        Text(link.detail, color = colors.onSurfaceVariant)
+                        if (link.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (link.connecting) FilledTonalButton(onClick = onConnect, enabled = !state.isLoading) {
+                                Text("Connect wallet")
+                            }
+                            if (link.retryable) {
+                                FilledTonalButton(onClick = onRetryLink) { Text("Try again") }
+                                if (state.accounts.size > 1) OutlinedButton(onClick = { input = Input.Wallet }) { Text("Switch wallet") }
+                            }
+                            TextButton(onClick = onDismissLink) { Text("Dismiss link") }
+                        }
+                    }
+                }
                 if (state.admin) state.proposals.forEach { proposal ->
                     Panel {
                         Text("Proposal #${proposal.index}", style = MaterialTheme.typography.titleMedium)

@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        intent?.dataString?.let(controller::openLink)
+        if (savedInstanceState == null) openIntentLink(intent)
         setContent {
             FamilyVaultTheme {
                 val model: MainViewModel = viewModel()
@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
                     onRefresh = model::refresh,
                     onBudget = model::saveBudget,
                     onOpenCode = model::openLink,
+                    onRetryLink = model::retryLink,
+                    onDismissLink = model::dismissPendingLink,
                     onScanCode = { scanCode(model) },
                     onDismissMessage = model::dismissMessage,
                     onPrepare = model::prepare,
@@ -62,7 +64,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.dataString?.let(controller::openLink)
+        setIntent(intent)
+        openIntentLink(intent)
+    }
+
+    private fun openIntentLink(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) intent.dataString?.let(controller::openLink)
     }
 
     private fun scanCode(model: MainViewModel) {

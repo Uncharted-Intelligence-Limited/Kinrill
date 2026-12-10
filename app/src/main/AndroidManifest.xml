@@ -18,6 +18,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:label="@string/app_name"
             android:theme="@style/Theme.FamilyvaultKotlin">
             <intent-filter>
@@ -29,7 +30,10 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="familyvault" />
+                <data android:scheme="familyvault" android:host="family" />
+                <data android:scheme="familyvault" android:host="member" />
+                <data android:scheme="familyvault" android:host="pay" />
+                <data android:scheme="familyvault" android:host="approval" />
             </intent-filter>
         </activity>
     </application>
