@@ -126,7 +126,9 @@ Android's unit tests feed the unsigned transactions accepted by those simulation
 
 After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
 
-Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Allowance receipts identify the member wallet. Members see receipts related to their connected wallet, and administrators see the family ledger.
+Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter recent receipts by member or open **View payments** from a member’s allowance. Former members remain selectable when a recent receipt identifies them.
+
+When members sign a new payment request, the request explains that their wallet will appear in Kinrill’s public Devnet activity if the family pays. The API matches the signed request’s identifier to the executed Squads proposal, the Spending vault’s debit and the exact USDC transfer. The requester then sees the receipt in their own Activity, even if a different wallet paid the network fee. Request attribution depends on the retained approval reservation and complete RPC transaction details. Older requests without attribution consent appear as ordinary Spending vault payments.
 
 Home totals confirmed USDC transfers from the Spending vault to external recipients for the current UTC calendar month. The budget excludes vault funding, transfers between the family's own vaults, and failed payments. The remaining funding gap subtracts both confirmed spending and the current liquid Spending balance from the plan. Kinrill shows spending as unavailable if the RPC cannot provide complete transaction details within its 500-signature window.
 

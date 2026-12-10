@@ -31,13 +31,18 @@ test('old and new approval signatures reserve the same payment and bind its amou
   t.mock.method(connection, 'getProgramAccounts', async () => [{ pubkey, account: { data } }])
 
   const verified = []
-  for (const label of ['FamilyVault payment approval v1', 'Kinrill payment approval v1']) {
+  for (const label of ['FamilyVault payment approval v1', 'Kinrill payment approval v1', 'Kinrill payment approval v2']) {
     const message = [label, 'solana:devnet', ...Object.values(request)].join('\n')
     const signature = getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey))
     verified.push(await verifyApproval({ ...request, signature }))
     await assert.rejects(verifyApproval({ ...request, signature, amount: '1000000' }), /signature could not be verified/)
   }
   assert.deepEqual(verified[0], verified[1])
+  assert.deepEqual(verified[2], { ...verified[0], receiptAttribution: true })
+  const v1Message = ['Kinrill payment approval v1', 'solana:devnet', ...Object.values(request)].join('\n')
+  assert.deepEqual(await verifyApproval({
+    ...request, signature: getBase58Decoder().decode(sign(null, Buffer.from(v1Message), privateKey)), receiptAttribution: true,
+  }), verified[0])
 })
 
 test('concurrent reviews of a signed request retain a single transaction', async () => {

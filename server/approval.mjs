@@ -27,11 +27,14 @@ function verifySignedApproval(payload) {
   const paymentFields = ['solana:devnet', family, requester, recipient, amount, expires, nonce].join('\n')
   const legacyMessage = `FamilyVault payment approval v1\n${paymentFields}`
   const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
-  if (!verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
+  const receiptMessage = `Kinrill payment approval v2\n${paymentFields}`
+  const receiptAttribution = verifyWalletSignature(owners[1], [receiptMessage], signature)
+  if (!receiptAttribution && !verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
   // Both signature formats use the original request identifier.
-  return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex') }
+  return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex'),
+    ...(receiptAttribution ? { receiptAttribution } : {}) }
 }
 
 export async function verifyApproval(payload) {
@@ -61,6 +64,16 @@ export async function approvalStatus(payload) {
   return result.status === 'waiting' ? waiting : result
 }
 
+export function findPaymentReceipt(requestId, family) {
+  const record = storage().prepare('SELECT transaction_json FROM approval WHERE id = ? AND expires > ?')
+    .get(requestId, Math.floor(Date.now() / 1000) - resultRetention)
+  if (!record) return null
+  const prepared = JSON.parse(record.transaction_json)
+  if (prepared.trackedRequestId !== requestId || prepared.family !== family || !prepared.paymentReceipt) return null
+  const { requester, recipient, amount } = prepared.paymentReceipt
+  return { requester, recipient, amount, proposalIndex: prepared.proposalIndex }
+}
+
 export async function reservePayment(approval, { wallet, build, finalizedBlockHeight, refresh }) {
   const db = storage()
   const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
@@ -71,7 +84,9 @@ export async function reservePayment(approval, { wallet, build, finalizedBlockHe
   if (!prior) {
     const transaction = await build()
     requireUnexpired(approval)
-    insert.run(approval.id, approval.expires, JSON.stringify(transaction))
+    const paymentReceipt = approval.receiptAttribution && transaction.trackedRequestId === approval.id
+      ? { requester: approval.requester, recipient: approval.recipient, amount: approval.amount } : undefined
+    insert.run(approval.id, approval.expires, JSON.stringify({ ...transaction, paymentReceipt }))
     prior = select.get(approval.id)
   }
   while (prior) {

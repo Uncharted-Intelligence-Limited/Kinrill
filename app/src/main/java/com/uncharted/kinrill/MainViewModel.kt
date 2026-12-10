@@ -327,7 +327,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     }
                     updateFamily {
                         it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },
-                            activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) })
+                            activityDetailsIncomplete = response.optBoolean("detailsIncomplete") ||
+                                entries.any { entry -> !entry.optBoolean("detailsAvailable", true) })
                     }
                 }
             }

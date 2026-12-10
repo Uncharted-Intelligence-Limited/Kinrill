@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto'
 import kamino from '@kamino-finance/klend-sdk'
 import { getBase58Encoder } from '@solana/kit'
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { generated, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
-import type { ParsedTransactionWithMeta, PublicKey } from '@solana/web3.js'
+import { generated, getProposalPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
+import { PublicKey } from '@solana/web3.js'
+import type { ParsedTransactionWithMeta } from '@solana/web3.js'
+import { findPaymentReceipt } from '../approval.mjs'
 import { getUsdcAccount, getVault } from './squads.ts'
 import { connection } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
@@ -21,6 +23,8 @@ export type ActivityItem = {
 
 const base58 = getBase58Encoder()
 const allowanceUse = Buffer.from(generated.spendingLimitUseInstructionDiscriminator).toString('hex')
+const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDiscriminator).toString('hex')
+const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
 const lendingActions = new Map(Object.entries({
   deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: NATIVE_MINT.toBase58() },
   withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: NATIVE_MINT.toBase58() },
@@ -38,16 +42,21 @@ function vaultAccounts(multisig: PublicKey) {
   }
 }
 
-export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): Promise<ActivityItem[]> {
+export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): Promise<{ activity: ActivityItem[]; detailsIncomplete: boolean }> {
   const vaults = vaultAccounts(multisigPda)
   const addresses = [multisigPda, ...Object.values(vaults)]
   const historyAddresses = wallet ? [wallet] : addresses
-  const groups = await Promise.all(historyAddresses.map((address) =>
-    connection.getSignaturesForAddress(address, { limit: wallet ? 48 : 12 }, 'confirmed'),
-  ))
+  const recent = historyAddresses.map((address) =>
+    connection.getSignaturesForAddress(address, { limit: wallet ? 48 : 12 }, 'confirmed'))
+  let familyHistoryUnavailable = false
+  if (wallet) recent.push(connection.getSignaturesForAddress(vaults.spendingUsdc, { limit: 12 }, 'confirmed').catch(() => {
+    familyHistoryUnavailable = true
+    return []
+  }))
+  const groups = await Promise.all(recent)
   const entries = [...new Map(groups.flat().map((entry) => [entry.signature, entry])).values()]
-    .sort((a, b) => b.slot - a.slot).slice(0, wallet ? 48 : 16)
-  if (!entries.length) return []
+    .sort((a, b) => b.slot - a.slot).slice(0, wallet ? 60 : 16)
+  if (!entries.length) return { activity: [], detailsIncomplete: familyHistoryUnavailable }
   const transactions: (ParsedTransactionWithMeta | null)[] = []
   for (let offset = 0; offset < entries.length; offset += 4) {
     try {
@@ -62,7 +71,7 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): 
   }
   const familyAddresses = new Set(addresses.map((address) => address.toBase58()))
   const personalWallet = wallet?.toBase58()
-  return entries.flatMap((entry, index) => {
+  const activity = entries.flatMap((entry, index) => {
     const transaction = transactions[index]
     const accounts = transaction?.transaction.message.accountKeys
     const feePayer = accounts?.[0]?.pubkey.toBase58()
@@ -72,6 +81,7 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): 
     return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!entry.err,
       feePayer, detailsAvailable: !!transaction, ...details }]
   }).slice(0, 16)
+  return { activity, detailsIncomplete: familyHistoryUnavailable || entries.some((_entry, index) => !transactions[index]) }
 }
 
 export function describeActivity(
@@ -117,6 +127,10 @@ export function describeActivity(
   }
   if (actions.length === 1) return actions[0]
   if (actions.length > 1) return { title: 'Family account operations' }
+  if (spending < 0n && meta?.err === null) {
+    const member = requestedPaymentMember(transaction, multisig, vaults, -spending)
+    if (member) return { title: 'Approved payment request', amount: spending, member }
+  }
   const movedToSpending = (source: PublicKey) => instructions.some((instruction) => {
     if (!('parsed' in instruction) || !instruction.programId.equals(TOKEN_PROGRAM_ID)) return false
     const { type, info } = instruction.parsed
@@ -135,4 +149,37 @@ export function describeActivity(
   if (savings > 0n) return { title: 'Savings vault funded', amount: savings }
   if (credit > 0n) return { title: 'Credit vault funded', amount: credit }
   return { title: 'Family account transaction' }
+}
+
+function requestedPaymentMember(
+  transaction: ParsedTransactionWithMeta, family: PublicKey, vaults: ReturnType<typeof vaultAccounts>, amount: bigint,
+) {
+  const matches: string[] = []
+  for (const { index, instructions } of transaction.meta?.innerInstructions ?? []) {
+    const parent = transaction.transaction.message.instructions[index]
+    if (!parent || !('data' in parent) || !parent.programId.equals(SQUADS_PROGRAM) ||
+        Buffer.from(base58.encode(parent.data)).toString('hex') !== vaultExecute || !parent.accounts[0]?.equals(family)) continue
+    const memos = instructions.flatMap((instruction) => {
+      if (!instruction.programId.equals(MEMO_PROGRAM) || !('parsed' in instruction) || typeof instruction.parsed !== 'string') return []
+      const id = requestMemo.exec(instruction.parsed)?.[1]
+      return id ? [id] : []
+    })
+    if (memos.length !== 1) continue
+    const receipt = findPaymentReceipt(memos[0], family.toBase58())
+    if (!receipt || BigInt(receipt.amount) !== amount) continue
+    const proposalIndex = BigInt(receipt.proposalIndex)
+    const [proposal] = getProposalPda({ multisigPda: family, transactionIndex: proposalIndex })
+    const [payment] = getTransactionPda({ multisigPda: family, index: proposalIndex })
+    if (!parent.accounts[1]?.equals(proposal) || !parent.accounts[2]?.equals(payment)) continue
+    const destination = getUsdcAccount(new PublicKey(receipt.recipient))
+    const transfers = instructions.filter((instruction) => {
+      if (!instruction.programId.equals(TOKEN_PROGRAM_ID) || !('parsed' in instruction)) return false
+      const { type, info } = instruction.parsed
+      return type === 'transferChecked' && info?.source === vaults.spendingUsdc.toBase58() &&
+        info?.authority === vaults.spending.toBase58() && info?.mint === USDC_MINT &&
+        info?.destination === destination.toBase58() && info?.tokenAmount?.amount === amount.toString()
+    })
+    if (transfers.length === 1) matches.push(receipt.requester)
+  }
+  return matches.length === 1 ? matches[0] : undefined
 }

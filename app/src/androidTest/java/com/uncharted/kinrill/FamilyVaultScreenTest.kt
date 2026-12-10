@@ -73,6 +73,32 @@ class FamilyVaultScreenTest {
     private var sharedRequest: String? = null
 
     @Test
+    fun administratorCanFilterPaymentsByCurrentOrPastMember() {
+        val owner = "owner"
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val former = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        val limit = SpendingLimit("limit", member, emptySet(), 15_000_000.toBigInteger(),
+            10_000_000.toBigInteger(), SpendingPeriod.Month, 1_800_000_000)
+        state.value = state.value.copy(address = owner, limits = listOf(limit), receipts = listOf(
+            FamilyReceipt("request-signature", "Approved payment request", "Confirmed", -5_000_000.toBigInteger(), member),
+            FamilyReceipt("allowance-signature", "Allowance payment", "Confirmed", -2_000_000.toBigInteger(), former),
+            FamilyReceipt("fund-signature", "Spending vault funded", "Confirmed", 20_000_000.toBigInteger(), feePayer = owner),
+        ))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("View payments").performScrollTo().performClick()
+        compose.onNodeWithText("Approved payment request").assertIsDisplayed()
+        compose.onNodeWithText("Allowance payment").assertDoesNotExist()
+        compose.onNodeWithText("Spending vault funded").assertDoesNotExist()
+
+        compose.onNodeWithText("${former.take(5)}…${former.takeLast(4)}").performClick()
+        compose.onNodeWithText("Allowance payment").assertIsDisplayed()
+        compose.onNodeWithText("Approved payment request").assertDoesNotExist()
+        compose.onNodeWithText("All activity").performClick()
+        compose.onNodeWithText("Spending vault funded").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun memberCanShareTheOriginalRequestAndDistinguishApprovalFromPayment() {
         val member = "member"
         val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"

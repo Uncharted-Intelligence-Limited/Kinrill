@@ -14,14 +14,17 @@ data class PaymentApproval(
     val expires: Long = System.currentTimeMillis() / 1000 + 43_200,
     val nonce: String = UUID.randomUUID().toString(),
     val signature: String = "",
+    val receiptAttribution: Boolean = true,
 ) {
     fun message(): ByteArray = listOf(
-        "Kinrill payment approval v1", Devnet, family, requester, recipient, amount.toString(), expires.toString(), nonce,
+        if (receiptAttribution) "Kinrill payment approval v2" else "Kinrill payment approval v1",
+        Devnet, family, requester, recipient, amount.toString(), expires.toString(), nonce,
     ).joinToString("\n").encodeToByteArray()
 
     fun toJson(): JSONObject = JSONObject()
         .put("family", family).put("requester", requester).put("recipient", recipient)
         .put("amount", amount.toString()).put("expires", expires.toString()).put("nonce", nonce).put("signature", signature)
+        .apply { if (receiptAttribution) put("receiptAttribution", true) }
 
     fun link(): String = "$KinrillLinkScheme://approval?payload=" + Base64.encodeToString(toJson().toString().encodeToByteArray(), flags)
 
@@ -40,7 +43,8 @@ data class PaymentApproval(
         }
 
         internal fun fromJson(value: JSONObject) = PaymentApproval(value.getString("family"), value.getString("requester"), value.getString("recipient"),
-            value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"))
+            value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"),
+            value.optBoolean("receiptAttribution"))
     }
 }
 

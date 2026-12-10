@@ -16,7 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
-import { approvalStatus } from '../approval.mjs'
+import { approvalStatus, findPaymentReceipt } from '../approval.mjs'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
 const program = squads.PROGRAM_ID
@@ -372,19 +372,22 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
         family: family.toBase58(), requester: holder.toBase58(), recipient: merchant.toBase58(), amount: '600000',
         expires: String(Math.floor(Date.now() / 1000) + 3600),
       }
-      function signedRequest() {
+      function signedRequest(label = 'Kinrill payment approval v2') {
         const terms = { ...request, nonce: randomUUID() }
-        const message = ['Kinrill payment approval v1', 'solana:devnet', ...Object.values(terms)].join('\n')
+        const message = [label, 'solana:devnet', ...Object.values(terms)].join('\n')
         return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
       }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
       const first = signedRequest()
       const second = signedRequest()
-      const legacy = signedRequest()
+      const legacy = signedRequest('Kinrill payment approval v1')
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
       const older = await prepareFamilyAction({ ...payment, approval: legacy })
+      assert.deepEqual(findPaymentReceipt(proposed.trackedRequestId, request.family), {
+        requester: request.requester, recipient: request.recipient, amount: request.amount, proposalIndex: proposed.proposalIndex,
+      })
       assert.equal(older.trackedRequestId, undefined)
       assert.deepEqual(await approvalStatus(legacy), { status: 'unavailable' })
       assert.equal(proposed.proposalIndex, competing.proposalIndex)

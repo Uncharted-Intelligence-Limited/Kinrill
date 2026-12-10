@@ -161,6 +161,7 @@ fun FamilyVaultScreen(
     var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -503,6 +504,7 @@ fun FamilyVaultScreen(
                                 Text(allowancePeriod(limit.amount, limit.period), color = colors.onSurfaceVariant)
                                 Text("${limit.recipients.size} approved recipients", style = MaterialTheme.typography.bodySmall)
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View payments") }
                                     TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
                                     TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) }) { Text("Revoke") }
                                 }
@@ -520,12 +522,32 @@ fun FamilyVaultScreen(
                         if (state.sentPaymentRequests.isNotEmpty()) {
                             SentPaymentRequestList(state.sentPaymentRequests) { selectedSentRequestId = it }
                         }
+                        val members = if (state.admin) {
+                            (state.limits.map { it.member } + activity.mapNotNull { it.member }).distinct().sorted()
+                        } else emptyList()
+                        val memberFilter = activityMember?.takeIf { state.admin && it in members }
                         val receipts = (activity + state.pendingReceipts).distinctBy { it.signature }
+                            .filter { memberFilter == null || it.member == memberFilter }
                         Panel {
+                            if (members.isNotEmpty()) {
+                                Text("Filter by member", style = MaterialTheme.typography.titleSmall)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = memberFilter == null, onClick = { activityMember = null },
+                                        label = { Text("All activity") })
+                                    members.forEach { member ->
+                                        FilterChip(selected = memberFilter == member, onClick = { activityMember = member },
+                                            label = { Text(if (member == state.address) "Your wallet" else shorten(member)) })
+                                    }
+                                }
+                            }
                             if (state.activityDetailsIncomplete) {
                                 Text("Some transaction details are temporarily unavailable.")
                             } else if (receipts.isEmpty()) {
-                                Text(if (state.family == null) "Join a family to see its transactions." else "No confirmed family transactions yet.")
+                                Text(when {
+                                    memberFilter != null -> "No recent payments for this wallet."
+                                    state.family == null -> "Join a family to see its transactions."
+                                    else -> "No confirmed family transactions yet."
+                                })
                             }
                             if (state.family != null || state.pendingReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
                         }
@@ -824,7 +846,7 @@ private fun MemberHome(
             Section("Recent payments")
             TextButton(onClick = onActivity) { Text("View activity") }
         }
-        if (payments.isEmpty()) Panel { Text("No confirmed allowance payments yet.") }
+        if (payments.isEmpty()) Panel { Text("No confirmed family payments yet.") }
         payments.forEach { ReceiptRow(it, it.member) }
     }
 }
@@ -1266,6 +1288,10 @@ private fun ActionDialog(
                     }
                 }
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
+                if (approvalOnly || onRequestApproval != null) {
+                    Text("If the family pays this request, your wallet address appears in Kinrill’s public Devnet activity.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (onRequestApproval != null) OutlinedButton(enabled = !checkingAllowance && address.isNotBlank() && amount.isNotBlank(),
                     onClick = { onRequestApproval(mapOf("amount" to amount, "recipient" to address)) }) { Text("Request administrator payment") }
             }

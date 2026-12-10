@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { getBase58Decoder } from '@solana/kit'
+import * as squads from '@sqds/multisig'
 import { TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { PublicKey } from '@solana/web3.js'
 import { describeActivity, loadActivity } from '../chain/activity.ts'
+import { reservePayment } from '../approval.mjs'
 import { getUsdcAccount, getVault, payWithAllowance } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
-import { USDC_MINT } from '../chain/types.ts'
+import { MEMO_PROGRAM, USDC_MINT } from '../chain/types.ts'
 
 const publicKey = (byte) => new PublicKey(new Uint8Array(32).fill(byte))
 const family = publicKey(1)
@@ -15,13 +20,13 @@ const creditVault = getVault(family, 'credit')
 const credit = getUsdcAccount(creditVault)
 const encode = getBase58Decoder()
 
-function transaction({ instructions = [], inner = [], accounts, before, after }) {
+function transaction({ instructions = [], inner = [], accounts, before, after, error = null }) {
   const balances = (amounts) => amounts.map((amount, accountIndex) => ({
     accountIndex, mint: USDC_MINT, uiTokenAmount: { amount: String(amount) },
   }))
   return {
     transaction: { message: { instructions, accountKeys: accounts.map((pubkey) => ({ pubkey })) } },
-    meta: { preTokenBalances: balances(before), postTokenBalances: balances(after), innerInstructions: [{ instructions: inner }] },
+    meta: { err: error, preTokenBalances: balances(before), postTokenBalances: balances(after), innerInstructions: [{ index: 0, instructions: inner }] },
   }
 }
 
@@ -75,11 +80,12 @@ test('keeps confirmed signatures when the RPC cannot return every parsed transac
     if (batch.length === 1) throw new Error('RPC rate limit')
     return batch.map(() => transaction({ accounts: [], before: [], after: [] }))
   })
-  const activity = await loadActivity(family)
+  const { activity, detailsIncomplete } = await loadActivity(family)
   assert.deepEqual(activity.map(({ signature }) => signature), ['4', '3', '2', '1', '0'])
   assert.equal(activity[0].detailsAvailable, true)
   assert.equal(activity[4].detailsAvailable, false)
   assert.equal(activity[4].timestamp, 100)
+  assert.equal(detailsIncomplete, true)
 })
 
 test('finds a member receipt in their wallet history and excludes unrelated wallet transactions', async (t) => {
@@ -96,12 +102,81 @@ test('finds a member receipt in their wallet history and excludes unrelated wall
   const signatures = [entry('unrelated', 500), entry('someone-else', 499), entry('member-receipt', 250)]
   function entry(signature, slot) { return { signature, slot, blockTime: slot } }
   const search = t.mock.method(connection, 'getSignaturesForAddress', async (address) => {
+    if (address.equals(spending)) throw new Error('Family history unavailable')
     assert.ok(address.equals(member))
     return signatures
   })
   t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment])
-  const activity = await loadActivity(family, member)
-  assert.equal(search.mock.callCount(), 1)
+  const { activity, detailsIncomplete } = await loadActivity(family, member)
+  assert.equal(search.mock.callCount(), 2)
+  assert.equal(detailsIncomplete, true)
   assert.deepEqual(activity.map(({ signature, member: payer, amount }) => [signature, payer, amount]),
     [['member-receipt', member.toBase58(), -250_000n]])
+})
+
+test('attributes an executed request only when the stored consent and exact CPI transfer match', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kinrill-activity-receipts-'))
+  const previousDatabase = process.env.KINRILL_APPROVAL_DB
+  process.env.KINRILL_APPROVAL_DB = join(directory, 'receipts.sqlite')
+  t.after(async () => {
+    if (previousDatabase === undefined) delete process.env.KINRILL_APPROVAL_DB
+    else process.env.KINRILL_APPROVAL_DB = previousDatabase
+    await rm(directory, { recursive: true, force: true })
+  })
+  const admin = publicKey(8)
+  const member = publicKey(2)
+  const merchant = publicKey(4)
+  const index = 5n
+  const [proposal] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+  const [payment] = squads.getTransactionPda({ multisigPda: family, index })
+  const request = {
+    id: 'a'.repeat(64), family: family.toBase58(), requester: member.toBase58(), recipient: merchant.toBase58(),
+    amount: '250000', expires: Math.floor(Date.now() / 1000) + 7200, receiptAttribution: true,
+  }
+  async function reserve(approval) {
+    await reservePayment(approval, {
+      wallet: admin.toBase58(),
+      build: async () => ({
+        family: request.family, trackedRequestId: approval.id, proposalIndex: index.toString(),
+        feePayer: admin.toBase58(), lastValidBlockHeight: 10,
+      }),
+      finalizedBlockHeight: async () => 1,
+    })
+  }
+  await reserve(request)
+  const legacy = { ...request, id: 'b'.repeat(64), receiptAttribution: false }
+  await reserve(legacy)
+  const parent = {
+    programId: squads.PROGRAM_ID, data: encode.decode(Uint8Array.from(squads.generated.vaultTransactionExecuteInstructionDiscriminator)),
+    accounts: [family, proposal, payment, admin],
+  }
+  const transfer = { programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
+    source: spending.toBase58(), authority: getVault(family, 'spending').toBase58(), mint: USDC_MINT,
+    destination: getUsdcAccount(merchant).toBase58(), tokenAmount: { amount: request.amount },
+  } } }
+  const marker = (id = request.id) => ({ programId: MEMO_PROGRAM, parsed: `Kinrill request ${id}` })
+  const input = {
+    instructions: [parent], inner: [transfer, marker()], accounts: [admin, spending, family], before: [0, 500_000], after: [0, 250_000],
+  }
+  const confirmed = transaction(input)
+  const attributed = { title: 'Approved payment request', amount: -250_000n, member: member.toBase58() }
+  assert.deepEqual(describeActivity(confirmed, family), attributed)
+  for (const change of [
+    { instructions: [parent, marker()], inner: [transfer] },
+    { instructions: [{ ...parent, accounts: [family, publicKey(7), payment, admin] }] },
+    { inner: [transfer, marker(legacy.id)] },
+    { inner: [{ ...transfer, parsed: { ...transfer.parsed, info: { ...transfer.parsed.info, destination: spending.toBase58() } } }, marker()] },
+    { error: { InstructionError: [0, 'InvalidArgument'] } },
+  ]) {
+    assert.deepEqual(describeActivity(transaction({ ...input, ...change }), family), { title: 'Spending vault payment', amount: -250_000n })
+  }
+
+  t.mock.method(connection, 'getSignaturesForAddress', async (address) =>
+    address.equals(spending) ? [{ signature: 'approved-request', slot: 104, blockTime: 104 }] : [])
+  t.mock.method(connection, 'getParsedTransactions', async () => [confirmed])
+  const memberActivity = await loadActivity(family, member)
+  assert.deepEqual(memberActivity.activity, [{
+    ...attributed, signature: 'approved-request', timestamp: 104, failed: false, feePayer: admin.toBase58(), detailsAvailable: true,
+  }])
+  assert.deepEqual((await loadActivity(family, publicKey(6))).activity, [])
 })

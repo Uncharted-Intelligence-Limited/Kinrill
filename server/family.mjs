@@ -51,7 +51,7 @@ export function getWalletFunds(address) {
 }
 
 export async function getActivity(address, wallet) {
-  return { activity: await loadActivity(key(address), wallet ? key(wallet) : undefined) }
+  return loadActivity(key(address), wallet ? key(wallet) : undefined)
 }
 
 export async function getMonthlySpending(address) {
