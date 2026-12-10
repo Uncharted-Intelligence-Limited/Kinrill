@@ -23,6 +23,21 @@ data class CreditScenario(
     val estimatedLiquidationSolUsd: BigDecimal?,
 )
 
+internal enum class LiquidationRisk {
+    BelowWarning, LowBuffer, AtThreshold,
+}
+
+private val collateralWarningRatio = BigDecimal("0.85")
+
+internal fun liquidationRisk(ltv: BigDecimal?, threshold: BigDecimal?): LiquidationRisk? {
+    if (ltv == null || ltv.signum() < 0 || threshold == null || threshold.signum() <= 0 || threshold > BigDecimal.ONE) return null
+    return when {
+        ltv >= threshold -> LiquidationRisk.AtThreshold
+        ltv >= threshold * collateralWarningRatio -> LiquidationRisk.LowBuffer
+        else -> LiquidationRisk.BelowWarning
+    }
+}
+
 fun estimateCreditScenario(
     collateral: BigDecimal,
     debt: BigDecimal,

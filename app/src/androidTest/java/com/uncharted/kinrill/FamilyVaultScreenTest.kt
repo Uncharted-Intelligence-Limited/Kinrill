@@ -877,6 +877,41 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun creditWarningComparesKaminoLtvAndThresholdOnlyWithUsableOracleData() {
+        val market = JSONObject().put("protocolLtv", 0.72).put("liquidationLtv", 0.80)
+            .put("oraclePrices", JSONObject().put("SOL", 100).put("USDC", 1))
+        state.value = WalletUiState(admin = true, family = "family", debt = "400000000".toBigInteger(), market = market)
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("Collateral buffer is low").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Kamino LTV 72% · Liquidation threshold 80%").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(market = JSONObject(market.toString()).put("oraclePrices", JSONObject.NULL)) }
+        compose.onNodeWithText("Kamino position risk is unavailable.", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Collateral buffer is low").assertDoesNotExist()
+    }
+
+    @Test
+    fun plannedBorrowingWorksBeforePostingCollateralAndDoesNotStartAReview() {
+        state.value = WalletUiState(
+            admin = true, family = "family", collateral = BigInteger.ZERO, debt = BigInteger.ZERO,
+            market = JSONObject().put("liquidationLtv", 0.8).put("borrowFactor", 1.25),
+            priceSnapshot = MarketPrices(mapOf("SOL" to "120".toBigDecimal(), "USDC" to "1".toBigDecimal()), null, false),
+        )
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("Test planned borrowing").performScrollTo().performClick()
+        compose.onNodeWithText("Example market inputs").assertExists()
+        compose.onNodeWithText("$2,000.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("$25.00 per SOL").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("SOL price (USD)").performScrollTo().performTextReplacement("25")
+        compose.onNodeWithText("At or above the liquidation threshold").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Use market inputs").performScrollTo().performClick()
+        compose.onNodeWithText("Kamino Devnet settings · CoinGecko USDC price").assertExists()
+        compose.onNodeWithText("$2,400.00").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, review) }
+    }
+
+    @Test
     fun memberCanSeePeriodUsageAndPayAnApprovedWallet() {
         val wallet = "member"
         val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"

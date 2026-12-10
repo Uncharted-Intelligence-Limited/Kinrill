@@ -111,6 +111,8 @@ The simulator also shows the largest direct USDC pool by liquidity among the top
 
 Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance. Before proposing a repayment, compare the outstanding debt with liquid USDC in Credit. A full repayment uses the amount owed at execution, including accrued interest. Pending Kamino proposals identify the asset and operation for reviewers.
 
+For an existing loan, Credit shows Kamino’s reported LTV alongside the liquidation threshold when oracle prices are usable. The low-buffer warning matches the app’s collateral notification and starts at 85% of that threshold. **Test planned borrowing** lets an administrator change SOL collateral, total USDC debt and SOL price before posting funds. Start with the example figures or load the available CoinGecko prices and Kamino market settings. The results are a scenario, with estimated LTV, liquidation buffer and liquidation price. Borrowing availability still comes from Kamino.
+
 ## Devnet verification
 
 The native debug APK builds with Compose’s Expressive theme. The app launches on an Android API 35 emulator and connects to Solana Mobile’s Fake Wallet on Devnet. The API reads public prices, verifies the Devnet genesis hash and queries the selected KLend market. It has generated unsigned KLend supply instructions against the selected Devnet market.

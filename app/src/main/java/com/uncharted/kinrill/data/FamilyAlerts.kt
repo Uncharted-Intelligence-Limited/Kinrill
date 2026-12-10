@@ -23,10 +23,12 @@ import androidx.work.workDataOf
 import com.uncharted.kinrill.MainActivity
 import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.IncomingLink
+import com.uncharted.kinrill.domain.LiquidationRisk
 import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.formatAmount
+import com.uncharted.kinrill.domain.liquidationRisk
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.math.BigInteger
@@ -107,11 +109,12 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (monthly != null && monthly.spend >= budget) notifyBudgetReached(subscription, prefs, monthly.startsAt)
             val positions = api.positions(family)
             val debt = positions.getString("debt").toBigInteger()
-            val ltv = positions.optDouble("protocolLtv")
-            val threshold = positions.optDouble("liquidationLtv")
             val creditRisk = when {
                 debt.signum() == 0 -> false
-                !positions.isNull("oraclePrices") && ltv.isFinite() && threshold.isFinite() && threshold > 0 -> ltv >= threshold * 0.85
+                !positions.isNull("oraclePrices") -> liquidationRisk(
+                    positions.optString("protocolLtv").toBigDecimalOrNull(),
+                    positions.optString("liquidationLtv").toBigDecimalOrNull(),
+                )?.let { it != LiquidationRisk.BelowWarning }
                 else -> null
             }
             val previous = prefs.getString("risk:$family", "0:0").orEmpty().split(':')

@@ -1,13 +1,26 @@
 package com.uncharted.kinrill
 
+import com.uncharted.kinrill.domain.LiquidationRisk
 import com.uncharted.kinrill.domain.estimateBorrowInterest
 import com.uncharted.kinrill.domain.estimateCreditScenario
+import com.uncharted.kinrill.domain.liquidationRisk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.math.BigInteger
 
 class CreditRiskTest {
+    @Test
+    fun warningAndLiquidationThresholdsIncludeTheirBoundaries() {
+        val threshold = "0.8".toBigDecimal()
+        assertEquals(LiquidationRisk.BelowWarning, liquidationRisk("0.67999".toBigDecimal(), threshold))
+        assertEquals(LiquidationRisk.LowBuffer, liquidationRisk("0.68".toBigDecimal(), threshold))
+        assertEquals(LiquidationRisk.AtThreshold, liquidationRisk("0.8".toBigDecimal(), threshold))
+        assertEquals(LiquidationRisk.AtThreshold, liquidationRisk("1.1".toBigDecimal(), threshold))
+        assertNull(liquidationRisk(null, threshold))
+        assertNull(liquidationRisk("0.6".toBigDecimal(), "0".toBigDecimal()))
+    }
+
     @Test
     fun scenarioAppliesBorrowFactorAndKeepsLiquidationPriceIndependentOfTheShock() {
         val scenario = checkNotNull(estimateCreditScenario(

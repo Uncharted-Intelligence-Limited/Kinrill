@@ -170,6 +170,7 @@ fun FamilyVaultScreen(
     var action by rememberSaveable(state.address, state.family) { mutableStateOf<FamilyAction?>(null) }
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var creditPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var shareEarnings by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
@@ -440,10 +441,16 @@ fun FamilyVaultScreen(
                     Page.Credit -> {
                         Title("Credit", "SOL-backed USDC borrowing")
                         if (state.family != null) Panel {
-                            Metric("SOL collateral", state.collateral?.let { "${formatAmount(it, 9)} SOL" } ?: "—")
-                            Metric("Unpledged SOL", state.creditSol?.let { "${formatAmount(it, 9)} SOL" } ?: "—")
-                            Metric("USDC debt", state.debt?.let(::usdc) ?: "—")
-                            Metric("Ready to move or repay", state.creditUsdc?.let(::usdc) ?: "—")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                maxItemsInEachRow = if (stackAccountValues) 1 else 2,
+                            ) {
+                                Metric("SOL collateral", state.collateral?.let { "${formatAmount(it, 9)} SOL" } ?: "—", Modifier.weight(1f))
+                                Metric("Unpledged SOL", state.creditSol?.let { "${formatAmount(it, 9)} SOL" } ?: "—", Modifier.weight(1f))
+                                Metric("USDC debt", state.debt?.let(::usdc) ?: "—", Modifier.weight(1f))
+                                Metric("Ready to move or repay", state.creditUsdc?.let(::usdc) ?: "—", Modifier.weight(1f))
+                            }
                             val oracles = state.market?.optJSONObject("oraclePrices")
                             val maxBorrow = state.market?.optString("maxBorrow")?.toBigIntegerOrNull()
                             if (oracles != null) Metric("Estimated available to borrow", usdc(maxBorrow ?: BigInteger.ZERO))
@@ -455,8 +462,8 @@ fun FamilyVaultScreen(
                                     Text("Assumes today’s APY and an unchanged loan balance.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                 }
                             }
-                            state.market?.optDouble("protocolLtv")?.takeIf(Double::isFinite)?.let { Text("Kamino LTV: ${percent(it)}") }
-                            if (oracles == null) Text("Kamino oracle prices are unavailable. Refresh before borrowing.", color = colors.onSurfaceVariant)
+                            if (state.debt?.signum() == 1) CreditPositionRisk(state.market)
+                            else if (oracles == null) Text("Kamino oracle prices are unavailable. Refresh before borrowing.", color = colors.onSurfaceVariant)
                             if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { openAction(FamilyAction.Borrow) }, enabled = !state.isLoading && oracles != null && maxBorrow != null && maxBorrow.signum() > 0) { Text("Borrow") }
                                 FilledTonalButton(onClick = { openAction(FamilyAction.Repay) }, enabled = !state.isLoading) { Text("Repay") }
@@ -468,6 +475,7 @@ fun FamilyVaultScreen(
                             }
                             OutlinedButton(onClick = { onRefresh(); onMarketHistory() }) { Text("Refresh market") }
                         }
+                        FilledTonalButton(onClick = { creditPlan = true }) { Text("Test planned borrowing") }
                         StressTest(state, onMarketHistory)
                     }
                     Page.Family -> {
@@ -619,6 +627,7 @@ fun FamilyVaultScreen(
         LaunchedEffect(Unit) { onReserveLiquidity() }
         ReserveScenarioDialog(state, onRefreshLiquidity = onReserveLiquidity) { reserveScenario = false }
     }
+    if (creditPlan && state.admin) CreditPlanDialog(state) { creditPlan = false }
     if (earningsPlan && state.admin) {
         EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy"), state.earningsSharePercent,
             onSaveEarningsShare.takeIf { state.family != null }) { earningsPlan = false }
@@ -1335,7 +1344,7 @@ internal fun shorten(value: String) = "${value.take(5)}…${value.takeLast(4)}"
 internal fun usdc(value: BigInteger, minDecimals: Int = 2) =
     "${formatAmount(value, minimumDecimals = minDecimals)} USDC"
 
-private fun percent(value: Double) = NumberFormat.getPercentInstance(Locale.US).apply {
+internal fun percent(value: Double) = NumberFormat.getPercentInstance(Locale.US).apply {
     maximumFractionDigits = 2
 }.format(value)
 
