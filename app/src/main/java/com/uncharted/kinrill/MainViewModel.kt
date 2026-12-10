@@ -41,6 +41,7 @@ import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
+import com.uncharted.kinrill.data.SubmissionOutcome
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
@@ -126,7 +127,7 @@ data class WalletUiState(
     val chainTime: Long = 0,
     val receipts: List<FamilyReceipt> = emptyList(),
     val activityDetailsIncomplete: Boolean = false,
-    val pendingReceipts: List<FamilyReceipt> = emptyList(),
+    val submittedReceipts: List<FamilyReceipt> = emptyList(),
     val review: TransactionReview? = null,
     val allowancePaymentFailure: AllowancePaymentFailure? = null,
     val proposals: List<FamilyProposal> = emptyList(),
@@ -167,6 +168,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val sentPayments = SentPaymentRequests(preferences)
     private var sentPaymentLookup: Job? = null
     private val checkingSignatures = mutableSetOf<String>()
+    private var receiptTrackingActive = false
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
         runCatching { IncomingLink.parse(raw) }.getOrNull()
     }
@@ -235,7 +237,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 collateral = null, debt = null, review = null, allowancePaymentFailure = null, limits = emptyList(),
                 message = null,
                 admin = false, administrators = emptyList(), market = null,
-                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
+                receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
                 paymentRequestAlertsEnabled = false,
@@ -589,9 +591,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     SeekerSignAndSendOptions(minContextSlot = review.minimumSlot, commitment = "confirmed", skipPreflight = false, maxRetries = 2))
                 val signature = Base58.encodeToString(result.single())
                 submissions.save(SubmittedTransaction(signature, review.wallet, review.family, state.family,
-                    review.action, review.lastValidBlockHeight, review.paymentRequestId))
+                    review.action, review.lastValidBlockHeight, review.paymentRequestId,
+                    proposalIndex = review.proposalIndex, submittedAt = System.currentTimeMillis() / 1_000))
                 _uiState.update {
-                    if (it.address != review.wallet) it
+                    if (it.review !== review) it
                     else it.copy(review = null, message = "Submitted on Devnet. Track confirmation in Activity.")
                 }
                 resumeSubmissions(review.wallet)
@@ -599,33 +602,40 @@ class MainViewModel(application: Application, private val savedState: SavedState
         }
     }
 
+    fun setReceiptTrackingActive(active: Boolean) {
+        receiptTrackingActive = active
+        if (active) _uiState.value.address?.let(::resumeSubmissions)
+    }
+
     private fun resumeSubmissions(wallet: String) {
-        val pending = submissions.list(wallet)
+        val records = submissions.list(wallet)
         _uiState.update {
             if (it.address != wallet) return@update it
-            val visible = pending.filter { transaction -> transaction.belongsInActivity(it.family) }
+            val visible = records.filter { transaction -> transaction.belongsInActivity(it.family) }
             it.copy(
-                pendingReceipts = visible.map { transaction -> FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null) },
-                pendingPaymentRequestIds = visible.mapNotNull { it.paymentRequestId }.toSet(),
+                submittedReceipts = visible.map(SubmittedTransaction::receipt),
+                pendingPaymentRequestIds = visible.filter { it.outcome == null }.mapNotNull { it.paymentRequestId }.toSet(),
                 paymentRequests = it.family?.let { family -> paymentInbox.list(wallet, family, it.sharedPaymentRequests) }.orEmpty(),
             )
         }
-        pending.filter { checkingSignatures.add(it.signature) }.forEach { transaction ->
+        if (!receiptTrackingActive || _uiState.value.address != wallet) return
+        records.filter { it.outcome == null && checkingSignatures.add(it.signature) }.forEach { transaction ->
             viewModelScope.launch {
                 try {
-                    repeat(12) {
-                        val status = try {
-                            api.receipt(transaction.signature, transaction.lastValidBlockHeight)
+                    var attempts = 0
+                    while (receiptTrackingActive && _uiState.value.address == wallet) {
+                        val outcome = try {
+                            SubmissionOutcome.fromRpc(api.receipt(transaction.signature, transaction.lastValidBlockHeight))
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
-                            "pending"
+                            null
                         }
-                        if (status in setOf("confirmed", "finalized", "failed", "expired")) {
-                            finishSubmission(transaction, status)
+                        if (outcome != null) {
+                            finishSubmission(transaction, outcome)
                             return@launch
                         }
-                        delay(1_000)
+                        delay(if (++attempts < 12) 1_000 else 5_000)
                     }
                 } finally {
                     checkingSignatures.remove(transaction.signature)
@@ -634,8 +644,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    private fun finishSubmission(transaction: SubmittedTransaction, status: String) {
-        val confirmed = status == "confirmed" || status == "finalized"
+    private fun finishSubmission(transaction: SubmittedTransaction, outcome: SubmissionOutcome) {
+        val confirmed = outcome == SubmissionOutcome.Confirmed
         if (confirmed) transaction.paymentRequestId?.let { paymentInbox.markProposalCreated(transaction.wallet, transaction.family, it) }
         if (confirmed && transaction.action == FamilyAction.Create) {
             val state = _uiState.value
@@ -644,12 +654,14 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (activate) chooseFamily(transaction.wallet, transaction.family)
             else rememberFamily(transaction.wallet, transaction.family)
         }
-        submissions.remove(transaction)
-        if (_uiState.value.address == transaction.wallet) {
-            val message = when (status) {
-                "failed" -> "Devnet rejected the transaction. See ${transaction.signature}."
-                "expired" -> "The transaction expired on Devnet. Prepare it again if you still need it."
-                else -> "Transaction confirmed on Solana Devnet."
+        submissions.finish(transaction, outcome)
+        val state = _uiState.value
+        if (state.address == transaction.wallet && transaction.belongsInActivity(state.family)) {
+            val message = when (outcome) {
+                SubmissionOutcome.Failed -> "Devnet rejected the transaction. See Activity for its signature."
+                SubmissionOutcome.Expired -> "The transaction expired on Devnet. Prepare it again if you still need it."
+                SubmissionOutcome.Confirmed -> if (transaction.proposalIndex == null) "Transaction confirmed on Solana Devnet."
+                    else "Proposal #${transaction.proposalIndex} created. Open Family to see its approval status."
             }
             _uiState.update { it.copy(message = message) }
             refresh()
@@ -913,7 +925,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
-                receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
+                receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 alertsEnabled = false, alertPage = null)
         }
         resolvePendingLink()

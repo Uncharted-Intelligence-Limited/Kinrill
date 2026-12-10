@@ -75,8 +75,9 @@ data class FamilyReceipt(
     val feePayer: String? = null,
     val recipient: String? = null,
     val allowance: String? = null,
+    val submittedAtSeconds: Long? = null,
 ) {
-    fun explorerUrl(): String? = signature.takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
+    fun explorerUrl(): String? = signature.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
         ?.let { "https://explorer.solana.com/tx/$it?cluster=devnet" }
 
     fun paymentShareText(): String? {

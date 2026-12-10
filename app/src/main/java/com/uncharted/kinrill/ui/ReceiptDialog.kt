@@ -46,8 +46,9 @@ internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
                     Text("Recipient wallet", style = MaterialTheme.typography.labelLarge)
                     SelectionContainer { Text(recipient, style = MaterialTheme.typography.bodyMedium) }
                 }
-                receipt.timestampSeconds?.let { timestamp ->
-                    Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(timestamp * 1_000)),
+                (receipt.timestampSeconds ?: receipt.submittedAtSeconds)?.let { timestamp ->
+                    val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(timestamp * 1_000))
+                    Text(if (receipt.timestampSeconds == null) "Submitted $time" else time,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
                 Text("Transaction signature", style = MaterialTheme.typography.labelLarge)

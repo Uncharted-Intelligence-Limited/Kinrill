@@ -647,7 +647,7 @@ class FamilyVaultScreenTest {
         val confirmed = FamilyReceipt("2".repeat(88), "Allowance payment", "Confirmed", -5_500_000.toBigInteger(),
             member = member, recipient = recipient)
         val pending = FamilyReceipt("3".repeat(88), "Submitted payment", "Awaiting confirmation", null)
-        state.value = WalletUiState(address = member, family = "family", receipts = listOf(confirmed), pendingReceipts = listOf(pending))
+        state.value = WalletUiState(address = member, family = "family", receipts = listOf(confirmed), submittedReceipts = listOf(pending))
         openScreen()
 
         compose.onNodeWithText("Allowance payment").performScrollTo().performClick()
@@ -693,7 +693,7 @@ class FamilyVaultScreenTest {
                 FamilyReceipt("two", "Another member's payment", "Confirmed", null, member = "wallet-b"),
                 FamilyReceipt("three", "Your vault deposit", "Confirmed", null, feePayer = "wallet-a"),
             ),
-            pendingReceipts = listOf(FamilyReceipt("four", "Submitted payment", "Awaiting confirmation", null)),
+            submittedReceipts = listOf(FamilyReceipt("four", "Submitted payment", "Awaiting confirmation", null)),
         )
         openScreen()
         compose.onNodeWithText("Activity", substring = false).performClick()
@@ -701,6 +701,27 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Your vault deposit").assertExists()
         compose.onNodeWithText("Submitted payment").assertExists()
         compose.onNodeWithText("Another member's payment").assertDoesNotExist()
+    }
+
+    @Test
+    fun activityKeepsLocalOutcomesAndPrefersTheVerifiedChainReceipt() {
+        val paid = "3".repeat(88)
+        val expired = "4".repeat(88)
+        state.value = WalletUiState(address = "wallet-a", family = "family",
+            receipts = listOf(FamilyReceipt(paid, "Confirmed family payment", "Confirmed", null, feePayer = "wallet-a")),
+            submittedReceipts = listOf(
+                FamilyReceipt(paid, "Submitted payment", "Confirmed", null),
+                FamilyReceipt(expired, "Expired vault deposit", "Expired", null, submittedAtSeconds = 1_800_000_000),
+            ),
+        )
+        openScreen()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Confirmed family payment").assertIsDisplayed()
+        compose.onNodeWithText("Submitted payment").assertDoesNotExist()
+        compose.onNodeWithText("Expired vault deposit").performClick()
+        compose.onNodeWithText("Expired · Solana Devnet").assertIsDisplayed()
+        compose.onNodeWithText(expired).assertIsDisplayed()
+        compose.onNodeWithText("Open Solana Explorer").assertDoesNotExist()
     }
 
     @Test

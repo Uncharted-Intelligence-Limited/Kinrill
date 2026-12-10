@@ -205,7 +205,11 @@ fun FamilyVaultScreen(
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
-    val selectedReceipt = (activity + state.pendingReceipts).firstOrNull { it.signature == selectedReceiptSignature }
+    val activityReceipts = (activity + state.submittedReceipts).distinctBy { it.signature }.sortedWith(
+        compareByDescending<FamilyReceipt> { it.status == "Awaiting confirmation" }
+            .thenByDescending { it.timestampSeconds ?: it.submittedAtSeconds ?: 0L },
+    )
+    val selectedReceipt = activityReceipts.firstOrNull { it.signature == selectedReceiptSignature }
     val budgetDraftAvailable = state.address == budgetDraftWallet && state.family == budgetDraftFamily &&
         (state.family == null || state.admin)
     LaunchedEffect(budgetDraftAvailable) {
@@ -558,8 +562,7 @@ fun FamilyVaultScreen(
                             (state.limits.map { it.member } + activity.mapNotNull { it.member }).distinct().sorted()
                         } else emptyList()
                         val memberFilter = activityMember?.takeIf { state.admin && it in members }
-                        val receipts = (activity + state.pendingReceipts).distinctBy { it.signature }
-                            .filter { memberFilter == null || it.member == memberFilter }
+                        val receipts = activityReceipts.filter { memberFilter == null || it.member == memberFilter }
                         Panel {
                             if (members.isNotEmpty()) {
                                 Text("Filter by member", style = MaterialTheme.typography.titleSmall)
@@ -581,7 +584,7 @@ fun FamilyVaultScreen(
                                     else -> "No confirmed family transactions yet."
                                 })
                             }
-                            if (state.family != null || state.pendingReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
+                            if (state.family != null || state.submittedReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
                         }
                         receipts.forEach { receipt -> ReceiptRow(receipt, state.address) { selectedReceiptSignature = receipt.signature } }
                     }
@@ -992,7 +995,9 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Un
         color = colors.surfaceContainer, shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Text(receipt.title, style = MaterialTheme.typography.titleMedium)
-            Text("${receipt.status} · ${receipt.amount?.let(::usdc) ?: shorten(receipt.signature)}", style = MaterialTheme.typography.bodyMedium)
+            Text("${receipt.status} · ${receipt.amount?.let(::usdc) ?: shorten(receipt.signature)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (receipt.status in setOf("Failed", "Expired")) colors.error else colors.onSurface)
             val details = listOfNotNull(
                 receipt.member?.let { if (it == wallet) "Your wallet" else "Wallet ${shorten(it)}" },
                 receipt.recipient?.let { "To ${shorten(it)}" },

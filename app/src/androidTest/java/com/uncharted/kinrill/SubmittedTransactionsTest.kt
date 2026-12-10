@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
+import com.uncharted.kinrill.data.SubmissionOutcome
 import com.uncharted.kinrill.domain.FamilyAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,8 +36,38 @@ class SubmittedTransactionsTest {
             assertFalse(create.belongsInActivity("existing-family"))
             assertTrue(pay.belongsInActivity("existing-family"))
             assertFalse(pay.belongsInActivity("new-family"))
-            restored.remove(create)
-            assertEquals(listOf(pay), store.list("alice"))
+            restored.finish(create, SubmissionOutcome.Confirmed)
+            assertEquals(listOf(create.copy(outcome = SubmissionOutcome.Confirmed), pay), store.list("alice"))
+            assertEquals("Confirmed", store.list("alice").first().receipt().status)
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun capsCompletedReceiptsWithoutDiscardingWaitingTransactions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "submissions-test-${UUID.randomUUID()}"
+        val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            val store = SubmittedTransactions(preferences)
+            val pending = SubmittedTransaction("pending", "alice", "family", "family", FamilyAction.Pay, 1)
+            store.save(pending)
+            repeat(26) { index ->
+                val proposal = SubmittedTransaction(
+                    "processed-$index", "alice", "family", "family", FamilyAction.Borrow, (index + 2).toLong(),
+                    proposalIndex = "15", submittedAt = 1_800_000_000L,
+                )
+                store.finish(proposal, SubmissionOutcome.Expired)
+            }
+
+            val restored = SubmittedTransactions(context.getSharedPreferences(name, Context.MODE_PRIVATE)).list("alice")
+            assertEquals(25, restored.size)
+            assertEquals(pending, restored.last())
+            val latest = restored.first().receipt()
+            assertEquals("Proposal #15 · Borrow USDC", latest.title)
+            assertEquals("Expired", latest.status)
+            assertEquals(1_800_000_000L, latest.submittedAtSeconds)
         } finally {
             context.deleteSharedPreferences(name)
         }

@@ -79,6 +79,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        controller.setReceiptTrackingActive(true)
+    }
+
+    override fun onStop() {
+        controller.setReceiptTrackingActive(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

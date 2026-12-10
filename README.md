@@ -148,7 +148,9 @@ KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" \
 
 Android's unit tests feed the unsigned transactions accepted by those simulations to the same Kotlin verifier the app runs before wallet signing. To regenerate the Android fixture, add `KINRILL_WALLET_REVIEW_FIXTURE=app/src/test/resources/kamino-wallet-review.tsv` to the command above. Then run `./gradlew :app:testDebugUnitTest`.
 
-After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
+After a wallet returns a transaction signature, Android saves it and keeps checking while Kinrill is in the foreground. Activity shows the submitting wallet its recent confirmed, failed or expired transactions even when the family ledger has not indexed them yet. When the ledger supplies details for the same signature, Activity shows that receipt. A confirmed proposal is identified separately from its eventual execution. An unseen signature is marked expired only after Devnet’s finalized block height passes its validity height.
+
+An emulator check with a local receipt fixture confirmed that a delayed receipt updated on the fourteenth lookup, checks paused while Kinrill was in the background, and the confirmed and expired results survived a force-stop. Activity displayed one receipt after the fixture supplied the corresponding ledger entry.
 
 Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter recent receipts by member or open **View payments** from a member’s allowance. Former members remain selectable when a recent receipt identifies them.
 
