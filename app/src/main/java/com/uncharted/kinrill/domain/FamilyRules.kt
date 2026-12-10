@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.domain
+package com.uncharted.kinrill.domain
 
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -14,6 +14,8 @@ const val UsdcDecimals = 6
 const val SolDecimals = 9
 const val Devnet = "solana:devnet"
 const val DevnetUsdcMint = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+internal const val KinrillLinkScheme = "kinrill"
+internal fun isKinrillLinkScheme(scheme: String?) = scheme == KinrillLinkScheme || scheme == "familyvault"
 private val amountPattern = Regex("[0-9]{1,20}(?:\\.[0-9]+)?")
 private val addressPattern = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 
@@ -97,13 +99,13 @@ data class FamilyLink(val kind: Kind, val address: String, val amount: String? =
             fields["amount"] = requested.trim()
         }
         val query = fields.entries.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, Charsets.UTF_8.name())}" }
-        return "familyvault://${kind.segment}?$query"
+        return "$KinrillLinkScheme://${kind.segment}?$query"
     }
 
     companion object {
         fun decode(value: String): FamilyLink {
             val uri = URI(value.trim())
-            require(uri.scheme == "familyvault" && uri.userInfo == null && uri.port == -1 && uri.path.isNullOrEmpty() && uri.fragment == null) {
+            require(isKinrillLinkScheme(uri.scheme) && uri.userInfo == null && uri.port == -1 && uri.path.isNullOrEmpty() && uri.fragment == null) {
                 "Scan a Kinrill invitation or payment code."
             }
             val kind = Kind.entries.firstOrNull { it.segment == uri.host }

@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.ui
+package com.uncharted.kinrill.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,18 +65,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.uncharted.familyvault.R
-import com.uncharted.familyvault.WalletUiState
-import com.uncharted.familyvault.domain.UsdcDecimals
-import com.uncharted.familyvault.domain.FamilyAction
-import com.uncharted.familyvault.domain.FamilyLink
-import com.uncharted.familyvault.domain.SavingsEarnings
-import com.uncharted.familyvault.domain.SolHistory
-import com.uncharted.familyvault.domain.SpendingPeriod
-import com.uncharted.familyvault.domain.calculateCoverage
-import com.uncharted.familyvault.domain.estimateBorrowInterest
-import com.uncharted.familyvault.domain.estimateCreditScenario
-import com.uncharted.familyvault.domain.formatAmount
+import com.uncharted.kinrill.R
+import com.uncharted.kinrill.WalletUiState
+import com.uncharted.kinrill.domain.UsdcDecimals
+import com.uncharted.kinrill.domain.FamilyAction
+import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.SavingsEarnings
+import com.uncharted.kinrill.domain.SolHistory
+import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.calculateCoverage
+import com.uncharted.kinrill.domain.estimateBorrowInterest
+import com.uncharted.kinrill.domain.estimateCreditScenario
+import com.uncharted.kinrill.domain.formatAmount
 import java.math.BigInteger
 import java.math.BigDecimal
 import java.text.DateFormat

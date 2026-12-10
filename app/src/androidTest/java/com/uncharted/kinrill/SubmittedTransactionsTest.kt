@@ -1,11 +1,11 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.uncharted.familyvault.data.SubmittedTransaction
-import com.uncharted.familyvault.data.SubmittedTransactions
-import com.uncharted.familyvault.domain.FamilyAction
+import com.uncharted.kinrill.data.SubmittedTransaction
+import com.uncharted.kinrill.data.SubmittedTransactions
+import com.uncharted.kinrill.domain.FamilyAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith

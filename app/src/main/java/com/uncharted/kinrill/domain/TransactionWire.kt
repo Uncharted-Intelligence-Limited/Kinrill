@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.domain
+package com.uncharted.kinrill.domain
 
 import com.funkatronics.encoders.Base58
 import java.math.BigInteger

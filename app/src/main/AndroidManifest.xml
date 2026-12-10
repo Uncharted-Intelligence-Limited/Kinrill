@@ -13,14 +13,14 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.FamilyvaultKotlin">
+        android:theme="@style/Theme.Kinrill">
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:label="@string/app_name"
-            android:theme="@style/Theme.FamilyvaultKotlin">
+            android:theme="@style/Theme.Kinrill">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -30,10 +30,12 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="familyvault" android:host="family" />
-                <data android:scheme="familyvault" android:host="member" />
-                <data android:scheme="familyvault" android:host="pay" />
-                <data android:scheme="familyvault" android:host="approval" />
+                <data android:scheme="kinrill" />
+                <data android:scheme="familyvault" />
+                <data android:host="family" />
+                <data android:host="member" />
+                <data android:host="pay" />
+                <data android:host="approval" />
             </intent-filter>
         </activity>
     </application>

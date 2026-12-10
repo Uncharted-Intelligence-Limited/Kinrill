@@ -1,8 +1,8 @@
-package com.uncharted.familyvault.data
+package com.uncharted.kinrill.data
 
-import com.uncharted.familyvault.BuildConfig
-import com.uncharted.familyvault.domain.SolHistory
-import com.uncharted.familyvault.domain.SolPriceSample
+import com.uncharted.kinrill.BuildConfig
+import com.uncharted.kinrill.domain.SolHistory
+import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject

@@ -5,9 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { getBase58Decoder } from '@solana/kit'
+import * as squads from '@sqds/multisig'
+import { PublicKey } from '@solana/web3.js'
 import { reservePayment, verifyApproval } from '../approval.mjs'
+import { connection } from '../chain/transactions.ts'
+import { USDC_MINT } from '../chain/types.ts'
 
-test('changing a payment amount invalidates a member approval signature', async () => {
+test('old and new approval signatures reserve the same payment and bind its amount', async (t) => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const signer = getBase58Decoder().decode(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
   const request = {
@@ -15,9 +19,24 @@ test('changing a payment amount invalidates a member approval signature', async 
     recipient: '11111111111111111111111111111111', amount: '100000',
     expires: String(Math.floor(Date.now() / 1000) + 3600), nonce: 'f2f6dc41-f8e6-4167-9a1d-bf405a5b6ec8',
   }
-  const message = ['FamilyVault payment approval v1', 'solana:devnet', ...Object.values(request)].join('\n')
-  const signature = getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey))
-  await assert.rejects(verifyApproval({ ...request, signature, amount: '1000000' }), /signature could not be verified/)
+  const family = new PublicKey(request.family)
+  const createKey = PublicKey.default
+  const [pubkey, bump] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
+  const [data] = squads.accounts.SpendingLimit.fromArgs({
+    multisig: family, createKey, vaultIndex: 0, mint: new PublicKey(USDC_MINT), amount: 100000, remainingAmount: 100000,
+    lastReset: 0, period: squads.generated.Period.OneTime, bump, members: [new PublicKey(signer)],
+    destinations: [new PublicKey(request.recipient)],
+  }).serialize()
+  t.mock.method(connection, 'getProgramAccounts', async () => [{ pubkey, account: { data } }])
+
+  const verified = []
+  for (const label of ['FamilyVault payment approval v1', 'Kinrill payment approval v1']) {
+    const message = [label, 'solana:devnet', ...Object.values(request)].join('\n')
+    const signature = getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey))
+    verified.push(await verifyApproval({ ...request, signature }))
+    await assert.rejects(verifyApproval({ ...request, signature, amount: '1000000' }), /signature could not be verified/)
+  }
+  assert.deepEqual(verified[0], verified[1])
 })
 
 test('concurrent reviews of a signed request retain a single transaction', async () => {

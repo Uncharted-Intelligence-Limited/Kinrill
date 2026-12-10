@@ -1,7 +1,7 @@
-package com.uncharted.familyvault.data
+package com.uncharted.kinrill.data
 
 import android.content.SharedPreferences
-import com.uncharted.familyvault.domain.FamilyAction
+import com.uncharted.kinrill.domain.FamilyAction
 import org.json.JSONObject
 
 internal data class SubmittedTransaction(

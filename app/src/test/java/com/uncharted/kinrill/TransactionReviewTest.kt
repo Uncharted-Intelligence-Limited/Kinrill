@@ -1,11 +1,11 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
-import com.uncharted.familyvault.domain.FamilyAction
-import com.uncharted.familyvault.domain.MaxTokenAmount
-import com.uncharted.familyvault.domain.SpendingPeriod
-import com.uncharted.familyvault.domain.TransactionIntent
-import com.uncharted.familyvault.domain.TransactionReview
-import com.uncharted.familyvault.domain.verifyWalletTransaction
+import com.uncharted.kinrill.domain.FamilyAction
+import com.uncharted.kinrill.domain.MaxTokenAmount
+import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.TransactionIntent
+import com.uncharted.kinrill.domain.TransactionReview
+import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Test

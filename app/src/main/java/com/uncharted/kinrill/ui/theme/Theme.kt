@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.ui.theme
+package com.uncharted.kinrill.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi

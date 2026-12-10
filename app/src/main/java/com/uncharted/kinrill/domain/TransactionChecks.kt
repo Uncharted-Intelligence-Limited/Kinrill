@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.domain
+package com.uncharted.kinrill.domain
 
 import com.solana.publickey.ProgramDerivedAddress
 import com.solana.publickey.SolanaPublicKey

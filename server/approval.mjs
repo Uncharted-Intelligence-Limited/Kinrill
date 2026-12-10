@@ -30,12 +30,18 @@ export async function verifyApproval(payload) {
   }
   const now = Math.floor(Date.now() / 1000)
   if (Number(expires) <= now || Number(expires) > now + 86_400) throw new Error('The approval request expired or has an invalid expiry.')
-  const message = ['FamilyVault payment approval v1', 'solana:devnet', family, requester, recipient, amount, expires, nonce].join('\n')
+  const paymentFields = ['solana:devnet', family, requester, recipient, amount, expires, nonce].join('\n')
+  const legacyMessage = `FamilyVault payment approval v1\n${paymentFields}`
+  const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
   const key = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), owners[1].toBuffer()]), format: 'der', type: 'spki' })
-  if (!verify(null, Buffer.from(message), key, getBase58Encoder().encode(signature))) throw new Error('The request wallet signature could not be verified.')
+  const signatureBytes = getBase58Encoder().encode(signature)
+  if (![kinrillMessage, legacyMessage].some((message) => verify(null, Buffer.from(message), key, signatureBytes))) {
+    throw new Error('The request wallet signature could not be verified.')
+  }
   const limits = await readLimits(owners[0])
   if (!limits.some((limit) => limit.member === requester)) throw new Error('The sender no longer has an active family allowance.')
-  return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(message).digest('hex') }
+  // Both signature formats must reserve the same proposal, including in existing approval databases.
+  return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex') }
 }
 
 export async function reservePayment(approval, { wallet, build, finalizedBlockHeight, refresh }) {

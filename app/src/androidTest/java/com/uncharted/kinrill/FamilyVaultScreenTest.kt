@@ -1,4 +1,4 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
@@ -10,15 +10,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.uncharted.familyvault.data.MarketPrices
-import com.uncharted.familyvault.domain.FamilyLink
-import com.uncharted.familyvault.domain.FamilyAction
-import com.uncharted.familyvault.domain.FamilyReceipt
-import com.uncharted.familyvault.domain.SavingsEarnings
-import com.uncharted.familyvault.domain.SolHistory
-import com.uncharted.familyvault.domain.SolPriceSample
-import com.uncharted.familyvault.ui.FamilyVaultScreen
-import com.uncharted.familyvault.ui.theme.FamilyVaultTheme
+import com.uncharted.kinrill.data.MarketPrices
+import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.FamilyAction
+import com.uncharted.kinrill.domain.FamilyReceipt
+import com.uncharted.kinrill.domain.SavingsEarnings
+import com.uncharted.kinrill.domain.SolHistory
+import com.uncharted.kinrill.domain.SolPriceSample
+import com.uncharted.kinrill.ui.FamilyVaultScreen
+import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Rule

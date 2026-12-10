@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.data
+package com.uncharted.kinrill.data
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -20,9 +20,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.uncharted.familyvault.MainActivity
-import com.uncharted.familyvault.domain.FamilyLink
-import com.uncharted.familyvault.domain.calculateCoverage
+import com.uncharted.kinrill.MainActivity
+import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.calculateCoverage
 import kotlinx.coroutines.CancellationException
 import java.math.BigInteger
 import java.util.concurrent.TimeUnit

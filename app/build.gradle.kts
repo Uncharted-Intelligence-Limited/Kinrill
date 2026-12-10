@@ -3,21 +3,25 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val familyVaultApi = providers.gradleProperty("familyVaultApi").orElse("http://10.0.2.2:47918")
-val familyVaultIdentity = providers.gradleProperty("familyVaultIdentity").orElse("https://familyvault.local")
+val kinrillApi = providers.gradleProperty("kinrillApi")
+    .orElse(providers.gradleProperty("familyVaultApi"))
+    .orElse("http://10.0.2.2:47918")
+val kinrillIdentity = providers.gradleProperty("kinrillIdentity")
+    .orElse(providers.gradleProperty("familyVaultIdentity"))
+    .orElse("https://kinrill.local")
 
 android {
-    namespace = "com.uncharted.familyvault"
+    namespace = "com.uncharted.kinrill"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.uncharted.familyvault"
+        applicationId = "com.uncharted.kinrill"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "API_URL", "\"${familyVaultApi.get()}\"")
-        buildConfigField("String", "IDENTITY_URL", "\"${familyVaultIdentity.get()}\"")
+        buildConfigField("String", "API_URL", "\"${kinrillApi.get()}\"")
+        buildConfigField("String", "IDENTITY_URL", "\"${kinrillIdentity.get()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

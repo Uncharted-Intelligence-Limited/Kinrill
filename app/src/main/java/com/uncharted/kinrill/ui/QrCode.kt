@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.ui
+package com.uncharted.kinrill.ui
 
 import android.content.Intent
 import android.graphics.Bitmap

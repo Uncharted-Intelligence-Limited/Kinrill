@@ -26,7 +26,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 node --test server/test/*.test.mjs
 ```
 
-The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `familyVaultApi` to the HTTPS API URL and `familyVaultIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
+The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
 
 ## How Solana Mobile is used
 

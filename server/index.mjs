@@ -24,7 +24,7 @@ function json(response, status, data, cache = 'no-store') {
 createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname
   if (path === '/health' && request.method === 'GET') {
-    return json(response, 200, { service: 'familyvault', network: 'devnet' })
+    return json(response, 200, { service: 'kinrill', network: 'devnet' })
   }
   if (path === '/api/quotes' && request.method === 'GET') {
     try {

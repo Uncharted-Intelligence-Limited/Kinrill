@@ -1,7 +1,7 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
-import com.uncharted.familyvault.domain.estimateBorrowInterest
-import com.uncharted.familyvault.domain.estimateCreditScenario
+import com.uncharted.kinrill.domain.estimateBorrowInterest
+import com.uncharted.kinrill.domain.estimateCreditScenario
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

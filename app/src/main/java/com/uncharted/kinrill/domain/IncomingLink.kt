@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.domain
+package com.uncharted.kinrill.domain
 
 import java.net.URI
 
@@ -25,7 +25,7 @@ internal sealed interface IncomingLink {
             require(raw.length <= 1600) { "This Kinrill link is too long." }
             val value = raw.trim()
             val uri = runCatching { URI(value) }.getOrElse { throw IllegalArgumentException("This Kinrill code is invalid.") }
-            require(uri.scheme == "familyvault") { "Open a Kinrill invitation or payment code." }
+            require(isKinrillLinkScheme(uri.scheme)) { "Open a Kinrill invitation or payment code." }
             return if (uri.host == "approval") Approval(PaymentApproval.parse(value))
             else Code(FamilyLink.decode(value))
         }

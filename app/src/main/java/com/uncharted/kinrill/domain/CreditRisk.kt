@@ -1,4 +1,4 @@
-package com.uncharted.familyvault.domain
+package com.uncharted.kinrill.domain
 
 import java.math.BigDecimal
 import java.math.BigInteger

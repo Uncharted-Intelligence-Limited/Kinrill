@@ -1,11 +1,11 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
-import com.uncharted.familyvault.domain.FamilyLink
-import com.uncharted.familyvault.domain.SpendingLimit
-import com.uncharted.familyvault.domain.SpendingPeriod
-import com.uncharted.familyvault.domain.calculateCoverage
-import com.uncharted.familyvault.domain.formatAmount
-import com.uncharted.familyvault.domain.parseAmount
+import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.SpendingLimit
+import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.calculateCoverage
+import com.uncharted.kinrill.domain.formatAmount
+import com.uncharted.kinrill.domain.parseAmount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows

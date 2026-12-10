@@ -1,4 +1,4 @@
-package com.uncharted.familyvault
+package com.uncharted.kinrill
 
 import android.Manifest
 import android.content.Intent
@@ -16,8 +16,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import com.uncharted.familyvault.ui.FamilyVaultScreen
-import com.uncharted.familyvault.ui.theme.FamilyVaultTheme
+import com.uncharted.kinrill.ui.FamilyVaultScreen
+import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogs
 
 class MainActivity : ComponentActivity() {
