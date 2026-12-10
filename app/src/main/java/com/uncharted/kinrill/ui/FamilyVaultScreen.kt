@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -161,6 +162,7 @@ fun FamilyVaultScreen(
     var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
@@ -178,6 +180,7 @@ fun FamilyVaultScreen(
     val selectedPayment = state.paymentRequests.firstOrNull { state.admin && it.id == selectedPaymentRequestId && it.approval.family == state.family }
     val selectedSentRequest = state.sentPaymentRequests.firstOrNull { it.id == selectedSentRequestId }
     val ownAllowances = state.limits.filter { it.member == state.address }
+    val visibleAllowances = if (state.admin) state.limits else ownAllowances
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
@@ -498,11 +501,16 @@ fun FamilyVaultScreen(
                                 Text("Manage administrators")
                             }
                         }
-                        (if (state.admin) state.limits else ownAllowances).forEach { limit ->
+                        visibleAllowances.forEach { limit ->
                             Panel {
                                 Metric(if (state.admin) shorten(limit.member) else "Available allowance", usdc(limit.available(state.chainTime)))
-                                Text(allowancePeriod(limit.amount, limit.period), color = colors.onSurfaceVariant)
-                                Text("${limit.recipients.size} approved recipients", style = MaterialTheme.typography.bodySmall)
+                                AllowanceUsage(limit, state.chainTime)
+                                if (limit.recipients.isEmpty()) {
+                                    Text("No approved recipients in Kinrill", style = MaterialTheme.typography.bodySmall)
+                                } else TextButton(onClick = { recipientListAllowance = limit.address }) {
+                                    val count = limit.recipients.size
+                                    Text(if (count == 1) "1 approved recipient" else "$count approved recipients")
+                                }
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View payments") }
                                     TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
@@ -559,6 +567,26 @@ fun FamilyVaultScreen(
         }
     }
 
+    visibleAllowances.firstOrNull { it.address == recipientListAllowance }?.let { allowance ->
+        AlertDialog(
+            onDismissRequest = { recipientListAllowance = null },
+            title = { Text("Approved recipients") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    allowance.recipients.sorted().forEach { recipient ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SelectionContainer { Text(recipient, style = MaterialTheme.typography.bodyMedium) }
+                            if (!state.admin) TextButton(onClick = {
+                                recipientListAllowance = null
+                                openAction(FamilyAction.Pay, address = recipient)
+                            }) { Text("Pay this wallet") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { recipientListAllowance = null }) { Text("Done") } },
+        )
+    }
     if (reserveScenario && state.admin) {
         LaunchedEffect(Unit) { onReserveLiquidity() }
         ReserveScenarioDialog(state, onRefreshLiquidity = onReserveLiquidity) { reserveScenario = false }
@@ -821,14 +849,15 @@ private fun MemberHome(
                             Text(local?.let { "≈ ${referenceMoneyFormatter(currencyCode).format(it)} $currencyCode$freshness" }
                                 ?: "$currencyCode reference price unavailable", style = MaterialTheme.typography.bodyMedium)
                         }
-                        Text(allowancePeriod(limit.amount, limit.period), style = MaterialTheme.typography.bodyMedium)
-                        Text("${limit.recipients.size} approved recipients", style = MaterialTheme.typography.labelMedium)
+                        AllowanceUsage(limit, chainTime, color = lime, trackColor = softWhite.copy(alpha = 0.24f))
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onScan, colors = ButtonDefaults.buttonColors(containerColor = lime, contentColor = forest)) {
                             Text("Scan to pay")
                         }
                         FilledTonalButton(onClick = onRequest) { Text("Request payment") }
+                        OutlinedButton(onClick = onOpenFamily,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = softWhite)) { Text("Allowance details") }
                     }
                 }
             }
@@ -851,8 +880,25 @@ private fun MemberHome(
     }
 }
 
-private fun allowancePeriod(amount: BigInteger, period: SpendingPeriod): String =
-    if (period == SpendingPeriod.OneTime) "${usdc(amount)} one-time allowance" else "${usdc(amount)} per ${period.label.lowercase()}"
+@Composable
+private fun AllowanceUsage(
+    limit: SpendingLimit, chainTime: Long,
+    color: Color = MaterialTheme.colorScheme.primary, trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+) {
+    val used = (limit.amount - limit.available(chainTime)).coerceIn(BigInteger.ZERO, limit.amount)
+    val fraction = if (limit.amount.signum() > 0) (used.toDouble() / limit.amount.toDouble()).toFloat() else 0f
+    val refill = limit.nextRefill(chainTime)
+    val timing = when {
+        limit.period == SpendingPeriod.OneTime -> "One-time allowance"
+        refill != null -> "Next refill · ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(refill * 1_000))}"
+        else -> "Refills every ${limit.period.label.lowercase()}"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("${formatAmount(used)} of ${usdc(limit.amount)} used", style = MaterialTheme.typography.bodyMedium)
+        LinearProgressIndicator(progress = { fraction }, color = color, trackColor = trackColor, modifier = Modifier.fillMaxWidth())
+        Text(timing, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 @Composable
 private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?) {

@@ -645,6 +645,30 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun memberCanSeePeriodUsageAndPayAnApprovedWallet() {
+        val wallet = "member"
+        val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val lastReset = 1_800_000_000L
+        val limit = SpendingLimit("limit", wallet, setOf(recipient), 300_000_000.toBigInteger(),
+            172_000_000.toBigInteger(), SpendingPeriod.Day, lastReset)
+        state.value = WalletUiState(address = wallet, family = "family", limits = listOf(limit), chainTime = lastReset + 86_400)
+        openScreen()
+
+        compose.onNodeWithText("128.00 of 300.00 USDC used").assertIsDisplayed()
+        compose.onNodeWithText("Next refill", substring = true).assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(chainTime = lastReset + 86_401) }
+        compose.onNodeWithText("0.00 of 300.00 USDC used").assertIsDisplayed()
+
+        compose.onNodeWithText("Allowance details").performScrollTo().performClick()
+        compose.onNodeWithText("1 approved recipient").performScrollTo().performClick()
+        compose.onNodeWithText(recipient).assertIsDisplayed()
+        compose.onNodeWithText("Pay this wallet").performClick()
+        compose.onNodeWithText("Amount in USDC").performTextInput("12.50")
+        compose.onNodeWithText("Review").performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Pay to mapOf("amount" to "12.50", "recipient" to recipient), review) }
+    }
+
+    @Test
     fun membersCanChooseALocalReferenceCurrencyWithoutChangingTheirAllowance() {
         val wallet = "member-a"
         val limit = SpendingLimit("limit", wallet, emptySet(), BigInteger.valueOf(300_000_000),

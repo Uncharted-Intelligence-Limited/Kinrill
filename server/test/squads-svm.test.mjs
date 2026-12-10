@@ -43,7 +43,7 @@ const other = fixtureKey(30, 31, 32, 33, 34, 35, 36, 37, 38)
 const familyKey = new PublicKey(new Uint8Array(32).fill(55))
 const limitKey = new PublicKey(new Uint8Array(32).fill(66))
 const [family, familyBump] = squads.getMultisigPda({ createKey: familyKey })
-const [limit, limitBump] = squads.getSpendingLimitPda({ multisigPda: family, createKey: limitKey })
+const [limit] = squads.getSpendingLimitPda({ multisigPda: family, createKey: limitKey })
 const vault = getVault(family, 'spending')
 const vaultToken = getUsdcAccount(vault)
 const merchantToken = getUsdcAccount(merchant)
@@ -56,12 +56,16 @@ function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), funding)
   })
 }
 
-function seedAllowance(runtime, { remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day, holder = member } = {}) {
+function seedAllowance(runtime, {
+  createKey = limitKey, remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day, holder = member,
+} = {}) {
+  const [account, bump] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
   const [data] = squads.accounts.SpendingLimit.fromArgs({
-    multisig: family, createKey: limitKey, vaultIndex: 0, mint: usdc, amount: periodAmount,
-    remainingAmount, lastReset, period, bump: limitBump, members: [holder], destinations: [merchant],
+    multisig: family, createKey, vaultIndex: 0, mint: usdc, amount: periodAmount,
+    remainingAmount, lastReset, period, bump, members: [holder], destinations: [merchant],
   }).serialize()
-  putAccount(runtime, limit, program, data)
+  putAccount(runtime, account, program, data)
+  return account
 }
 
 function seedFamily(runtime) {
@@ -305,8 +309,9 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     seedFamily(runtime)
     stubChainView(caseTest, runtime)
     const limitDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.spendingLimitDiscriminator))
+    const accounts = [limit]
     caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
-      config.filters[0].memcmp.bytes === limitDiscriminator ? [{ pubkey: limit, account: accountInfo(runtime, limit) }] : [])
+      config.filters[0].memcmp.bytes === limitDiscriminator ? accounts.map((pubkey) => ({ pubkey, account: accountInfo(runtime, pubkey) })) : [])
     caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) => accountInfo(runtime, key)))
     caseTest.mock.method(connection, 'getGenesisHash', async () => 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG')
     caseTest.mock.method(connection, 'getLatestBlockhashAndContext', async () => ({
@@ -347,6 +352,25 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const result = succeeds(simulate(runtime, owner, plan.instructions))
       assert.ok(!post(result, limit) || post(result, limit).lamports === 0n)
       assert.equal(remaining(post(result, newLimit)), 400_000n)
+    })
+
+    await caseTest.test('uses one eligible allowance that can cover the complete payment', async (paymentTest) => {
+      seedAllowance(runtime, { remainingAmount: 100_000n })
+      const alternate = seedAllowance(runtime, { createKey: new PublicKey(new Uint8Array(32).fill(67)), remainingAmount: 300_000n })
+      accounts.push(alternate)
+      paymentTest.after(() => {
+        accounts.pop()
+        seedAllowance(runtime)
+      })
+      const prepared = await prepareFamilyAction({ ...request, amount: '200000' })
+      const tx = VersionedTransaction.deserialize(Buffer.from(prepared.transaction, 'base64'))
+      const plan = TransactionMessage.decompile(tx.message)
+      assert.equal(plan.instructions.at(-1).keys[2].pubkey.toBase58(), alternate.toBase58())
+      assert.equal(prepared.remainingAfter, '100000')
+      const result = succeeds(simulate(runtime, member, plan.instructions))
+      assert.equal(remaining(post(result, alternate)), 100_000n)
+      assert.equal(remaining(runtime.getAccount(address(limit.toBase58()))), 100_000n)
+      await assert.rejects(prepareFamilyAction({ ...request, amount: '350000' }), /Devnet rejected.*spending limit/i)
     })
 
     await caseTest.test('checks finalized status for the exact signed request through proposal execution', async (requestTest) => {

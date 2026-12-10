@@ -53,6 +53,14 @@ data class SpendingLimit(
     fun available(chainTime: Long): BigInteger =
         if (period.seconds?.let { chainTime - lastReset > it } == true) amount else remaining
 
+    fun nextRefill(chainTime: Long): Long? {
+        val seconds = period.seconds ?: return null
+        if (chainTime <= 0 || lastReset <= 0) return null
+        val elapsed = chainTime - lastReset
+        val periodsPassed = if (elapsed > seconds) elapsed / seconds else 0L
+        return lastReset + (periodsPassed + 1) * seconds + 1
+    }
+
     fun paymentError(wallet: String, destination: String, requested: BigInteger, balance: BigInteger, chainTime: Long): String? =
         when {
             wallet != member -> "This wallet has no allowance."

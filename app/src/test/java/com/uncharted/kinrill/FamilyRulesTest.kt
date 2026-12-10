@@ -60,6 +60,11 @@ class FamilyRulesTest {
         val limit = SpendingLimit(wallet, wallet, setOf(recipient), "200000".toBigInteger(), "100000".toBigInteger(), SpendingPeriod.Month, 100)
         assertEquals("100000", limit.available(2_592_100).toString())
         assertEquals("200000", limit.available(2_592_101).toString())
+        assertEquals(2_592_101L, limit.nextRefill(2_592_100))
+        assertEquals(5_184_101L, limit.nextRefill(2_592_101))
+        assertEquals(7_776_101L, limit.nextRefill(5_184_100))
+        assertNull(limit.nextRefill(0))
+        assertNull(limit.copy(period = SpendingPeriod.OneTime).nextRefill(2_592_101))
         assertEquals("This exceeds your remaining allowance.", limit.paymentError(wallet, recipient, "120000".toBigInteger(), "150000".toBigInteger(), 100))
         assertEquals("The spending vault needs more USDC.", limit.paymentError(wallet, recipient, "120000".toBigInteger(), "80000".toBigInteger(), 2_592_101))
     }

@@ -71,6 +71,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 
 Editing an allowance starts from its current amount, period and recipients. Kinrill checks the original allowance address before preparing the replacement. When approved and executed, the replacement starts with the full configured amount.
 
+Home and Family display the amount used and the next refill time from the Squads period and Devnet clock. Members can open the approved wallet list in Family and start a payment to a listed address. If more than one allowance covers that recipient, Kinrill selects a single allowance that can cover the whole amount and simulates the payment before wallet review.
+
 Manage administrators in Family to add or remove a wallet and review changes to the required approvals. Squads applies the current threshold to the change itself. When a removal leaves fewer administrators than the current threshold, the same proposal sets the threshold to the number of remaining administrators. Spending allowances have their own revoke action. Earlier proposals awaiting votes become stale when the configuration changes, while previously approved vault transfers can still be executed or cancelled.
 
 Pending transfers show the native SOL or Circle USDC amount and the receiving address. For USDC, Kinrill verifies the receiving wallet from the associated account creation or the confirmed associated token account. When the recipient wallet cannot be established, the proposal displays its destination token account. These details also appear in the approval and execution reviews.

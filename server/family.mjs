@@ -288,10 +288,12 @@ async function prepareAction(action, trackedRequestId) {
 async function prepareAllowancePayment(action, payer, multisig) {
   const amount = units(action.amount)
   const recipient = key(action.recipient)
+  const destination = recipient.toBase58()
   const snapshot = await readFamily(multisig)
   const allowances = snapshot.limits.filter(({ member }) => member === payer.toBase58())
   if (!allowances.length) throw new Error('No active allowance for this wallet.')
-  const approved = allowances.find(({ destinations }) => destinations.includes(recipient.toBase58()))
+  const matching = allowances.filter(({ destinations }) => destinations.includes(destination))
+  const approved = matching.find((entry) => availableAllowance(entry, snapshot.chainTime) >= amount) ?? matching[0]
   const limit = approved ?? allowances.find(({ destinations }) => destinations.length > 0)
   if (!limit) throw new Error('This wallet is outside the approved recipients.')
 
@@ -306,9 +308,12 @@ async function prepareAllowancePayment(action, payer, multisig) {
   }
   // Only a matching explicit allowance may be returned, even if the index changed during simulation.
   if (!approved) throw new Error('The approved recipients changed. Refresh the family and try again.')
-  const seconds = periods[limit.period]
-  const reset = snapshot.chainTime !== null && seconds !== null && snapshot.chainTime - limit.lastReset > seconds
-  const available = reset ? limit.amount : limit.remaining
+  const available = availableAllowance(limit, snapshot.chainTime)
   const remainingAfter = snapshot.chainTime !== null && available >= amount ? String(available - amount) : undefined
   return { ...prepared, family: multisig.toBase58(), action: action.kind, remainingAfter }
+}
+
+function availableAllowance(limit, chainTime) {
+  const seconds = periods[limit.period]
+  return chainTime !== null && seconds !== null && chainTime - limit.lastReset > seconds ? limit.amount : limit.remaining
 }
