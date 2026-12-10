@@ -64,7 +64,7 @@ data class SpendingLimit(
         }
 }
 
-data class BudgetCoverage(val netUsd: BigDecimal?, val months: BigDecimal?, val spendingGap: BigInteger)
+data class BudgetCoverage(val netValue: BigDecimal?, val months: BigDecimal?, val spendingGap: BigInteger)
 
 fun calculateCoverage(
     holdings: Map<String, BigDecimal>,
@@ -81,8 +81,8 @@ fun calculateCoverage(
     }
     val gross = active.entries.fold(BigDecimal.ZERO) { total, (asset, units) -> total + units * prices.getValue(asset) }
     val net = gross - debt.toBigDecimal(UsdcDecimals) * (stable ?: BigDecimal.ZERO)
-    val monthlyUsd = stable?.times(monthlyBudget.toBigDecimal(UsdcDecimals))
-    val months = monthlyUsd?.takeIf { it.signum() > 0 }?.let { net.max(BigDecimal.ZERO).divide(it, 2, RoundingMode.HALF_UP) }
+    val monthlyValue = stable?.times(monthlyBudget.toBigDecimal(UsdcDecimals))
+    val months = monthlyValue?.takeIf { it.signum() > 0 }?.let { net.max(BigDecimal.ZERO).divide(it, 2, RoundingMode.HALF_UP) }
     return BudgetCoverage(net, months, gap)
 }
 

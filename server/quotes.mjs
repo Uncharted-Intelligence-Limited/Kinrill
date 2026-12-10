@@ -1,4 +1,12 @@
 const COINS = { solana: 'SOL', seeker: 'SKR', 'usd-coin': 'USDC' }
+// Fiat codes supported by CoinGecko's Simple Price endpoint.
+const FIAT = [
+  'aed', 'amd', 'aoa', 'ars', 'aud', 'azn', 'bam', 'bdt', 'bgn', 'bhd', 'bmd', 'bob', 'brl', 'cad', 'chf', 'clp',
+  'cny', 'cop', 'crc', 'czk', 'dkk', 'dop', 'egp', 'etb', 'eur', 'gbp', 'gel', 'ghs', 'gtq', 'hkd', 'hnl', 'huf',
+  'idr', 'ils', 'inr', 'isk', 'jmd', 'jod', 'jpy', 'kes', 'khr', 'krw', 'kwd', 'kzt', 'lbp', 'lkr', 'mad', 'mdl',
+  'mga', 'mmk', 'mxn', 'myr', 'ngn', 'nok', 'nzd', 'pen', 'pgk', 'php', 'pkr', 'pln', 'ron', 'rub', 'sar', 'sek',
+  'sgd', 'svc', 'thb', 'try', 'twd', 'uah', 'ugx', 'uyu', 'uzs', 'vef', 'vnd', 'xaf', 'xof', 'zar', 'zmw',
+]
 const CACHE_FRESH_MS = 60_000
 const CACHE_STALE_MS = 15 * 60_000
 const HOUR = 60 * 60_000
@@ -42,7 +50,7 @@ export function createQuoteService({ now = Date.now, ...options } = {}) {
   const get = coinGeckoClient(options)
   return cachedMarketData(async () => {
     const data = await get('/api/v3/simple/price', {
-      ids: Object.keys(COINS).join(','), vs_currencies: 'usd',
+      ids: Object.keys(COINS).join(','), vs_currencies: ['usd', ...FIAT].join(','), precision: 'full',
       include_24hr_change: 'true', include_last_updated_at: 'true',
     })
     const quotes = []
@@ -50,10 +58,13 @@ export function createQuoteService({ now = Date.now, ...options } = {}) {
       const coin = data[id]
       const updatedAt = coin?.last_updated_at * 1000
       if (!Number.isFinite(coin?.usd) || coin.usd <= 0 || !Number.isFinite(updatedAt) || updatedAt <= 0) continue
+      const fiat = Object.fromEntries(FIAT.filter((code) => Number.isFinite(coin[code]) && coin[code] > 0)
+        .map((code) => [code.toUpperCase(), coin[code]]))
       quotes.push({
         asset,
         usd: coin.usd,
         updatedAt,
+        fiat,
         change24h: Number.isFinite(coin.usd_24h_change) ? coin.usd_24h_change : undefined,
       })
     }

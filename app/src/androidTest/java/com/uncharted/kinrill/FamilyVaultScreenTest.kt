@@ -434,6 +434,24 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Risk-adjusted LTV after shock", substring = true).assertExists()
     }
 
+    @Test
+    fun membersCanChooseALocalReferenceCurrencyWithoutChangingTheirAllowance() {
+        val wallet = "member-a"
+        val limit = SpendingLimit("limit", wallet, emptySet(), BigInteger.valueOf(300_000_000),
+            BigInteger.valueOf(172_000_000), SpendingPeriod.Month, 1_800_000_000)
+        state.value = WalletUiState(address = wallet, family = "family", chainTime = 1_800_086_400,
+            limits = listOf(limit), priceSnapshot = MarketPrices(mapOf("USDC" to "0.99".toBigDecimal()), 1, false,
+                mapOf("EUR" to mapOf("USDC" to "0.90".toBigDecimal()))))
+        openScreen()
+        compose.onNodeWithText("172.00 USDC").assertIsDisplayed()
+        compose.onNodeWithText("Currency · USD").performScrollTo().performClick()
+        compose.onNodeWithText("Search currencies").performTextInput("EUR")
+        compose.onNodeWithText("Euro").performClick()
+        compose.onNodeWithText("≈ €154.80 EUR").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("172.00 USDC").assertIsDisplayed()
+        compose.onNodeWithText("Currency · EUR").performScrollTo().assertIsDisplayed()
+    }
+
     private fun openScreen() {
         compose.setContent {
             FamilyVaultTheme {
@@ -444,7 +462,7 @@ class FamilyVaultScreenTest {
                     onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
-                    onDismissApprovals = {}, onAlerts = {},
+                    onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
                 )
             }
         }

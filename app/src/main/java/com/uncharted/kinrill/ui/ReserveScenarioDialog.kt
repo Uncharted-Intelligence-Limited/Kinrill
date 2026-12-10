@@ -24,12 +24,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
+import com.uncharted.kinrill.data.referenceMoneyFormatter
 import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.UsdcDecimals
@@ -38,8 +38,6 @@ import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.simulateReserve
 import java.math.BigDecimal
 import java.math.BigInteger
-import java.text.NumberFormat
-import java.util.Locale
 import kotlin.math.roundToInt
 
 internal fun WalletUiState.reserveHoldings(): Map<String, BigDecimal> = mapOf(
@@ -52,10 +50,11 @@ internal fun WalletUiState.reserveHoldings(): Map<String, BigDecimal> = mapOf(
 @Composable
 internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val prices = state.priceSnapshot?.prices.orEmpty()
-    val uri = LocalUriHandler.current
-    val currency = remember { NumberFormat.getCurrencyInstance(Locale.US) }
-    val priceFormat = remember { NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 6 } }
+    val code = state.referenceCurrency
+    val quote = state.priceSnapshot
+    val prices = quote?.forCurrency(code).orEmpty()
+    val currency = remember(code) { referenceMoneyFormatter(code) }
+    val priceFormat = remember(code) { referenceMoneyFormatter(code, tokenPrice = true) }
     val holdings = state.reserveHoldings()
     val initialSol = if (state.liquidSol != null && state.collateral != null) holdings.getValue("SOL").stripTrailingZeros().toPlainString() else ""
     val initialUsdc = if (state.spending != null && state.savingsSupplied != null) holdings.getValue("USDC").stripTrailingZeros().toPlainString() else ""
@@ -87,8 +86,6 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) 
             "SKR" to skrPriceChange.value.roundToInt(),
         ))
     }
-    val quote = state.priceSnapshot
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Reserve scenario") },
@@ -98,8 +95,8 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) 
                 result.getOrNull()?.let { (portfolio, scenario) ->
                     Panel {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Metric("At quoted prices", scenario.reference.netUsd?.let(currency::format) ?: "—", Modifier.weight(1f))
-                            Metric("After price change", scenario.projected.netUsd?.let(currency::format) ?: "—", Modifier.weight(1f))
+                            Metric("At quoted prices", scenario.reference.netValue?.let(currency::format) ?: "—", Modifier.weight(1f))
+                            Metric("After price change", scenario.projected.netValue?.let(currency::format) ?: "—", Modifier.weight(1f))
                         }
                         scenario.projected.months?.let { Text("${it.toPlainString()} months of reserve coverage") }
                         Text("${formatAmount(portfolio.spendableUsdc)} USDC ready to spend")
@@ -138,15 +135,16 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) 
                 }
                 result.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
                 val status = when {
-                    quote == null || (scenario != null && scenario.projected.netUsd == null) -> "Required reference prices unavailable"
-                    quote.stale -> "Stale mainnet reference prices"
-                    else -> "Mainnet reference prices"
+                    quote == null || prices.isEmpty() || (scenario != null && scenario.projected.netValue == null) ->
+                        "Required $code reference prices unavailable"
+                    quote.stale -> "Saved mainnet prices · $code"
+                    else -> "Mainnet reference prices · $code"
                 }
                 Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Text("Scenario only. Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         },
-        dismissButton = { TextButton(onClick = { uri.openUri("https://www.coingecko.com") }) { Text("Price data by Coingecko") } },
+        dismissButton = { CoinGeckoAttribution() },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
 }

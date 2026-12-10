@@ -1,5 +1,6 @@
 package com.uncharted.kinrill
 
+import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SpendingLimit
@@ -52,9 +53,9 @@ class FamilyRulesTest {
         val holdings = mapOf("SOL" to "5".toBigDecimal(), "USDC" to "100".toBigDecimal())
         val prices = mapOf("SOL" to "100".toBigDecimal(), "USDC" to "1".toBigDecimal())
         val coverage = calculateCoverage(holdings, prices, "20000000".toBigInteger(), "100000000".toBigInteger(), "300000000".toBigInteger())
-        assertEquals("580", coverage.netUsd?.stripTrailingZeros()?.toPlainString())
+        assertEquals("580", coverage.netValue?.stripTrailingZeros()?.toPlainString())
         assertEquals("200000000", coverage.spendingGap.toString())
-        assertNull(calculateCoverage(holdings, emptyMap(), "0".toBigInteger(), "0".toBigInteger(), "0".toBigInteger()).netUsd)
+        assertNull(calculateCoverage(holdings, emptyMap(), "0".toBigInteger(), "0".toBigInteger(), "0".toBigInteger()).netValue)
     }
 
     @Test
@@ -65,15 +66,27 @@ class FamilyRulesTest {
         )
         val prices = mapOf("SOL" to "100".toBigDecimal(), "SKR" to "0.02".toBigDecimal(), "USDC" to "1".toBigDecimal())
         val scenario = simulateReserve(portfolio, prices, mapOf("SOL" to -30, "SKR" to -50))
-        assertEquals("700", scenario.reference.netUsd?.stripTrailingZeros()?.toPlainString())
+        assertEquals("700", scenario.reference.netValue?.stripTrailingZeros()?.toPlainString())
         assertEquals("2.33", scenario.reference.months?.toPlainString())
-        assertEquals("500", scenario.projected.netUsd?.stripTrailingZeros()?.toPlainString())
+        assertEquals("500", scenario.projected.netValue?.stripTrailingZeros()?.toPlainString())
         assertEquals("1.67", scenario.projected.months?.toPlainString())
         assertEquals(BigInteger.valueOf(200_000_000), scenario.projected.spendingGap)
         val missing = simulateReserve(portfolio, prices - "SKR", emptyMap())
-        assertNull(missing.projected.netUsd)
+        assertNull(missing.projected.netValue)
         assertNull(missing.projected.months)
         assertEquals(scenario.projected.spendingGap, missing.projected.spendingGap)
+    }
+
+    @Test
+    fun localReferencesUseTheUsdcQuoteAndLeaveMissingPricesUnknown() {
+        val prices = MarketPrices(prices = mapOf("USDC" to "0.97".toBigDecimal()), asOf = 1, stale = false,
+            fiatPrices = mapOf("EUR" to mapOf("USDC" to "0.873".toBigDecimal())))
+        val amount = parseAmount("100", 6)
+        assertEquals("87.3", prices.valueOfUsdc(amount, "EUR")?.stripTrailingZeros()?.toPlainString())
+        assertEquals("90", prices.displayUsdIn("100".toBigDecimal(), "EUR")?.stripTrailingZeros()?.toPlainString())
+        assertEquals(0, prices.valueOfUsdc(BigInteger.ZERO, "EUR")?.signum())
+        assertNull(prices.valueOfUsdc(amount, "HKD"))
+        assertNull(prices.displayUsdIn("100".toBigDecimal(), "HKD"))
     }
 
     @Test

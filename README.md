@@ -75,7 +75,7 @@ Administrators have the family dashboard, Earn, Credit, Family and Activity. An 
 
 ## How CoinGecko is used
 
-Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
+Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Each wallet can save a reference currency on this device and use it to see the local value of the portfolio or a member’s USDC allowance. The app labels saved quotes and reports missing prices for the selected currency. Allowances, monthly plans and payments are denominated in Devnet USDC. The API shares a price cache and keeps API keys in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
 
 The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets and budget coverage. Spendable USDC and its funding gap stay tied to the entered cash balance and plan. SKR entered here represents a hypothetical reserve.
 

@@ -12,17 +12,26 @@ test('CoinGecko requests coalesce and stale estimates are labeled', async () => 
       ++calls
       assert.equal(url.host, 'pro-api.coingecko.com')
       assert.equal(options.headers['x-cg-pro-api-key'], 'test-key')
+      for (const code of ['usd', 'hkd', 'eur', 'zar']) {
+        assert.ok(url.searchParams.get('vs_currencies').split(',').includes(code))
+      }
       if (offline) throw new Error('upstream offline')
-      return Response.json({ solana: { usd: 80, last_updated_at: time / 1000 }, seeker: { usd: null } })
+      return Response.json({
+        solana: { usd: 80, eur: 70.4321, hkd: -1, zar: '1300', jpy: null, last_updated_at: time / 1000 },
+        seeker: { usd: null },
+      })
     },
   })
   const [a, b] = await Promise.all([prices(), prices()])
   assert.deepEqual(a, b)
   assert.equal(calls, 1)
   assert.equal(a.quotes.length, 1)
+  assert.deepEqual(a.quotes[0].fiat, { EUR: 70.4321 })
   offline = true
   time += 61_000
-  assert.equal((await prices()).stale, true)
+  const saved = await prices()
+  assert.equal(saved.stale, true)
+  assert.deepEqual(saved.quotes, a.quotes)
   time += 15 * 60_000
   await assert.rejects(prices)
 })

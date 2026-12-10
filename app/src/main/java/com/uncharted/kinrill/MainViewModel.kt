@@ -21,8 +21,10 @@ import com.uncharted.kinrill.data.FamilyAlerts
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.DefaultMonthlyBudget
+import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
+import com.uncharted.kinrill.data.referenceCurrency
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction
@@ -77,6 +79,7 @@ data class WalletUiState(
     val accounts: List<String> = emptyList(),
     val family: String? = null,
     val priceSnapshot: MarketPrices? = null,
+    val referenceCurrency: String = DefaultReferenceCurrency,
     val solHistory: SolHistory? = null,
     val historyLoading: Boolean = false,
     val spending: BigInteger? = null,
@@ -143,6 +146,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private val _uiState = MutableStateFlow(WalletUiState(
         budget = preferences.monthlyBudget(null),
+        referenceCurrency = savedReferenceCurrency(null),
     ))
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
 
@@ -183,6 +187,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val savedFamilies = address?.let(families::list).orEmpty()
         _uiState.update {
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
+                referenceCurrency = savedReferenceCurrency(address),
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
@@ -648,6 +653,20 @@ class MainViewModel(application: Application, private val savedState: SavedState
             _uiState.update { it.copy(budget = amount) }
         } catch (error: IllegalArgumentException) { showError(error) }
     }
+
+    fun saveReferenceCurrency(code: String) {
+        val state = _uiState.value
+        if (referenceCurrency(code) == null || (code != DefaultReferenceCurrency && state.priceSnapshot?.fiatPrices?.containsKey(code) != true)) return
+        preferences.edit().putString(referenceCurrencyKey(state.address), code).apply()
+        _uiState.update { it.copy(referenceCurrency = code) }
+    }
+
+    private fun savedReferenceCurrency(wallet: String?): String {
+        val selected = preferences.getString(referenceCurrencyKey(wallet), null) ?: preferences.getString(referenceCurrencyKey(null), null)
+        return selected?.takeIf { referenceCurrency(it) != null } ?: DefaultReferenceCurrency
+    }
+
+    private fun referenceCurrencyKey(wallet: String?) = if (wallet == null) "reference-currency" else "reference-currency:$wallet"
 
     fun openLink(url: String) {
         try {

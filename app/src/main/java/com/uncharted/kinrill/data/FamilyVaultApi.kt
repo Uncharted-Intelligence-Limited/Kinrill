@@ -12,27 +12,33 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
-data class MarketPrices(val prices: Map<String, BigDecimal>, val asOf: Long?, val stale: Boolean)
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 
 class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     suspend fun prices(): MarketPrices {
         val response = request("/api/quotes")
         val quotes = response.getJSONArray("quotes")
-        val entries = buildList {
-            for (index in 0 until quotes.length()) {
-                val quote = quotes.getJSONObject(index)
-                val asset = quote.getString("asset")
-                val market = quote.getString("usd").toBigDecimalOrNull()
-                if (asset in setOf("SOL", "USDC", "SKR") && market != null && market.signum() > 0) {
-                    add(Triple(asset, market, quote.optLong("updatedAt")))
-                }
+        val usd = mutableMapOf<String, BigDecimal>()
+        val fiat = mutableMapOf<String, MutableMap<String, BigDecimal>>()
+        var oldestQuote: Long? = null
+        for (index in 0 until quotes.length()) {
+            val quote = quotes.getJSONObject(index)
+            val asset = quote.getString("asset")
+            val value = quote.optString("usd").toBigDecimalOrNull()
+            if (asset !in setOf("SOL", "USDC", "SKR") || value == null || value.signum() <= 0) continue
+            usd[asset] = value
+            val timestamp = quote.optLong("updatedAt")
+            oldestQuote = minOf(oldestQuote ?: timestamp, timestamp)
+            val prices = quote.optJSONObject("fiat") ?: continue
+            for (code in prices.keys()) {
+                if (code == DefaultReferenceCurrency || referenceCurrency(code) == null) continue
+                val price = prices.optString(code).toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: continue
+                fiat.getOrPut(code) { mutableMapOf() }[asset] = price
             }
         }
-        require(entries.isNotEmpty()) { "Market prices are unavailable." }
-        val asOf = entries.minOfOrNull { it.third }?.takeIf { it > 0 }
-        return MarketPrices(entries.associate { it.first to it.second }, asOf,
-            response.optBoolean("stale") || asOf == null || System.currentTimeMillis() - asOf > 300_000)
+        require(usd.isNotEmpty()) { "Market prices are unavailable." }
+        val asOf = oldestQuote?.takeIf { it > 0 }
+        return MarketPrices(usd, asOf, response.optBoolean("stale") || asOf == null || System.currentTimeMillis() - asOf > 300_000, fiat)
     }
 
     suspend fun positions(family: String): JSONObject = request("/api/kamino/positions?family=${encode(family)}")

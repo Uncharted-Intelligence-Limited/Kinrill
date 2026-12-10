@@ -67,6 +67,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.R
 import com.uncharted.kinrill.WalletUiState
+import com.uncharted.kinrill.data.DefaultReferenceCurrency
+import com.uncharted.kinrill.data.MarketPrices
+import com.uncharted.kinrill.data.referenceMoneyFormatter
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
@@ -107,6 +110,7 @@ fun FamilyVaultScreen(
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
     onBudget: (String) -> Unit,
+    onReferenceCurrency: (String) -> Unit = {},
     onOpenCode: (String) -> Unit,
     onScanCode: () -> Unit,
     onDismissMessage: () -> Unit,
@@ -136,6 +140,7 @@ fun FamilyVaultScreen(
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
     var showSettlement by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showAdministrators by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
@@ -310,6 +315,7 @@ fun FamilyVaultScreen(
                         MemberHome(
                             limits = ownAllowances, chainTime = state.chainTime, loading = state.familyAccessLoading,
                             payments = activity.filter { it.member == state.address && it.status == "Confirmed" }.take(3),
+                            prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
                             onOpenFamily = { tab = Page.Family }, onActivity = { tab = Page.Activity }, onRefresh = onRefresh,
                         )
@@ -324,6 +330,7 @@ fun FamilyVaultScreen(
                                 input = Input.Budget
                             },
                             onReserveScenario = { reserveScenario = true },
+                            onCurrency = { showReferenceCurrencies = true },
                             navigate = { tab = it },
                         )
                     }
@@ -507,6 +514,15 @@ fun FamilyVaultScreen(
         )
     }
 
+    if (showReferenceCurrencies) {
+        ReferenceCurrencyDialog(
+            selected = state.referenceCurrency,
+            available = state.priceSnapshot?.fiatPrices?.keys.orEmpty(),
+            onSelect = { code -> onReferenceCurrency(code); showReferenceCurrencies = false },
+            onClose = { showReferenceCurrencies = false },
+        )
+    }
+
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
         AlertDialog(
             onDismissRequest = { input = null },
@@ -515,6 +531,7 @@ fun FamilyVaultScreen(
                 if (type == Input.Wallet) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(state.address ?: "Connect a Mobile Wallet Adapter wallet on Solana Devnet.")
+                        TextButton(onClick = { input = null; showReferenceCurrencies = true }) { Text("Currency · ${state.referenceCurrency}") }
                         state.accounts.filter { it != state.address }.forEach { account ->
                             OutlinedButton(onClick = { onSwitchWallet(account); input = null }) { Text("Switch to ${shorten(account)}") }
                         }
@@ -578,11 +595,19 @@ fun FamilyVaultScreen(
     state.approvalToShare?.let { code -> QrCodeDialog("Payment approval request", code, onDismissApprovals) }
 
     state.review?.let { review ->
+        val referencePrice = review.intent.amount?.takeIf {
+            state.referenceCurrency != DefaultReferenceCurrency && review.action in setOf(FamilyAction.Pay, FamilyAction.DirectPay)
+        }?.let { state.priceSnapshot?.valueOfUsdc(it, state.referenceCurrency) }
         AlertDialog(
             onDismissRequest = { if (!state.isLoading) onCancelReview() }, title = { Text("Review transaction") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(review.description)
+                    referencePrice?.let {
+                        val source = if (state.priceSnapshot?.stale == true) "saved mainnet prices" else "mainnet prices"
+                        Text("≈ ${referenceMoneyFormatter(state.referenceCurrency).format(it)} ${state.referenceCurrency} at $source")
+                        CoinGeckoAttribution()
+                    }
                     Text("Solana Devnet · simulation passed", color = colors.primary)
                     Text("Family ${review.family}", style = MaterialTheme.typography.bodySmall)
                     Text("Fee payer ${review.wallet}", style = MaterialTheme.typography.bodySmall)
@@ -642,6 +667,7 @@ private fun SavingsHistory(earnings: SavingsEarnings?, isLoading: Boolean, onRef
 @Composable
 private fun MemberHome(
     limits: List<SpendingLimit>, chainTime: Long, loading: Boolean, payments: List<FamilyReceipt>,
+    prices: MarketPrices?, currencyCode: String, onCurrency: () -> Unit,
     onScan: () -> Unit, onRequest: () -> Unit, onOpenFamily: () -> Unit, onActivity: () -> Unit, onRefresh: () -> Unit,
 ) {
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = forest, contentColor = softWhite)) {
@@ -658,7 +684,14 @@ private fun MemberHome(
                     }
                 } else {
                     limits.forEach { limit ->
-                        Text(usdc(limit.available(chainTime)), style = MaterialTheme.typography.displaySmall)
+                        val available = limit.available(chainTime)
+                        Text(usdc(available), style = MaterialTheme.typography.displaySmall)
+                        if (currencyCode != DefaultReferenceCurrency) {
+                            val local = prices?.valueOfUsdc(available, currencyCode)
+                            val freshness = if (prices?.stale == true) " · saved quote" else ""
+                            Text(local?.let { "≈ ${referenceMoneyFormatter(currencyCode).format(it)} $currencyCode$freshness" }
+                                ?: "$currencyCode reference price unavailable", style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(allowancePeriod(limit.amount, limit.period), style = MaterialTheme.typography.bodyMedium)
                         Text("${limit.recipients.size} approved recipients", style = MaterialTheme.typography.labelMedium)
                     }
@@ -670,6 +703,12 @@ private fun MemberHome(
                     }
                 }
             }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onCurrency) { Text("Currency · $currencyCode") }
+        if (currencyCode != DefaultReferenceCurrency && limits.isNotEmpty() && prices?.forCurrency(currencyCode)?.containsKey("USDC") == true) {
+            CoinGeckoAttribution()
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -706,12 +745,15 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?) {
 @Composable
 private fun Home(
     state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit,
-    onBudget: () -> Unit, onReserveScenario: () -> Unit, navigate: (Page) -> Unit,
+    onBudget: () -> Unit, onReserveScenario: () -> Unit, onCurrency: () -> Unit, navigate: (Page) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val quotes = state.priceSnapshot
     val showAmounts = state.spending != null
-    val coverage = calculateCoverage(state.reserveHoldings(), quotes?.prices.orEmpty(), state.debt ?: BigInteger.ZERO,
+    val code = state.referenceCurrency
+    val money = remember(code) { referenceMoneyFormatter(code) }
+    val marketPrices = quotes?.forCurrency(code).orEmpty()
+    val coverage = calculateCoverage(state.reserveHoldings(), marketPrices, state.debt ?: BigInteger.ZERO,
         state.spending ?: BigInteger.ZERO, state.budget)
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = forest, contentColor = softWhite)) {
         Box {
@@ -726,10 +768,10 @@ private fun Home(
                         Text("Devnet", Modifier.padding(horizontal = 12.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                val usd = coverage.netUsd?.takeIf { showAmounts && quotes != null }
-                Text(usd?.let { NumberFormat.getCurrencyInstance(Locale.US).format(it) } ?: "—", style = MaterialTheme.typography.displayMedium)
+                val value = coverage.netValue?.takeIf { showAmounts && marketPrices.isNotEmpty() }
+                Text(value?.let(money::format) ?: "—", style = MaterialTheme.typography.displayMedium)
                 Text(
-                    if (showAmounts) "Test assets · mainnet reference prices" else "Your household’s shared financial account",
+                    if (showAmounts) "Test assets · $code mainnet reference prices" else "Your household’s shared financial account",
                     color = Color(0xFFE3EDDA), style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.size(5.dp))
@@ -744,6 +786,10 @@ private fun Home(
                 }
             }
         }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onCurrency) { Text("Currency · $code") }
+        if (marketPrices.isNotEmpty()) CoinGeckoAttribution()
     }
 
     val requestCount = state.paymentRequests.count { it.approval.expires > System.currentTimeMillis() / 1000 }
@@ -795,16 +841,11 @@ private fun Home(
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             )
             if (state.admin) FilledTonalButton(onClick = onReserveScenario) { Text("Test reserve coverage") }
-            val uri = LocalUriHandler.current
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    quotes?.asOf?.let { "${if (quotes.stale) "Stale · " else "Market prices · "}${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(it))}" }
-                        ?: "Market prices unavailable",
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("Powered by CoinGecko") }
-            }
+            val time = quotes?.asOf?.let { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) }
+            val freshness = if (marketPrices.isEmpty()) "$code reference prices unavailable"
+                else if (quotes?.stale == true) "$code saved quotes" else "$code reference prices"
+            Text(listOfNotNull(freshness, time?.takeIf { marketPrices.isNotEmpty() }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
     }
 }
@@ -937,8 +978,10 @@ private fun StressTest(state: WalletUiState, onMarketHistory: () -> Unit) {
         collateral, debt, quotes?.prices?.get("SOL") ?: BigDecimal.ZERO, quotes?.prices?.get("USDC") ?: BigDecimal.ZERO,
         threshold, factor, drawdown,
     )
-    val currency = NumberFormat.getCurrencyInstance(Locale.US)
-    val uri = LocalUriHandler.current
+    val usd = remember { referenceMoneyFormatter(DefaultReferenceCurrency) }
+    val code = state.referenceCurrency
+    val currency = remember(code) { referenceMoneyFormatter(code) }
+    fun display(value: BigDecimal): String = quotes?.displayUsdIn(value, code)?.let(currency::format) ?: "—"
     val colors = MaterialTheme.colorScheme
     Panel {
         Text("SOL price stress test", style = MaterialTheme.typography.titleMedium)
@@ -947,12 +990,12 @@ private fun StressTest(state: WalletUiState, onMarketHistory: () -> Unit) {
             val percentDecline = percent(history.drawdown.negate().toDouble())
             Metric("Largest SOL decline in 30 days", percentDecline)
             if (history.drawdown.signum() > 0) {
-                Text("${dates.format(Date(history.peak.at))} · ${currency.format(history.peak.usd)} → " +
-                    "${dates.format(Date(history.trough.at))} · ${currency.format(history.trough.usd)}",
+                Text("${dates.format(Date(history.peak.at))} · ${usd.format(history.peak.usd)} → " +
+                    "${dates.format(Date(history.trough.at))} · ${usd.format(history.trough.usd)}",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             SolHistoryChart(history)
-            Text("${if (history.stale) "Saved history" else "Mainnet history"} · through ${dates.format(Date(history.asOf))}",
+            Text("${if (history.stale) "Saved history" else "Mainnet history"} · USD · through ${dates.format(Date(history.asOf))}",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         } else {
             Text(if (state.historyLoading) "Loading SOL price history…" else "SOL price history is temporarily unavailable.",
@@ -971,15 +1014,17 @@ private fun StressTest(state: WalletUiState, onMarketHistory: () -> Unit) {
                     FilterChip(selected = preset == 0, onClick = { preset = 0 }, label = { Text("Largest 30-day decline") })
                 }
             }
-            Metric("Collateral after shock", currency.format(scenario.collateralUsd))
-            Metric("Estimated liquidation buffer", currency.format(scenario.liquidationBufferUsd))
+            Metric("Collateral after shock", display(scenario.collateralUsd))
+            Metric("Estimated liquidation buffer", display(scenario.liquidationBufferUsd))
             Text("Risk-adjusted LTV after shock · ${percent(scenario.adjustedLtv.toDouble())}",
                 style = MaterialTheme.typography.bodyMedium)
             scenario.estimatedLiquidationSolUsd?.let {
-                Text("Estimated liquidation price · ${currency.format(it)} per SOL", style = MaterialTheme.typography.bodyMedium)
+                Text("Estimated liquidation price · ${display(it)} per SOL", style = MaterialTheme.typography.bodyMedium)
             }
             if (quotes?.stale == true) Text("Using saved market prices.", color = colors.onSurfaceVariant)
-            Text("Estimates use mainnet reference prices. Kamino uses its own oracle for liquidation.",
+            val reference = if (quotes?.displayUsdIn(BigDecimal.ONE, code) == null) "$code reference prices unavailable."
+                else "Estimates use $code mainnet reference prices."
+            Text("$reference Kamino uses its own oracle for liquidation.",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         } else if (state.family == null) {
             Text("Create or join a family to apply these scenarios to a credit position.", color = colors.onSurfaceVariant)
@@ -988,7 +1033,7 @@ private fun StressTest(state: WalletUiState, onMarketHistory: () -> Unit) {
         } else {
             Text("Refresh market prices and the Kamino position to run a scenario.", color = colors.onSurfaceVariant)
         }
-        TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("Powered by CoinGecko") }
+        CoinGeckoAttribution()
     }
 }
 
