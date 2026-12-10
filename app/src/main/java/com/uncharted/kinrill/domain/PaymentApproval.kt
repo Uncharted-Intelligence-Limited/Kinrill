@@ -4,6 +4,7 @@ import android.util.Base64
 import org.json.JSONObject
 import java.math.BigInteger
 import java.net.URI
+import java.security.MessageDigest
 import java.util.UUID
 
 data class PaymentApproval(
@@ -15,16 +16,33 @@ data class PaymentApproval(
     val nonce: String = UUID.randomUUID().toString(),
     val signature: String = "",
     val receiptAttribution: Boolean = true,
+    val sharedWithAdmins: Boolean = false,
 ) {
-    fun message(): ByteArray = listOf(
-        if (receiptAttribution) "Kinrill payment approval v2" else "Kinrill payment approval v1",
+    private fun terms() = listOf(
         Devnet, family, requester, recipient, amount.toString(), expires.toString(), nonce,
-    ).joinToString("\n").encodeToByteArray()
+    )
+
+    fun message(): ByteArray {
+        val label = when {
+            sharedWithAdmins -> "Kinrill payment approval v3"
+            receiptAttribution -> "Kinrill payment approval v2"
+            else -> "Kinrill payment approval v1"
+        }
+        val consent = if (sharedWithAdmins) listOf("Share this request with current family administrators.") else emptyList()
+        return (listOf(label) + terms() + consent).joinToString("\n").encodeToByteArray()
+    }
+
+    fun id(): String = MessageDigest.getInstance("SHA-256")
+        .digest((listOf("FamilyVault payment approval v1") + terms()).joinToString("\n").encodeToByteArray())
+        .joinToString("") { "%02x".format(it) }
 
     fun toJson(): JSONObject = JSONObject()
         .put("family", family).put("requester", requester).put("recipient", recipient)
         .put("amount", amount.toString()).put("expires", expires.toString()).put("nonce", nonce).put("signature", signature)
-        .apply { if (receiptAttribution) put("receiptAttribution", true) }
+        .apply {
+            if (receiptAttribution) put("receiptAttribution", true)
+            if (sharedWithAdmins) put("sharedWithAdmins", true)
+        }
 
     fun link(): String = "$KinrillLinkScheme://approval?payload=" + Base64.encodeToString(toJson().toString().encodeToByteArray(), flags)
 
@@ -44,13 +62,27 @@ data class PaymentApproval(
 
         internal fun fromJson(value: JSONObject) = PaymentApproval(value.getString("family"), value.getString("requester"), value.getString("recipient"),
             value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"),
-            value.optBoolean("receiptAttribution"))
+            value.optBoolean("receiptAttribution"), value.optBoolean("sharedWithAdmins"))
     }
 }
 
 data class ReceivedPaymentRequest(val id: String, val approval: PaymentApproval)
 
-data class SentPaymentRequest(val id: String, val approval: PaymentApproval)
+data class SentPaymentRequest(val id: String, val approval: PaymentApproval, val inboxDelivered: Boolean = false)
+
+internal data class InboxAccess(
+    val family: String, val wallet: String, val expires: Long = System.currentTimeMillis() / 1000 + 3_600, val signature: String = "",
+) {
+    fun message() = listOf("Kinrill family inbox access v1", Devnet, family, wallet, expires.toString(), "Read family payment requests only.")
+        .joinToString("\n").encodeToByteArray()
+
+    fun toJson() = JSONObject().put("family", family).put("wallet", wallet).put("expires", expires.toString()).put("signature", signature)
+
+    companion object {
+        fun fromJson(value: JSONObject) = InboxAccess(value.getString("family"), value.getString("wallet"),
+            value.getString("expires").toLong(), value.getString("signature"))
+    }
+}
 
 enum class PaymentRequestPhase(val code: String, val label: String) {
     Waiting("waiting", "Waiting for a proposal"),

@@ -131,7 +131,10 @@ fun FamilyVaultScreen(
     onClearIncoming: () -> Unit,
     onRequestApproval: (Map<String, String>) -> Unit,
     onCheckSentPayment: (String) -> Unit = {},
+    onRetryPaymentDelivery: (String) -> Unit = {},
     onShareSentPayment: (String) -> Unit = {},
+    onOpenPaymentInbox: () -> Unit = {},
+    onRefreshPaymentInbox: () -> Unit = {},
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
     onAlertOpened: () -> Unit = {},
@@ -227,6 +230,9 @@ fun FamilyVaultScreen(
         }
     }
     LaunchedEffect(activeTab) { if (activeTab == Page.Credit) onMarketHistory() }
+    LaunchedEffect(activeTab, state.admin, state.family, state.address) {
+        if (activeTab == Page.Family && state.admin && state.family != null) onRefreshPaymentInbox()
+    }
     LaunchedEffect(state.review) {
         if (state.review?.action == FamilyAction.Pay && action == FamilyAction.Pay && !approvalOnly) action = null
     }
@@ -463,8 +469,9 @@ fun FamilyVaultScreen(
                     }
                     Page.Family -> {
                         Title("Family", "Shared spending with independent wallets")
-                        if (state.admin && selectedPayment == null && state.paymentRequests.isNotEmpty()) {
-                            PaymentRequestList(state, onOpen = { selectedPaymentRequestId = it })
+                        if (state.admin && selectedPayment == null && state.family != null &&
+                            (state.address != null || state.paymentRequests.isNotEmpty())) {
+                            PaymentRequestList(state, onOpen = { selectedPaymentRequestId = it }, onSync = onOpenPaymentInbox)
                         }
                         Panel {
                             if (state.admin) Metric("Spending vault", state.spending?.let(::usdc) ?: "—")
@@ -762,6 +769,7 @@ fun FamilyVaultScreen(
             entry, state.sentPaymentCheck,
             onRefresh = { onCheckSentPayment(entry.id) },
             onShare = { selectedSentRequestId = null; onShareSentPayment(entry.id) },
+            onRetryDelivery = { onRetryPaymentDelivery(entry.id) },
             onClose = { selectedSentRequestId = null },
         )
     }
@@ -1356,7 +1364,7 @@ private fun ActionDialog(
                 }
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
                 if (approvalOnly || onRequestApproval != null) {
-                    Text("If the family pays this request, your wallet address appears in Kinrill’s public Devnet activity.",
+                    Text("Your request goes to family administrators. If they pay it, your wallet address appears in Kinrill’s public Devnet activity.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (onRequestApproval != null) OutlinedButton(enabled = !checkingAllowance && address.isNotBlank() && amount.isNotBlank(),
@@ -1378,7 +1386,7 @@ private fun ActionDialog(
                         replacedLimit?.let { put("limit", it) }
                     }
                     if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.WithdrawSol)) put("vault", sourceVault)
-                }) }) { Text(if (approvalOnly) "Create request" else "Review") }
+                }) }) { Text(if (approvalOnly) "Sign and send" else "Review") }
         },
     )
 }

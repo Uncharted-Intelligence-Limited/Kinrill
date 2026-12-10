@@ -2,10 +2,12 @@ package com.uncharted.kinrill.data
 
 import com.uncharted.kinrill.BuildConfig
 import com.uncharted.kinrill.domain.Devnet
+import com.uncharted.kinrill.domain.InboxAccess
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
 import com.uncharted.kinrill.domain.PaymentRequestPhase
 import com.uncharted.kinrill.domain.PaymentRequestStatus
+import com.uncharted.kinrill.domain.ReceivedPaymentRequest
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +139,23 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
         request("/api/receipt?signature=${encode(signature)}&lastValidBlockHeight=$lastValidBlockHeight").getString("status")
 
     suspend fun verifyApproval(request: JSONObject): JSONObject = request("/api/approval/verify", request)
+
+    internal suspend fun publishApproval(approval: PaymentApproval): String = request("/api/approval/publish", approval.toJson()).getString("id")
+
+    internal suspend fun paymentInbox(access: InboxAccess): List<ReceivedPaymentRequest> {
+        val response = request("/api/approval/inbox", access.toJson())
+        require(response.getString("wallet") == access.wallet && response.getString("family") == access.family) {
+            "The inbox belongs to a different family."
+        }
+        val requests = response.getJSONArray("requests")
+        return List(requests.length()) { index ->
+            val record = requests.getJSONObject(index)
+            val approval = PaymentApproval.fromJson(record.getJSONObject("approval"))
+            val id = record.getString("id")
+            require(approval.family == access.family && approval.sharedWithAdmins && approval.id() == id) { "The inbox request is invalid." }
+            ReceivedPaymentRequest(id, approval)
+        }
+    }
 
     suspend fun paymentRequestStatus(approval: PaymentApproval): PaymentRequestStatus {
         val response = request("/api/approval/status", approval.toJson())

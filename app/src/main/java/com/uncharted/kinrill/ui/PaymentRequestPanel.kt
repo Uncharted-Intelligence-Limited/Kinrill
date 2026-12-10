@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -27,7 +28,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit) {
+internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit, onSync: () -> Unit) {
     Panel {
         Text("Payment requests", style = MaterialTheme.typography.titleLarge)
         state.paymentRequests.forEach { entry ->
@@ -42,6 +43,18 @@ internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit) 
                     Text("${usdc(request.amount)} · $status")
                     Text("To ${shorten(request.recipient)}", style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+        if (state.paymentInboxLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.address != null) {
+            when {
+                state.paymentInboxError -> Text("Couldn't refresh shared requests. Try again.", color = MaterialTheme.colorScheme.error)
+                !state.paymentInboxEnabled -> Text("Sign to read this family’s shared requests for one hour.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                state.paymentRequests.isEmpty() && !state.paymentInboxLoading -> Text("No payment requests are waiting.")
+            }
+            FilledTonalButton(onClick = onSync, enabled = !state.isLoading && !state.paymentInboxLoading) {
+                Text(if (state.paymentInboxEnabled) "Refresh requests" else "Open shared inbox")
             }
         }
     }
@@ -70,6 +83,7 @@ internal fun SentPaymentRequestDialog(
     check: SentPaymentCheck?,
     onRefresh: () -> Unit,
     onShare: () -> Unit,
+    onRetryDelivery: () -> Unit,
     onClose: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
@@ -86,6 +100,10 @@ internal fun SentPaymentRequestDialog(
                 Metric("Amount requested", usdc(approval.amount))
                 Text("Recipient ${approval.recipient}", style = MaterialTheme.typography.bodySmall)
                 Text(status?.phase?.label ?: "Checking request status…", style = MaterialTheme.typography.titleSmall)
+                if (approval.sharedWithAdmins) {
+                    Text(if (entry.inboxDelivered) "Delivered to the family inbox" else "Inbox delivery pending",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
                 Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     status?.proposal?.let { proposal ->
@@ -94,6 +112,9 @@ internal fun SentPaymentRequestDialog(
                         }
                     }
                     TextButton(onClick = onRefresh, enabled = status != null) { Text("Refresh status") }
+                    if (approval.sharedWithAdmins && !entry.inboxDelivered && canShare) {
+                        TextButton(onClick = onRetryDelivery) { Text("Retry inbox delivery") }
+                    }
                 }
             }
         },

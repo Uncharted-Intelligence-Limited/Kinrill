@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { PublicKey } from '@solana/web3.js'
-import { readLimits, readRequestedPayment } from './chain/squads.ts'
+import { loadSquad, readLimits, readRequestedPayment, requireAdministrator } from './chain/squads.ts'
 import { storage } from './storage.mjs'
 import { verifyWalletSignature } from './wallet-signatures.mjs'
 
@@ -28,13 +28,15 @@ function verifySignedApproval(payload) {
   const legacyMessage = `FamilyVault payment approval v1\n${paymentFields}`
   const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
   const receiptMessage = `Kinrill payment approval v2\n${paymentFields}`
-  const receiptAttribution = verifyWalletSignature(owners[1], [receiptMessage], signature)
+  const sharedMessage = `Kinrill payment approval v3\n${paymentFields}\nShare this request with current family administrators.`
+  const sharedWithAdmins = verifyWalletSignature(owners[1], [sharedMessage], signature)
+  const receiptAttribution = sharedWithAdmins || verifyWalletSignature(owners[1], [receiptMessage], signature)
   if (!receiptAttribution && !verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
   // Both signature formats use the original request identifier.
   return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex'),
-    ...(receiptAttribution ? { receiptAttribution } : {}) }
+    ...(receiptAttribution ? { receiptAttribution } : {}), ...(sharedWithAdmins ? { sharedWithAdmins } : {}) }
 }
 
 export async function verifyApproval(payload) {
@@ -43,6 +45,53 @@ export async function verifyApproval(payload) {
   const limits = await readLimits(new PublicKey(request.family))
   if (!limits.some((limit) => limit.member === request.requester)) throw new Error('The sender no longer has an active family allowance.')
   return request
+}
+
+export async function publishApproval(payload) {
+  const request = await verifyApproval(payload)
+  if (!request.sharedWithAdmins) throw new Error('The requester did not authorize delivery to the family inbox.')
+  requireUnexpired(request)
+  const { family, requester, recipient, amount, expires } = request
+  const signed = { family, requester, recipient, amount, expires: String(expires), nonce: payload.nonce, signature: payload.signature,
+    receiptAttribution: true, sharedWithAdmins: true }
+  const db = storage()
+  db.prepare('DELETE FROM approval_inbox WHERE expires <= ?').run(Math.floor(Date.now() / 1000))
+  db.prepare('INSERT OR IGNORE INTO approval_inbox (id, family, requester, expires, signed_json) VALUES (?, ?, ?, ?, ?)')
+    .run(request.id, family, requester, expires, JSON.stringify(signed))
+  return { id: request.id }
+}
+
+export async function readApprovalInbox(payload) {
+  const { family, wallet, expires, signature } = payload ?? {}
+  if (![family, wallet].every((address) => typeof address === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) ||
+      typeof expires !== 'string' || !/^\d{10}$/.test(expires) ||
+      typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature)) {
+    throw new Error('Sign the family inbox permission with an administrator wallet.')
+  }
+  const now = Math.floor(Date.now() / 1000)
+  if (Number(expires) <= now || Number(expires) > now + 3_720) throw new Error('The family inbox permission has expired or is invalid.')
+  const admin = new PublicKey(wallet)
+  const multisig = new PublicKey(family)
+  const message = ['Kinrill family inbox access v1', 'solana:devnet', family, wallet, expires, 'Read family payment requests only.'].join('\n')
+  if (!verifyWalletSignature(admin, [message], signature)) throw new Error('The inbox permission signature could not be verified.')
+  requireAdministrator(await loadSquad(multisig), admin)
+  const activeMembers = new Set((await readLimits(multisig)).map(({ member }) => member))
+  const rows = storage().prepare(`
+    SELECT inbox.id, inbox.requester, inbox.signed_json, approval.transaction_json
+    FROM approval_inbox AS inbox LEFT JOIN approval USING (id)
+    WHERE inbox.family = ? AND inbox.expires > ? ORDER BY inbox.expires, inbox.id
+  `).all(family, now)
+  const requests = []
+  for (const row of rows) {
+    if (!activeMembers.has(row.requester)) continue
+    const approval = JSON.parse(row.signed_json)
+    if (row.transaction_json) {
+      const status = await approvalStatus(approval)
+      if (status.status !== 'waiting' && status.status !== 'unavailable') continue
+    }
+    requests.push({ id: row.id, approval })
+  }
+  return { family, wallet, requests }
 }
 
 export async function approvalStatus(payload) {

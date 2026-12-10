@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
+import com.uncharted.kinrill.domain.InboxAccess
 import com.uncharted.kinrill.domain.PaymentApproval
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +18,37 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ReceivedPaymentRequestsTest {
+    @Test
+    fun sharedInboxCombinesDeliveryAndQrAndPreservesDismissalsPerWallet() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "shared-payment-inbox-test-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            val store = ReceivedPaymentRequests(prefs)
+            val approval = PaymentApproval("family", "member", "recipient", BigInteger.valueOf(100), sharedWithAdmins = true)
+            val delivered = ReceivedPaymentRequest(approval.id(), approval)
+            val access = InboxAccess("family", "admin", signature = "test-signature")
+            store.saveAccess(access)
+            assertEquals(access, store.access("admin", "family"))
+            assertNull(store.access("admin", "other-family"))
+            assertNull(store.access("co-admin", "family"))
+            store.saveAccess(access.copy(expires = 1))
+            assertNull(store.access("admin", "family"))
+
+            assertTrue(store.receive("admin", delivered))
+            assertEquals(listOf(delivered), store.list("admin", "family", listOf(delivered)))
+            store.remove("admin", "family", delivered.id, shared = true)
+            assertTrue(store.list("admin", "family", listOf(delivered)).isEmpty())
+            assertEquals(listOf(delivered), store.list("co-admin", "family", listOf(delivered)))
+            assertTrue(store.receive("admin", delivered))
+            assertEquals(listOf(delivered), store.list("admin", "family", listOf(delivered)))
+            store.markProposalCreated("admin", "family", delivered.id)
+            assertTrue(store.list("admin", "family", listOf(delivered)).isEmpty())
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
     @Test
     fun restoredInboxKeepsDistinctRequestsAndDoesNotReopenAConfirmedProposal() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

@@ -16,7 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
-import { approvalStatus, findPaymentReceipt } from '../approval.mjs'
+import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox } from '../approval.mjs'
 import { describeActivity } from '../chain/activity.ts'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
@@ -412,11 +412,13 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       requestTest.mock.method(connection, 'getBlockHeight', async () => 1)
       const { privateKey, publicKey } = generateKeyPairSync('ed25519')
       const holder = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
+      const inboxKeys = generateKeyPairSync('ed25519')
+      const inboxAdmin = new PublicKey(inboxKeys.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
       seedAllowance(runtime, { holder })
       const [joint] = squads.accounts.Multisig.fromArgs({
         createKey: familyKey, configAuthority: PublicKey.default, threshold: 2, timeLock: 0, transactionIndex: 0,
         staleTransactionIndex: 0, rentCollector: owner, bump: familyBump,
-        members: [owner, other].map((key) => ({ key, permissions: squads.types.Permissions.all() })),
+        members: [owner, other, inboxAdmin].map((key) => ({ key, permissions: squads.types.Permissions.all() })),
       }).serialize()
       putAccount(runtime, family, program, joint)
       const request = {
@@ -425,13 +427,29 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       }
       function signedRequest(label = 'Kinrill payment approval v2') {
         const terms = { ...request, nonce: randomUUID() }
-        const message = [label, 'solana:devnet', ...Object.values(terms)].join('\n')
+        const consent = label.endsWith('v3') ? ['Share this request with current family administrators.'] : []
+        const message = [label, 'solana:devnet', ...Object.values(terms), ...consent].join('\n')
         return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
       }
+      function signedInbox(wallet, key, expiry = Math.floor(Date.now() / 1000) + 3_600) {
+        const access = { family: request.family, wallet: wallet.toBase58(), expires: String(expiry) }
+        const message = ['Kinrill family inbox access v1', 'solana:devnet', ...Object.values(access), 'Read family payment requests only.'].join('\n')
+        return { ...access, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), key)) }
+      }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
-      const first = signedRequest()
+      const first = signedRequest('Kinrill payment approval v3')
       const second = signedRequest()
       const legacy = signedRequest('Kinrill payment approval v1')
+      const inboxAccess = signedInbox(inboxAdmin, inboxKeys.privateKey)
+      const published = await publishApproval(first)
+      assert.deepEqual(await publishApproval(first), published)
+      await assert.rejects(publishApproval({ ...second, sharedWithAdmins: true }), /did not authorize delivery/)
+      await assert.rejects(readApprovalInbox(signedInbox(holder, privateKey)), /requires a Kinrill administrator/)
+      await assert.rejects(readApprovalInbox({ ...inboxAccess, family: other.toBase58() }), /signature could not be verified/)
+      await assert.rejects(readApprovalInbox(signedInbox(inboxAdmin, inboxKeys.privateKey, Math.floor(Date.now() / 1000) - 1)), /expired/)
+      assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [
+        { id: published.id, approval: { ...first, receiptAttribution: true, sharedWithAdmins: true } },
+      ])
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
@@ -444,6 +462,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.equal(proposed.proposalIndex, competing.proposalIndex)
       assert.notEqual(proposed.trackedRequestId, competing.trackedRequestId)
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
+      assert.equal((await readApprovalInbox(inboxAccess)).requests.length, 1)
       const index = BigInt(proposed.proposalIndex)
       const [transactionAddress] = squads.getTransactionPda({ multisigPda: family, index })
       const [proposalAddress] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
@@ -452,6 +471,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const created = succeeds(simulate(runtime, owner, plan.instructions))
       persistFixtureState(runtime, created, family, transactionAddress, proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'voting', proposal: proposalAddress.toBase58() })
+      assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [])
       assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
       await assert.rejects(approvalStatus({ ...first, amount: '600001' }), /signature could not be verified/)
       const vote = await approveProposal(other, family, index)

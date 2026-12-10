@@ -46,6 +46,7 @@ import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.IncomingLink
+import com.uncharted.kinrill.domain.InboxAccess
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
 import com.uncharted.kinrill.domain.PaymentRequestPhase
@@ -129,6 +130,10 @@ data class WalletUiState(
     val approvalThreshold: Int = 1,
     val approvalToShare: String? = null,
     val paymentRequests: List<ReceivedPaymentRequest> = emptyList(),
+    val sharedPaymentRequests: List<ReceivedPaymentRequest> = emptyList(),
+    val paymentInboxEnabled: Boolean = false,
+    val paymentInboxLoading: Boolean = false,
+    val paymentInboxError: Boolean = false,
     val sentPaymentRequests: List<SentPaymentRequest> = emptyList(),
     val sentPaymentCheck: SentPaymentCheck? = null,
     val pendingPaymentRequestIds: Set<String> = emptySet(),
@@ -227,6 +232,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
+                sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
                 sentPaymentRequests = if (address != null && family != null) sentPayments.list(address, family) else emptyList(),
                 sentPaymentCheck = null,
                 incomingPaymentRequestId = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(family),
@@ -269,11 +275,17 @@ class MainViewModel(application: Application, private val savedState: SavedState
             val limits = data.getJSONArray("limits").objects().map(::decodeLimit)
             if (!isActive) return@launch
             val alertsEnabled = FamilyAlerts.syncAccess(getApplication(), family, wallet, administrators)
+            if (!admin) paymentInbox.clearAccess(wallet, family)
             updateFamily { current ->
                 current.copy(
                     familyAccessLoading = false, admin = admin, administrators = if (admin) administrators else emptyList(),
                     alertsEnabled = admin && alertsEnabled, alertPage = current.alertPage.takeIf { admin },
                     chainTime = data.optLong("chainTime"),
+                    paymentRequests = if (admin) current.paymentRequests else emptyList(),
+                    sharedPaymentRequests = if (admin) current.sharedPaymentRequests else emptyList(),
+                    paymentInboxEnabled = admin && current.paymentInboxEnabled,
+                    paymentInboxLoading = admin && current.paymentInboxLoading,
+                    paymentInboxError = admin && current.paymentInboxError,
                     limits = if (admin) limits else limits.filter { it.member == wallet },
                     monthlySpendingLoading = admin,
                     spending = if (admin) data.getString("spending").toBigInteger() else null,
@@ -293,6 +305,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 )
             }
             if (admin) {
+                launch { refreshPaymentInbox(wallet, family) }
                 launch {
                     val overview = runCatching { api.familyBudget(family) }.getOrNull()
                     if (!isActive) return@launch
@@ -581,7 +594,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             it.copy(
                 pendingReceipts = visible.map { transaction -> FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null) },
                 pendingPaymentRequestIds = visible.mapNotNull { it.paymentRequestId }.toSet(),
-                paymentRequests = it.family?.let { family -> paymentInbox.list(wallet, family) }.orEmpty(),
+                paymentRequests = it.family?.let { family -> paymentInbox.list(wallet, family, it.sharedPaymentRequests) }.orEmpty(),
             )
         }
         pending.filter { checkingSignatures.add(it.signature) }.forEach { transaction ->
@@ -650,19 +663,110 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val recipient = fields.getValue("recipient").trim()
                 FamilyLink(FamilyLink.Kind.Member, recipient).encode()
                 val amount = parseAmount(fields.getValue("amount"), UsdcDecimals)
-                val request = PaymentApproval(family, wallet, recipient, amount)
+                val request = PaymentApproval(family, wallet, recipient, amount, sharedWithAdmins = true)
                 val message = request.message()
                 val signedPayload = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
                 val signature = walletMessageSignature(message, signedPayload)
                 val signed = request.copy(signature = Base58.encodeToString(signature))
-                val id = api.verifyApproval(signed.toJson()).getString("id")
-                sentPayments.save(SentPaymentRequest(id, signed))
+                val entry = SentPaymentRequest(signed.id(), signed)
+                sentPayments.save(entry)
+                val delivered = try {
+                    deliverPaymentRequest(entry)
+                    true
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    false
+                }
                 _uiState.update {
                     if (it.address == wallet && it.family == family) {
-                        it.copy(approvalToShare = signed.link(), sentPaymentRequests = sentPayments.list(wallet, family))
+                        it.copy(approvalToShare = signed.link(), sentPaymentRequests = sentPayments.list(wallet, family),
+                            message = if (delivered) "Sent to the family inbox." else "Inbox delivery failed. Share the request link or retry from Activity.")
                     } else it
                 }
             }
+        }
+    }
+
+    fun retryPaymentDelivery(id: String) {
+        val entry = _uiState.value.sentPaymentRequests.firstOrNull { it.id == id && it.approval.sharedWithAdmins && !it.inboxDelivered } ?: return
+        viewModelScope.launch {
+            perform {
+                deliverPaymentRequest(entry)
+                val approval = entry.approval
+                _uiState.update {
+                    if (it.address == approval.requester && it.family == approval.family) {
+                        it.copy(sentPaymentRequests = sentPayments.list(approval.requester, approval.family), message = "Sent to the family inbox.")
+                    } else it
+                }
+            }
+        }
+    }
+
+    private suspend fun deliverPaymentRequest(entry: SentPaymentRequest) {
+        check(api.publishApproval(entry.approval) == entry.id) { "The family inbox returned a different payment request." }
+        sentPayments.save(entry.copy(inboxDelivered = true))
+    }
+
+    fun openPaymentInbox(host: ComponentActivity) {
+        val current = _uiState.value
+        val wallet = current.address ?: return
+        val family = current.family ?: return
+        if (!current.admin || current.isLoading || current.paymentInboxLoading) return
+        if (paymentInbox.access(wallet, family) != null) {
+            viewModelScope.launch { refreshPaymentInbox(wallet, family) }
+            return
+        }
+        host.lifecycleScope.launch {
+            perform {
+                val grant = InboxAccess(family, wallet)
+                val message = grant.message()
+                val signed = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                val access = grant.copy(signature = Base58.encodeToString(walletMessageSignature(message, signed)))
+                val requests = api.paymentInbox(access)
+                if (_uiState.value.isInboxFor(wallet, family)) {
+                    paymentInbox.saveAccess(access)
+                    publishInbox(wallet, family, requests, enabled = true)
+                }
+            }
+        }
+    }
+
+    fun refreshCurrentPaymentInbox() {
+        val state = _uiState.value
+        val wallet = state.address ?: return
+        val family = state.family ?: return
+        viewModelScope.launch { refreshPaymentInbox(wallet, family) }
+    }
+
+    private suspend fun refreshPaymentInbox(wallet: String, family: String) {
+        val state = _uiState.value
+        if (!state.isInboxFor(wallet, family) || state.paymentInboxLoading) return
+        val access = paymentInbox.access(wallet, family)
+        if (access == null) {
+            publishInbox(wallet, family, emptyList(), enabled = false)
+            return
+        }
+        _uiState.update { if (it.isInboxFor(wallet, family)) it.copy(paymentInboxLoading = true) else it }
+        try {
+            publishInbox(wallet, family, api.paymentInbox(access), enabled = true)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            publishInbox(wallet, family, emptyList(), enabled = true, unavailable = true)
+        } finally {
+            _uiState.update { if (it.isInboxFor(wallet, family)) it.copy(paymentInboxLoading = false) else it }
+        }
+    }
+
+    private fun WalletUiState.isInboxFor(wallet: String, family: String) = admin && address == wallet && this.family == family
+
+    private fun publishInbox(
+        wallet: String, family: String, shared: List<ReceivedPaymentRequest>, enabled: Boolean, unavailable: Boolean = false,
+    ) {
+        _uiState.update {
+            if (it.isInboxFor(wallet, family)) it.copy(sharedPaymentRequests = shared, paymentInboxEnabled = enabled, paymentInboxError = unavailable,
+                paymentRequests = paymentInbox.list(wallet, family, shared)) else it
         }
     }
 
@@ -711,8 +815,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val wallet = state.address ?: return
         val family = state.family ?: return
         if (!state.admin || id in state.pendingPaymentRequestIds || state.paymentRequests.none { it.id == id }) return
-        paymentInbox.remove(wallet, family, id)
-        _uiState.update { it.copy(paymentRequests = paymentInbox.list(wallet, family)) }
+        paymentInbox.remove(wallet, family, id, shared = state.sharedPaymentRequests.any { it.id == id })
+        _uiState.update { it.copy(paymentRequests = paymentInbox.list(wallet, family, it.sharedPaymentRequests)) }
     }
 
     fun setAlerts(enabled: Boolean) {
@@ -757,6 +861,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
                 allowancePaymentFailure = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
+                sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
                 sentPaymentRequests = address?.let { sentPayments.list(wallet, it) }.orEmpty(), sentPaymentCheck = null,
                 approvalToShare = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(address),
                 budgetRevision = sharedBudget?.revision ?: 0,
@@ -979,7 +1084,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     val access = it.copy(admin = administrator, administrators = if (administrator) administrators else emptyList(),
                         approvalThreshold = data.getInt("threshold"))
                     when (request) {
-                        is IncomingLink.Approval -> access.copy(paymentRequests = paymentInbox.list(wallet, family),
+                        is IncomingLink.Approval -> access.copy(paymentRequests = paymentInbox.list(wallet, family, it.sharedPaymentRequests),
                             incomingPaymentRequestId = newRequestId,
                             message = if (newRequestId == null) "A proposal was already created for this request." else null)
                         is IncomingLink.Alert -> access.copy(alertPage = request.page)

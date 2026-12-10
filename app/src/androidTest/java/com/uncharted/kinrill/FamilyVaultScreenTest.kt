@@ -71,6 +71,25 @@ class FamilyVaultScreenTest {
     private var budgetRequest: Pair<String, Long>? = null
     private var nextRequestPhase = PaymentRequestPhase.Waiting
     private var sharedRequest: String? = null
+    private var inboxActions = 0
+
+    @Test
+    fun sharedInboxShowsDeliveredRequestsWithoutOpeningAQRCode() {
+        val approval = PaymentApproval("family", "member", "recipient", 12_500_000.toBigInteger(), sharedWithAdmins = true)
+        state.value = state.value.copy(address = "admin", spending = 20_000_000.toBigInteger())
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Open shared inbox").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(1, inboxActions)
+            state.value = state.value.copy(paymentInboxEnabled = true, paymentRequests = listOf(ReceivedPaymentRequest(approval.id(), approval)))
+        }
+        compose.onNodeWithText("Refresh requests").assertExists()
+        compose.onNodeWithText("12.50 USDC ·", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("Requested family payment").assertIsDisplayed()
+        compose.onNodeWithText("Review payment").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.DirectPay to mapOf("approvalId" to approval.id()), review) }
+    }
 
     @Test
     fun administratorCanFilterPaymentsByCurrentOrPastMember() {
@@ -391,7 +410,7 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Request payment").performClick()
         compose.onNodeWithText("Recipient wallet").performTextInput(recipient)
         compose.onNodeWithText("Amount in USDC").performTextInput("12")
-        compose.onNodeWithText("Create request").performClick()
+        compose.onNodeWithText("Sign and send").performClick()
         compose.runOnIdle {
             assertEquals(mapOf("amount" to "12", "recipient" to recipient), paymentRequest)
             assertEquals(null, review)
@@ -781,6 +800,7 @@ class FamilyVaultScreenTest {
                         state.value = state.value.copy(sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(nextRequestPhase, null)))
                     },
                     onShareSentPayment = { sharedRequest = it },
+                    onOpenPaymentInbox = { inboxActions++ },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
                     onAlertOpened = { state.value = state.value.copy(alertPage = null) },
                     onReserveLiquidity = { liquidityRefreshes++ },
