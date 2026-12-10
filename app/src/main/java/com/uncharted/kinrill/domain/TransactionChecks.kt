@@ -15,7 +15,8 @@ private const val ComputeProgram = "ComputeBudget111111111111111111111111111111"
 private const val MemoProgram = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 private const val KaminoProgram = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
 private const val WrappedSolMint = "So11111111111111111111111111111111111111112"
-private val configActions = setOf(FamilyAction.Limit, FamilyAction.Revoke, FamilyAction.AddAdministrator)
+private val configActions = setOf(FamilyAction.Limit, FamilyAction.Revoke, FamilyAction.AddAdministrator,
+    FamilyAction.RemoveAdministrator, FamilyAction.SetApprovalThreshold)
 private val vaultSeed = "vault".encodeToByteArray()
 private val squadsSeed = "multisig".encodeToByteArray()
 private val transactionSeed = "transaction".encodeToByteArray()
@@ -222,6 +223,20 @@ private suspend fun verifyConfigChange(ix: WireInstruction, review: TransactionR
                 require(count == if (intent.threshold < 2) 2 else 1)
                 require(data.byte() == 0 && data.key() == intent.member && data.byte() == 7) { "The new administrator does not match." }
                 if (count == 2) require(data.byte() == 2 && data.u16() == 2) { "The approval threshold does not match." }
+            }
+            FamilyAction.RemoveAdministrator -> {
+                val threshold = requireNotNull(intent.newThreshold)
+                require(threshold in 1..intent.threshold && count == if (threshold == intent.threshold) 1 else 2) {
+                    "The administrator removal settings do not match."
+                }
+                require(data.byte() == 1 && data.key() == intent.member) { "The removed administrator does not match." }
+                if (count == 2) require(data.byte() == 2 && data.u16() == threshold) { "The approval threshold does not match." }
+            }
+            FamilyAction.SetApprovalThreshold -> {
+                val threshold = requireNotNull(intent.newThreshold)
+                require(threshold in 1..65_535 && threshold != intent.threshold && count == 1 && data.byte() == 2 && data.u16() == threshold) {
+                    "The approval threshold does not match."
+                }
             }
             else -> error("Unexpected proposal configuration.")
         }

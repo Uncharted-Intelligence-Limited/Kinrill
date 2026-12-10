@@ -4,8 +4,8 @@ import { getTransactionPda } from '@sqds/multisig'
 import { loadActivity } from './chain/activity.ts'
 import { loadMonthlySpending } from './chain/budget.ts'
 import {
-  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
-  proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
+  addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
+  proposeVaultAction, readFamily, readLimits, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
@@ -26,6 +26,13 @@ function units(value) {
 function key(value) {
   if (typeof value !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value)) throw new Error('Invalid Solana address.')
   return new PublicKey(value)
+}
+
+function approvalCount(value) {
+  if (typeof value !== 'string' || !/^[1-9]\d{0,4}$/.test(value) || Number(value) > 65_535) {
+    throw new Error('Enter a valid approval count.')
+  }
+  return Number(value)
 }
 
 async function requireWalletRecipients(recipients) {
@@ -151,6 +158,14 @@ export async function prepareFamilyAction(action) {
     }
     case 'addAdmin': {
       plan = await addAdministrator(payer, multisig, key(action.member))
+      break
+    }
+    case 'removeAdmin': {
+      plan = await removeAdministrator(payer, multisig, key(action.member), approvalCount(action.currentThreshold), approvalCount(action.newThreshold))
+      break
+    }
+    case 'approvalThreshold': {
+      plan = await changeApprovalThreshold(payer, multisig, approvalCount(action.currentThreshold), approvalCount(action.newThreshold))
       break
     }
     case 'approve': {

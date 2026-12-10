@@ -135,6 +135,7 @@ fun FamilyVaultScreen(
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
     var showSettlement by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var showAdministrators by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
@@ -281,7 +282,8 @@ fun FamilyVaultScreen(
                     Panel {
                         Text("Proposal #${proposal.index}", style = MaterialTheme.typography.titleMedium)
                         Text(proposal.description, color = colors.onSurfaceVariant)
-                        Text("${proposal.approved.size} of ${state.approvalThreshold} approvals")
+                        Text(if (proposal.status == "Approved") "Approved by ${proposal.approved.size}"
+                            else "${proposal.approved.size} of ${state.approvalThreshold} approvals")
                         if (proposal.cancelled.isNotEmpty()) Text("${proposal.cancelled.size} of ${state.approvalThreshold} cancellation votes")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val fields = mapOf("index" to proposal.index)
@@ -424,7 +426,9 @@ fun FamilyVaultScreen(
                         }
                         if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { openAction(FamilyAction.Limit) }, enabled = !state.isLoading) { Text("Set allowance") }
-                            OutlinedButton(onClick = { openAction(FamilyAction.AddAdministrator) }, enabled = !state.isLoading) { Text("Add co-admin") }
+                            OutlinedButton(onClick = { showAdministrators = true }, enabled = !state.isLoading && state.administrators.isNotEmpty()) {
+                                Text("Manage administrators")
+                            }
                         }
                         (if (state.admin) state.limits else ownAllowances).forEach { limit ->
                             Panel {
@@ -484,6 +488,23 @@ fun FamilyVaultScreen(
             showSettlement = false
             onPrepare(FamilyAction.Settle, mapOf("settlement" to payload.toString()))
         }
+    }
+    if (showAdministrators && state.admin) {
+        AdministratorDialog(
+            state = state,
+            onClose = { showAdministrators = false },
+            onAdd = { showAdministrators = false; openAction(FamilyAction.AddAdministrator) },
+            onRemove = { wallet, after ->
+                showAdministrators = false
+                onPrepare(FamilyAction.RemoveAdministrator, mapOf("member" to wallet, "currentThreshold" to state.approvalThreshold.toString(),
+                    "newThreshold" to after.toString()))
+            },
+            onChangeThreshold = { after ->
+                showAdministrators = false
+                onPrepare(FamilyAction.SetApprovalThreshold, mapOf("currentThreshold" to state.approvalThreshold.toString(),
+                    "newThreshold" to after.toString()))
+            },
+        )
     }
 
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->

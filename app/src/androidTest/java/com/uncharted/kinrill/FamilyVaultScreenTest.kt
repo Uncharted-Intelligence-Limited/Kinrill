@@ -58,6 +58,32 @@ class FamilyVaultScreenTest {
     private var archiveRequested = false
 
     @Test
+    fun jointAdministratorsReviewRemovalAndThresholdChangesSeparately() {
+        val owner = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        val coAdmin = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        state.value = state.value.copy(address = owner, administrators = listOf(owner, coAdmin), approvalThreshold = 2)
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Manage administrators").performScrollTo().performClick()
+        compose.onNodeWithText("Current approvals required").assertIsDisplayed()
+        compose.onNodeWithText("Remove ${coAdmin.take(5)}…${coAdmin.takeLast(4)}").performScrollTo().performClick()
+        compose.onNodeWithText("After removal · 1", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Review removal").performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.RemoveAdministrator to mapOf("member" to coAdmin, "currentThreshold" to "2", "newThreshold" to "1"), review)
+        }
+        compose.onNodeWithText("Manage administrators").performScrollTo().performClick()
+        compose.onNodeWithText("Review approval change").assertIsNotEnabled()
+        compose.onNodeWithText("New required approvals").performScrollTo().performTextReplacement("3")
+        compose.onNodeWithText("Review approval change").assertIsNotEnabled()
+        compose.onNodeWithText("New required approvals").performTextReplacement("1")
+        compose.onNodeWithText("Review approval change").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.SetApprovalThreshold to mapOf("currentThreshold" to "2", "newThreshold" to "1"), review)
+        }
+    }
+
+    @Test
     fun settlementSplitsExactUsdcUnitsAndSubmitsBothRecipientsForReview() {
         val first = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
         val second = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"

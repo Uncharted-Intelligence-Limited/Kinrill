@@ -47,14 +47,15 @@ export async function createFamily(payer: PublicKey) {
 }
 
 export async function readFamily(multisigPda: PublicKey) {
-  const [squad, assets, limits, proposals] = await Promise.all([
-    loadSquad(multisigPda), readVaultBalances(multisigPda), readLimits(multisigPda), readProposals(multisigPda),
+  const [squad, assets, limits] = await Promise.all([
+    loadSquad(multisigPda), readVaultBalances(multisigPda), readLimits(multisigPda),
   ])
+  const proposals = await readProposals(multisigPda, BigInt(squad.staleTransactionIndex.toString()))
   const administrators = administratorMembers(squad).map(({ key }) => key.toBase58())
   return { ...assets, limits, proposals, administrators, threshold: squad.threshold }
 }
 
-async function activeProposals(multisigPda: PublicKey) {
+async function activeProposals(multisigPda: PublicKey, staleIndex: bigint) {
   const accounts = await connection.getProgramAccounts(squads.PROGRAM_ID, {
     commitment: 'confirmed', filters: [
       { memcmp: { offset: 0, bytes: getBase58Decoder().decode(Uint8Array.from(squads.generated.proposalDiscriminator)) } },
@@ -62,38 +63,50 @@ async function activeProposals(multisigPda: PublicKey) {
     ],
   })
   return accounts.map(({ account }) => squads.accounts.Proposal.fromAccountInfo(account)[0])
-    .filter((proposal) => ['Active', 'Approved'].includes(proposal.status.__kind))
+    .filter((proposal) => proposal.status.__kind === 'Approved' ||
+      (proposal.status.__kind === 'Active' && BigInt(proposal.transactionIndex.toString()) > staleIndex))
     .sort((first, second) => Number(BigInt(second.transactionIndex.toString()) - BigInt(first.transactionIndex.toString())))
 }
 
-async function readProposals(multisigPda: PublicKey) {
-  const pending = (await activeProposals(multisigPda)).slice(0, 16)
-  if (!pending.length) return []
-  const transactionAccounts = await connection.getMultipleAccountsInfo(pending.map((proposal) =>
-    squads.getTransactionPda({ multisigPda, index: BigInt(proposal.transactionIndex.toString()) })[0]), 'confirmed')
-  return pending.map((proposal, index) => {
-    const transaction = transactionAccounts[index]
-    let description = 'Squads vault transaction'
-    if (transaction?.owner.equals(squads.PROGRAM_ID) && hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
-      const [config] = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)
-      description = config.actions.map((action) => {
-        switch (action.__kind) {
-          case 'AddMember': return `Add administrator ${action.newMember.key.toBase58()}`
-          case 'RemoveMember': return `Remove administrator ${action.oldMember.toBase58()}`
-          case 'ChangeThreshold': return `Set approval threshold to ${action.newThreshold}`
-          case 'AddSpendingLimit': return `Set spending allowance for ${action.members.map((member) => member.toBase58()).join(', ')}`
-          case 'RemoveSpendingLimit': return `Remove allowance ${action.spendingLimit.toBase58()}`
-          default: return action.__kind
-        }
-      }).join('\n')
-    } else if (transaction?.owner.equals(squads.PROGRAM_ID) && hasDiscriminator(transaction.data, squads.generated.vaultTransactionDiscriminator)) {
-      const [vault] = squads.accounts.VaultTransaction.fromAccountInfo(transaction)
-      description = describeVaultAction(vault)
+async function readProposals(multisigPda: PublicKey, staleIndex: bigint) {
+  const pending = await activeProposals(multisigPda, staleIndex)
+  const displayed: ReturnType<typeof describeProposal>[] = []
+  for (let offset = 0; offset < pending.length && displayed.length < 16; offset += 16) {
+    const batch = pending.slice(offset, offset + 16)
+    const transactionAccounts = await connection.getMultipleAccountsInfo(batch.map((proposal) =>
+      squads.getTransactionPda({ multisigPda, index: BigInt(proposal.transactionIndex.toString()) })[0]), 'confirmed')
+    for (const [index, proposal] of batch.entries()) {
+      const transaction = transactionAccounts[index]
+      if (transaction?.owner.equals(squads.PROGRAM_ID) &&
+          hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator) &&
+          BigInt(proposal.transactionIndex.toString()) <= staleIndex) continue
+      displayed.push(describeProposal(proposal, transaction))
     }
-    return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind,
-      approved: proposal.approved.map((key) => key.toBase58()),
-      cancelled: proposal.cancelled.map((key) => key.toBase58()), description }
-  })
+  }
+  return displayed.slice(0, 16)
+}
+
+function describeProposal(proposal: squads.generated.Proposal, transaction: Awaited<ReturnType<typeof connection.getAccountInfo>>) {
+  let description = 'Squads vault transaction'
+  if (transaction?.owner.equals(squads.PROGRAM_ID) && hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
+    const [config] = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)
+    description = config.actions.map((action) => {
+      switch (action.__kind) {
+        case 'AddMember': return `Add administrator ${action.newMember.key.toBase58()}`
+        case 'RemoveMember': return `Remove administrator ${action.oldMember.toBase58()}`
+        case 'ChangeThreshold': return `Set approval threshold to ${action.newThreshold}`
+        case 'AddSpendingLimit': return `Set spending allowance for ${action.members.map((member) => member.toBase58()).join(', ')}`
+        case 'RemoveSpendingLimit': return `Remove allowance ${action.spendingLimit.toBase58()}`
+        default: return action.__kind
+      }
+    }).join('\n')
+  } else if (transaction?.owner.equals(squads.PROGRAM_ID) && hasDiscriminator(transaction.data, squads.generated.vaultTransactionDiscriminator)) {
+    const [vault] = squads.accounts.VaultTransaction.fromAccountInfo(transaction)
+    description = describeVaultAction(vault)
+  }
+  return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind,
+    approved: proposal.approved.map((key) => key.toBase58()),
+    cancelled: proposal.cancelled.map((key) => key.toBase58()), description }
 }
 
 function hasEarningsMemo(vault: squads.generated.VaultTransaction) {
@@ -212,13 +225,38 @@ export async function addAdministrator(payer: PublicKey, multisigPda: PublicKey,
     __kind: 'AddMember', newMember: { key: newAdministrator, permissions: squads.types.Permissions.all() },
   }]
   if (account.threshold < 2) actions.push({ __kind: 'ChangeThreshold', newThreshold: 2 })
-  return buildConfig(payer, multisigPda, actions, [])
+  return buildConfig(payer, multisigPda, actions, [], account)
+}
+
+export async function removeAdministrator(payer: PublicKey, multisigPda: PublicKey, removed: PublicKey,
+  currentThreshold: number, remainingThreshold: number) {
+  const account = await loadSquad(multisigPda)
+  requireAdministrator(account, payer)
+  const administrators = administratorMembers(account)
+  if (!administrators.some(({ key }) => key.equals(removed))) throw new Error('This wallet is no longer an administrator.')
+  if (administrators.length === 1) throw new Error('Add another administrator before removing the last one.')
+  const threshold = Math.min(account.threshold, administrators.length - 1)
+  if (account.threshold !== currentThreshold || threshold !== remainingThreshold) throw new Error('The approval requirements changed. Refresh and review them again.')
+  const actions: squads.generated.ConfigAction[] = [{ __kind: 'RemoveMember', oldMember: removed }]
+  if (threshold !== account.threshold) actions.push({ __kind: 'ChangeThreshold', newThreshold: threshold })
+  return buildConfig(payer, multisigPda, actions, [], account)
+}
+
+export async function changeApprovalThreshold(payer: PublicKey, multisigPda: PublicKey, currentThreshold: number, threshold: number) {
+  const account = await loadSquad(multisigPda)
+  requireAdministrator(account, payer)
+  if (account.threshold !== currentThreshold) throw new Error('The approval requirements changed. Refresh and review them again.')
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > administratorMembers(account).length || threshold === currentThreshold) {
+    throw new Error('Choose a different approval count within the current administrator list.')
+  }
+  return buildConfig(payer, multisigPda, [{ __kind: 'ChangeThreshold', newThreshold: threshold }], [], account)
 }
 
 async function buildConfig(
   payer: PublicKey, multisigPda: PublicKey, actions: squads.generated.ConfigAction[], spendingLimits: PublicKey[],
+  snapshot?: squads.generated.Multisig,
 ): Promise<TransactionPlan & { deferredIndex?: bigint }> {
-  const account = await loadSquad(multisigPda)
+  const account = snapshot ?? await loadSquad(multisigPda)
   requireAdministrator(account, payer)
   const transactionIndex = BigInt(account.transactionIndex.toString()) + 1n
   const immediate = account.threshold === 1 && account.timeLock === 0
@@ -255,9 +293,7 @@ export async function proposeVaultAction(
   const transactionIndex = BigInt(account.transactionIndex.toString()) + 1n
   if (vault === 'savings') {
     const staleIndex = BigInt(account.staleTransactionIndex.toString())
-    const active = (await activeProposals(multisigPda))
-      .map((proposal) => BigInt(proposal.transactionIndex.toString()))
-      .filter((index) => index >= staleIndex)
+    const active = (await activeProposals(multisigPda, staleIndex)).map((proposal) => BigInt(proposal.transactionIndex.toString()))
     for (let offset = 0; offset < active.length; offset += 100) {
       const proposals = await connection.getMultipleAccountsInfo(active.slice(offset, offset + 100).map((index) =>
         squads.getTransactionPda({ multisigPda, index })[0]), 'confirmed')

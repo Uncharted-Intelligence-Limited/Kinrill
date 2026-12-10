@@ -7,8 +7,8 @@ import { AccountLayout, AccountState, MintLayout, TOKEN_PROGRAM_ID } from '@sola
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import * as squads from '@sqds/multisig'
 import {
-  addAdministrator, approveProposal, buildLimitChange, executeVaultAction, getUsdcAccount, getVault,
-  payWithAllowance, proposeVaultAction, revokeLimit, usdcTransfer,
+  addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, executeVaultAction, getUsdcAccount, getVault,
+  payWithAllowance, proposeVaultAction, readFamily, removeAdministrator, revokeLimit, usdcTransfer,
 } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
@@ -226,6 +226,64 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     const paid = succeeds(simulate(runtime, owner, execute.instructions))
     assert.equal(tokenAmount(post(paid, merchantToken)), 200_000n)
     assert.equal(tokenAmount(post(paid, vaultToken)), initialBalance - 200_000n)
+  })
+
+  await t.test('administrator changes require the old threshold and preserve approved vault transfers', async (caseTest) => {
+    const joint = new LiteSVM().withSigverify(false)
+    joint.addProgram(address(program.toBase58()), binary)
+    joint.setClock(new Clock(0n, 0n, 0n, 0n, BigInt(now)))
+    seedFamily(joint)
+    stubChainView(caseTest, joint)
+    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) => accountInfo(joint, key)))
+    const displayedProposals = []
+    const proposalDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.proposalDiscriminator))
+    caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
+      config.filters[0].memcmp.bytes === proposalDiscriminator ? displayedProposals.map((pubkey) => ({ pubkey, account: accountInfo(joint, pubkey) })) : [])
+
+    const registerProposal = (plan, index) => {
+      const [proposal] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+      const [transaction] = squads.getTransactionPda({ multisigPda: family, index })
+      persistFixtureState(joint, succeeds(simulate(joint, owner, plan.instructions)), family, proposal, transaction)
+      displayedProposals.push(proposal)
+      return proposal
+    }
+    const approveAsOther = async (proposal, index) => {
+      const second = await approveProposal(other, family, index)
+      persistFixtureState(joint, succeeds(simulate(joint, other, second.instructions)), proposal)
+    }
+
+    await assert.rejects(removeAdministrator(owner, family, owner, 1, 1), /last one/)
+    const add = await addAdministrator(owner, family, other)
+    persistFixtureState(joint, succeeds(simulate(joint, owner, add.instructions)), family)
+    await assert.rejects(changeApprovalThreshold(owner, family, 1, 2), /requirements changed/)
+    const thresholdChange = await changeApprovalThreshold(owner, family, 2, 1)
+    const thresholdIndex = thresholdChange.deferredIndex
+    assert.equal(thresholdChange.instructions.length, 3)
+    await approveAsOther(registerProposal(thresholdChange, thresholdIndex), thresholdIndex)
+
+    const openPayment = await proposeVaultAction(owner, family, 'spending', usdcTransfer(vault, vault, merchant, 10_000n), 'Open payment')
+    registerProposal(openPayment.plan, openPayment.transactionIndex)
+    const approvedPayment = await proposeVaultAction(owner, family, 'spending', usdcTransfer(vault, vault, merchant, 20_000n), 'Approved payment')
+    await approveAsOther(registerProposal(approvedPayment.plan, approvedPayment.transactionIndex), approvedPayment.transactionIndex)
+
+    await assert.rejects(removeAdministrator(owner, family, other, 2, 2), /requirements changed/)
+    const removal = await removeAdministrator(owner, family, other, 2, 1)
+    const removalIndex = removal.deferredIndex
+    const removalProposal = registerProposal(removal, removalIndex)
+    assert.equal((await readFamily(family)).threshold, 2)
+    await assert.rejects(executeVaultAction(owner, family, removalIndex, async () => {}), /has not been approved/)
+    await approveAsOther(removalProposal, removalIndex)
+    const executeRemoval = await executeVaultAction(owner, family, removalIndex, async () => {})
+    persistFixtureState(joint, succeeds(simulate(joint, owner, executeRemoval.instructions)), family, removalProposal)
+
+    const updated = await readFamily(family)
+    assert.equal(updated.threshold, 1)
+    assert.deepEqual(updated.administrators, [owner.toBase58()])
+    assert.deepEqual(updated.proposals.map(({ index }) => index), [String(approvedPayment.transactionIndex)])
+    await assert.rejects(approveProposal(other, family, openPayment.transactionIndex), /requires a Kinrill administrator/)
+    const stillExecutable = await executeVaultAction(owner, family, approvedPayment.transactionIndex, async () => {})
+    const paid = succeeds(simulate(joint, owner, stillExecutable.instructions))
+    assert.equal(tokenAmount(post(paid, merchantToken)), 20_000n)
   })
 
   await t.test('the payment endpoint returns unsigned valid payments and surfaces actual Squads simulation errors', async (caseTest) => {

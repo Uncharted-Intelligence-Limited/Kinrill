@@ -77,6 +77,8 @@ class TransactionReviewTest {
         val execution = review("Execute")
         val allowance = review("Limit")
         val replacement = review("ReplaceLimitAddFirst")
+        val removal = review("RemoveAdministrator")
+        val threshold = review("SetApprovalThreshold")
         listOf(
             wrongVote,
             execution.copy(intent = execution.intent.copy(index = index + BigInteger.ONE)),
@@ -84,6 +86,9 @@ class TransactionReviewTest {
             allowance.copy(intent = allowance.intent.copy(recipients = setOf(member))),
             allowance.copy(intent = allowance.intent.copy(allowance = limit)),
             replacement.copy(intent = replacement.intent.copy(allowance = recipient)),
+            removal.copy(intent = removal.intent.copy(member = recipient)),
+            removal.copy(intent = removal.intent.copy(newThreshold = 2)),
+            threshold.copy(intent = threshold.intent.copy(newThreshold = 3)),
         ).forEach { altered ->
             val result = runCatching { verifyWalletTransaction(wire(altered), altered) }
             assertTrue("Accepted altered ${altered.action} intent", result.isFailure)
@@ -112,6 +117,8 @@ class TransactionReviewTest {
                 recipients = setOf(recipient), allowance = limit.takeIf { replacesAllowance })
             FamilyAction.Revoke -> TransactionIntent(allowance = limit)
             FamilyAction.AddAdministrator -> TransactionIntent(member = member)
+            FamilyAction.RemoveAdministrator -> TransactionIntent(member = member, threshold = 2, newThreshold = 1)
+            FamilyAction.SetApprovalThreshold -> TransactionIntent(threshold = 2, newThreshold = 1)
             FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute -> TransactionIntent(index = index)
             else -> TransactionIntent()
         }

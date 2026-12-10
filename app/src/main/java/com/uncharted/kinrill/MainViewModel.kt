@@ -92,6 +92,7 @@ data class WalletUiState(
     val market: JSONObject? = null,
     val limits: List<SpendingLimit> = emptyList(),
     val admin: Boolean = false,
+    val administrators: List<String> = emptyList(),
     val familyAccessLoading: Boolean = false,
     val chainTime: Long = 0,
     val receipts: List<FamilyReceipt> = emptyList(),
@@ -182,7 +183,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val savedFamilies = address?.let(families::list).orEmpty()
         _uiState.update {
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
-                collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
+                collateral = null, debt = null, review = null, limits = emptyList(), admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 incomingPaymentRequestId = null, budget = preferences.monthlyBudget(family),
@@ -217,11 +218,13 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 updateFamily { it.copy(familyAccessLoading = false, monthlySpendingLoading = false, message = error.message) }
                 return@launch
             }
-            val admin = wallet in data.getJSONArray("administrators").strings()
+            val administrators = data.getJSONArray("administrators").strings()
+            val admin = wallet in administrators
             val limits = data.getJSONArray("limits").objects().map(::decodeLimit)
             updateFamily { current ->
                 current.copy(
-                    familyAccessLoading = false, admin = admin, chainTime = data.optLong("chainTime"),
+                    familyAccessLoading = false, admin = admin, administrators = if (admin) administrators else emptyList(),
+                    chainTime = data.optLong("chainTime"),
                     limits = if (admin) limits else limits.filter { it.member == wallet },
                     monthlySpendingLoading = admin,
                     spending = if (admin) data.getString("spending").toBigInteger() else null,
@@ -367,9 +370,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         .map { it.address }.toSet(),
                     index = actionFields["index"]?.trim()?.toBigInteger(),
                     market = state.market?.optString("market")?.takeIf(String::isNotBlank),
-                    threshold = state.approvalThreshold,
+                    threshold = actionFields["currentThreshold"]?.toInt() ?: state.approvalThreshold,
                     withdrawalRate = prepared.optString("withdrawalRate").takeIf { it.length in 1..48 }?.toBigDecimalOrNull(),
                     settlement = settlement,
+                    newThreshold = actionFields["newThreshold"]?.toInt(),
                 )
                 val description = buildList {
                     add(action.title)
@@ -378,7 +382,11 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         settlement.forEach { entry -> add("${formatAmount(entry.amount)} USDC to ${entry.recipient}") }
                     }
                     paymentRequest?.let { add("Signed payment request from ${it.approval.requester}") }
-                    if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
+                    if (action in setOf(FamilyAction.AddAdministrator, FamilyAction.RemoveAdministrator, FamilyAction.SetApprovalThreshold)) {
+                        val after = intent.newThreshold ?: intent.threshold.coerceAtLeast(2)
+                        add("Approvals required now: ${intent.threshold}. Required after the change: $after.")
+                        if (state.proposals.any { it.status == "Active" }) add("This change invalidates older proposals still awaiting votes.")
+                    }
                     if (action in setOf(FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute)) {
                         val index = actionFields.getValue("index")
                         add("Squads proposal #$index")
@@ -567,7 +575,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
-                liquidSol = null, market = null, admin = false, review = null, incoming = null,
+                liquidSol = null, market = null, admin = false, administrators = emptyList(), review = null, incoming = null,
                 paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
                 approvalToShare = null, budget = preferences.monthlyBudget(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
@@ -693,7 +701,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) request.link.address else requireNotNull(attempt.family)
                 }
                 val data = api.family(family)
-                val administrator = wallet in data.getJSONArray("administrators").strings()
+                val administrators = data.getJSONArray("administrators").strings()
+                val administrator = wallet in administrators
                 val member = data.getJSONArray("limits").objects().any { it.getString("member") == wallet }
                 val receivedPayment = when (request) {
                     is IncomingLink.Approval -> {
@@ -721,13 +730,15 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     refresh()
                 }
                 _uiState.update {
+                    val access = it.copy(admin = administrator, administrators = if (administrator) administrators else emptyList(),
+                        approvalThreshold = data.getInt("threshold"))
                     when (request) {
-                        is IncomingLink.Approval -> it.copy(admin = true, paymentRequests = paymentInbox.list(wallet, family),
+                        is IncomingLink.Approval -> access.copy(paymentRequests = paymentInbox.list(wallet, family),
                             incomingPaymentRequestId = newRequestId,
                             message = if (newRequestId == null) "A proposal was already created for this request." else null)
                         is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) {
-                            it.copy(admin = administrator, message = "Family account opened.")
-                        } else it.copy(admin = administrator, incoming = request.link)
+                            access.copy(message = "Family account opened.")
+                        } else access.copy(incoming = request.link)
                     }
                 }
             } catch (error: CancellationException) {

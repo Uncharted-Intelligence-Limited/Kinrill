@@ -10,6 +10,8 @@ enum class FamilyAction(val code: String, val title: String) {
     Limit("limit", "Set allowance"),
     Revoke("revoke", "Revoke allowance"),
     AddAdministrator("addAdmin", "Add co-administrator"),
+    RemoveAdministrator("removeAdmin", "Remove administrator"),
+    SetApprovalThreshold("approvalThreshold", "Change required approvals"),
     Approve("approve", "Approve family proposal"),
     Reject("reject", "Reject family proposal"),
     Cancel("cancel", "Cancel approved proposal"),
@@ -56,6 +58,7 @@ data class TransactionIntent(
     val threshold: Int = 1,
     val withdrawalRate: BigDecimal? = null,
     val settlement: List<SettlementPayment> = emptyList(),
+    val newThreshold: Int? = null,
 )
 data class FamilyReceipt(
     val signature: String,
