@@ -2,6 +2,7 @@ package com.uncharted.kinrill
 
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.DevnetUsdcMint
+import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.KinrillAppLinks
@@ -70,6 +71,25 @@ class IncomingLinkTest {
             shared.substringBefore('#'),
         ).forEach { value ->
             assertThrows(IllegalArgumentException::class.java) { IncomingLink.parse(value, identity) }
+        }
+    }
+
+    @Test
+    fun notificationLinksKeepTheFamilyAndOpenOnlyKnownAlertPages() {
+        for (page in FamilyAlertPage.entries) {
+            val alert = IncomingLink.Alert(address, page)
+            assertEquals(alert, IncomingLink.parse(alert.encode()))
+            assertFalse(alert.needsCurrentFamily)
+        }
+        val credit = IncomingLink.Alert(address, FamilyAlertPage.Credit).encode()
+        listOf(
+            credit.replace("/credit?", "/pay?"),
+            credit.replace("alert/", "alert:443/"),
+            credit.replace("solana%3Adevnet", "solana%3Amainnet"),
+            "$credit#extra",
+            "$credit&address=$address",
+        ).forEach { value ->
+            assertThrows(IllegalArgumentException::class.java) { IncomingLink.parse(value) }
         }
     }
 

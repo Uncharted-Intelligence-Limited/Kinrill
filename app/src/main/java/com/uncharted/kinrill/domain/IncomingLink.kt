@@ -21,6 +21,25 @@ internal sealed interface IncomingLink {
         override val needsCurrentFamily = false
     }
 
+    data class Alert(val family: String, val page: FamilyAlertPage) : IncomingLink {
+        override val title = "Family alert"
+        override val needsCurrentFamily = false
+
+        fun encode() = FamilyLink(FamilyLink.Kind.Family, family).encode()
+            .replaceFirst("://family?", "://alert/${page.path}?")
+
+        companion object {
+            fun decode(uri: URI): Alert {
+                val page = FamilyAlertPage.entries.firstOrNull { uri.rawPath == "/${it.path}" }
+                require(page != null && uri.port == -1 && uri.rawUserInfo == null && uri.rawFragment == null) {
+                    "The notification link is invalid."
+                }
+                val family = FamilyLink.decode("$KinrillLinkScheme://family?${uri.rawQuery.orEmpty()}")
+                return Alert(family.address, page)
+            }
+        }
+    }
+
     companion object {
         fun parse(raw: String, identityUrl: String = BuildConfig.IDENTITY_URL): IncomingLink {
             require(raw.length <= 1600) { "This link is too long." }
@@ -35,8 +54,15 @@ internal sealed interface IncomingLink {
 
         private fun parseNative(uri: URI): IncomingLink {
             require(isKinrillLinkScheme(uri.scheme)) { "Open a Kinrill invitation or a Devnet USDC payment code." }
-            return if (uri.host == "approval") Approval(PaymentApproval.parse(uri.toString()))
-            else Code(FamilyLink.decode(uri.toString()))
+            return when (uri.host) {
+                "approval" -> Approval(PaymentApproval.parse(uri.toString()))
+                "alert" -> Alert.decode(uri)
+                else -> Code(FamilyLink.decode(uri.toString()))
+            }
         }
     }
+}
+
+enum class FamilyAlertPage(val path: String) {
+    Budget("budget"), Credit("credit"),
 }

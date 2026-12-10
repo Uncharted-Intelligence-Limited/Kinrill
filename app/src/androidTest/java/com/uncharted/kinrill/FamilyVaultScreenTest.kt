@@ -29,6 +29,7 @@ import com.uncharted.kinrill.data.WalletFunds
 import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
@@ -64,6 +65,24 @@ class FamilyVaultScreenTest {
     private var liquidityRefreshes = 0
     private var walletBalanceRefreshes = 0
     private var budgetRequest: Pair<String, Long>? = null
+
+    @Test
+    fun alertOpensCreditOrBringsTheBudgetIntoView() {
+        state.value = state.value.copy(address = "administrator", alertPage = FamilyAlertPage.Credit)
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC borrowing").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, state.value.alertPage) }
+        compose.runOnIdle { state.value = state.value.copy(alertPage = FamilyAlertPage.Budget) }
+        compose.onNodeWithText("Household budget").assertIsDisplayed()
+        compose.onNodeWithText("Monthly plan").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, state.value.alertPage) }
+        compose.runOnIdle {
+            state.value = state.value.copy(pendingLink = PendingLinkUi(
+                "Family alert", "Switch to a current administrator wallet.", retryable = true,
+            ))
+        }
+        compose.onNodeWithText("Switch to a current administrator wallet.").assertIsDisplayed()
+    }
 
     @Test
     fun budgetEditorKeepsTheRevisionTheAdministratorOpened() {
@@ -633,6 +652,7 @@ class FamilyVaultScreenTest {
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
+                    onAlertOpened = { state.value = state.value.copy(alertPage = null) },
                     onReserveLiquidity = { liquidityRefreshes++ },
                 )
             }

@@ -41,6 +41,7 @@ import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.IncomingLink
@@ -126,6 +127,7 @@ data class WalletUiState(
     val pendingPaymentRequestIds: Set<String> = emptySet(),
     val incomingPaymentRequestId: String? = null,
     val alertsEnabled: Boolean = false,
+    val alertPage: FamilyAlertPage? = null,
     val budget: BigInteger = DefaultMonthlyBudget,
     val budgetRevision: Long = 0,
     val monthlySpending: MonthlySpending? = null,
@@ -152,6 +154,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
     private var lastLinkAttempt: LinkAttempt? = null
     private var checkingLink = false
+    private var pendingAlertPermission: Pair<String, String>? = null
     private var boundWallet = false
     private val seekerConnect = SeekerConnect(
         SeekerConnectConfig(
@@ -218,7 +221,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 budgetRevision = sharedBudget?.revision ?: 0,
                 earningsSharePercent = preferences.earningsSharePercent(family),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
-                alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
+                alertsEnabled = false, alertPage = null,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
         }
         refresh()
@@ -252,9 +255,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
             val administrators = data.getJSONArray("administrators").strings()
             val admin = wallet in administrators
             val limits = data.getJSONArray("limits").objects().map(::decodeLimit)
+            if (!isActive) return@launch
+            val alertsEnabled = FamilyAlerts.syncAccess(getApplication(), family, wallet, administrators)
             updateFamily { current ->
                 current.copy(
                     familyAccessLoading = false, admin = admin, administrators = if (admin) administrators else emptyList(),
+                    alertsEnabled = admin && alertsEnabled, alertPage = current.alertPage.takeIf { admin },
                     chainTime = data.optLong("chainTime"),
                     limits = if (admin) limits else limits.filter { it.member == wallet },
                     monthlySpendingLoading = admin,
@@ -650,10 +656,31 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     fun setAlerts(enabled: Boolean) {
-        val family = _uiState.value.family ?: return
-        FamilyAlerts.setEnabled(getApplication(), family, enabled)
+        val state = _uiState.value
+        val family = state.family ?: return
+        val wallet = state.address ?: return
+        if (!state.admin) return
+        FamilyAlerts.setEnabled(getApplication(), family, wallet.takeIf { enabled })
         _uiState.update { it.copy(alertsEnabled = enabled) }
     }
+
+    fun beginAlertPermission(): Boolean {
+        val state = _uiState.value
+        val family = state.family ?: return false
+        val wallet = state.address ?: return false
+        if (!state.admin) return false
+        pendingAlertPermission = wallet to family
+        return true
+    }
+
+    fun finishAlertPermission(granted: Boolean) {
+        val (wallet, family) = pendingAlertPermission ?: return
+        pendingAlertPermission = null
+        val state = _uiState.value
+        if (granted && state.address == wallet && state.family == family) setAlerts(true)
+    }
+
+    fun clearAlertPage() = _uiState.update { it.copy(alertPage = null) }
 
     private fun chooseFamily(wallet: String, address: String) {
         families.remember(wallet, address, activate = true)
@@ -674,7 +701,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 earningsSharePercent = preferences.earningsSharePercent(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
-                alertsEnabled = address?.let { preferences.getBoolean("alerts:$it", false) } ?: false)
+                alertsEnabled = false, alertPage = null)
         }
         resolvePendingLink()
     }
@@ -726,7 +753,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }
                 check(_uiState.value.address == wallet && _uiState.value.family == family) { "The selected vault changed." }
                 families.archive(wallet, family)
-                FamilyAlerts.setEnabled(getApplication(), family, false)
+                FamilyAlerts.setEnabled(getApplication(), family, null)
                 showFamily(wallet, null)
                 _uiState.update { it.copy(message = "Vault archived on this device.") }
                 refresh()
@@ -842,6 +869,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             try {
                 val family = when (request) {
                     is IncomingLink.Approval -> request.request.family
+                    is IncomingLink.Alert -> request.family
                     is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) request.link.address else requireNotNull(attempt.family)
                 }
                 val data = api.family(family)
@@ -853,6 +881,19 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         check(administrator) { "Switch to an administrator wallet for this family." }
                         val verified = api.verifyApproval(request.request.toJson())
                         ReceivedPaymentRequest(verified.getString("id"), request.request)
+                    }
+                    is IncomingLink.Alert -> {
+                        if (isCurrent(attempt) && !administrator) {
+                            FamilyAlerts.syncAccess(getApplication(), family, wallet, administrators)
+                            if (family == attempt.family) {
+                                _uiState.update {
+                                    it.copy(admin = false, administrators = emptyList(), alertsEnabled = false, alertPage = null)
+                                }
+                                refresh()
+                            }
+                        }
+                        check(administrator) { "Switch to a current administrator wallet to open this family alert." }
+                        null
                     }
                     is IncomingLink.Code -> {
                         when (request.link.kind) {
@@ -869,10 +910,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }
                 val newRequestId = receivedPayment?.takeIf { paymentInbox.receive(wallet, it) }?.id
                 dismissPendingLink()
-                if (family != _uiState.value.family) {
-                    chooseFamily(wallet, family)
-                    refresh()
-                }
+                val changedFamily = family != _uiState.value.family
+                if (changedFamily) chooseFamily(wallet, family)
+                if (changedFamily || request is IncomingLink.Alert) refresh()
                 _uiState.update {
                     val access = it.copy(admin = administrator, administrators = if (administrator) administrators else emptyList(),
                         approvalThreshold = data.getInt("threshold"))
@@ -880,6 +920,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         is IncomingLink.Approval -> access.copy(paymentRequests = paymentInbox.list(wallet, family),
                             incomingPaymentRequestId = newRequestId,
                             message = if (newRequestId == null) "A proposal was already created for this request." else null)
+                        is IncomingLink.Alert -> access.copy(alertPage = request.page)
                         is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) {
                             access.copy(message = "Family account opened.")
                         } else access.copy(incoming = request.link)

@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
     }
     private val alertPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) controller.setAlerts(true)
+        controller.finishAlertPermission(granted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
                     onClearIncomingPaymentRequest = model::clearIncomingPaymentRequest,
                     onRemovePaymentRequest = model::removePaymentRequest,
                     onAlerts = ::setAlerts,
+                    onAlertOpened = model::clearAlertPage,
                 )
                 SeekerConnectDialogs(model.dialogs)
             }
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
     private fun setAlerts(enabled: Boolean) {
         if (enabled && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            alertPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (controller.beginAlertPermission()) alertPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else controller.setAlerts(enabled)
     }
 }

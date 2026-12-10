@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -46,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +79,7 @@ import com.uncharted.kinrill.domain.AllowancePaymentFailure
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
@@ -127,6 +131,7 @@ fun FamilyVaultScreen(
     onRequestApproval: (Map<String, String>) -> Unit,
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
+    onAlertOpened: () -> Unit = {},
     onMarketHistory: () -> Unit = {},
     onReserveLiquidity: () -> Unit = {},
     onRetryLink: () -> Unit = {},
@@ -165,6 +170,7 @@ fun FamilyVaultScreen(
     val pages = if (state.admin) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
     val activeTab = tab.takeIf { it in pages } ?: Page.Home
     val pageScroll = rememberScrollState()
+    val budgetSection = remember { BringIntoViewRequester() }
     val selectedPayment = state.paymentRequests.firstOrNull { state.admin && it.id == selectedPaymentRequestId && it.approval.family == state.family }
     val ownAllowances = state.limits.filter { it.member == state.address }
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
@@ -212,7 +218,28 @@ fun FamilyVaultScreen(
     LaunchedEffect(state.review) {
         if (state.review?.action == FamilyAction.Pay && action == FamilyAction.Pay && !approvalOnly) action = null
     }
-    LaunchedEffect(activeTab, selectedPaymentRequestId) { pageScroll.scrollTo(0) }
+    LaunchedEffect(activeTab, selectedPaymentRequestId) {
+        if (state.alertPage == null) pageScroll.scrollTo(0)
+    }
+    LaunchedEffect(state.pendingLink?.retryable) {
+        if (state.pendingLink?.retryable == true) pageScroll.scrollTo(0)
+    }
+    LaunchedEffect(state.alertPage, state.admin, state.address, state.family, activeTab, selectedPaymentRequestId) {
+        val alert = state.alertPage?.takeIf { state.admin } ?: return@LaunchedEffect
+        val target = if (alert == FamilyAlertPage.Budget) Page.Home else Page.Credit
+        if (selectedPaymentRequestId != null || activeTab != target) {
+            selectedPaymentRequestId = null
+            tab = target
+            return@LaunchedEffect
+        }
+        if (alert == FamilyAlertPage.Budget) {
+            withFrameNanos { }
+            budgetSection.bringIntoView()
+        } else {
+            pageScroll.scrollTo(0)
+        }
+        onAlertOpened()
+    }
     LaunchedEffect(state.incomingPaymentRequestId) {
         state.incomingPaymentRequestId?.let {
             selectedPaymentRequestId = it
@@ -348,6 +375,7 @@ fun FamilyVaultScreen(
                     } else {
                         Home(
                             state = state,
+                            budgetSectionModifier = Modifier.bringIntoViewRequester(budgetSection),
                             onConnect = onConnect,
                             onOpenCode = { field = ""; input = Input.Code },
                             onCreate = { onPrepare(FamilyAction.Create, emptyMap()) },
@@ -806,7 +834,7 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?) {
 
 @Composable
 private fun Home(
-    state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit,
+    state: WalletUiState, budgetSectionModifier: Modifier, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit,
     onBudget: () -> Unit, onReserveScenario: () -> Unit, onCurrency: () -> Unit, navigate: (Page) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -876,7 +904,7 @@ private fun Home(
         FamilyAccountRow(Page.Credit, "Credit", "SOL-backed USDC", state.debt?.let(::usdc), false, true, navigate)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(budgetSectionModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Section("Household budget")
             TextButton(onClick = onBudget) { Text("Edit budget") }

@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import com.funkatronics.encoders.Base58
 import com.uncharted.kinrill.data.FamilyAlertWorker
 import com.uncharted.kinrill.data.FamilyAlerts
+import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SharedBudgetPlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,6 +42,7 @@ class FamilyAlertsInstrumentedTest {
         assertTrue("Allow notifications on the dedicated test emulator", notifications.areNotificationsEnabled())
         val work = WorkManager.getInstance(context)
         val family = Base58.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
+        val administrator = Base58.encodeToString(ByteArray(32).also(SecureRandom()::nextBytes))
         val preferences = context.getSharedPreferences("familyvault", Context.MODE_PRIVATE)
         val monthly = "Monthly spending reached the plan"
         val collateral = "Collateral buffer is low"
@@ -64,15 +66,23 @@ class FamilyAlertsInstrumentedTest {
             }
         }
 
-        AlertApi(endpoint.port).use { api ->
+        AlertApi(endpoint.port, administrator).use { api ->
             try {
-                preferences.edit().putString("budget:$family", "300000000").commit()
-                FamilyAlerts.setEnabled(context, family, true)
+                SavedFamilies(preferences).apply {
+                    remember(administrator, family, activate = true)
+                    rename(administrator, family, "Trip vault")
+                }
+                preferences.edit().putString("budget:$family", "300000000").putBoolean("alerts:$family", true).commit()
+                checkAgain()
+                assertTrue("An older setting without a verified wallet should stay quiet", familyNotifications().isEmpty())
+                assertTrue(FamilyAlerts.syncAccess(context, family, administrator, listOf(administrator)))
                 await("three separate Android notifications") {
                     titles() == setOf(monthly, collateral, reserves) && preferences.getString("risk:$family", null) == "1:1"
                 }
                 val periodicId = work.getWorkInfosForUniqueWork("alerts:$family").get(2, TimeUnit.SECONDS).single().id
                 assertEquals(3, familyNotifications().size)
+                assertEquals(3, familyNotifications().map { it.notification.contentIntent }.toSet().size)
+                assertTrue(familyNotifications().all { it.notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT) == "Trip vault" })
                 clearVisibleAlerts()
                 checkAgain()
                 assertTrue("The same budget period and risk states should stay quiet", familyNotifications().isEmpty())
@@ -136,16 +146,20 @@ class FamilyAlertsInstrumentedTest {
                 checkAgain()
                 assertEquals("An older response must not replace the shared plan", setOf(monthly), titles())
 
-                FamilyAlerts.setEnabled(context, family, false)
-                await("the family's work to cancel and notifications to clear") {
+                api.administrator = null
+                checkAgain()
+                await("revoked administrator's work to cancel and notifications to clear") {
                     familyNotifications().isEmpty() && work.getWorkInfoById(periodicId).get(2, TimeUnit.SECONDS)?.state == WorkInfo.State.CANCELLED
                 }
+                assertTrue("The revoked wallet's preference was disabled", !preferences.getBoolean("alerts:$family", true))
                 checkAgain()
                 assertTrue("A disabled family should stay quiet", familyNotifications().isEmpty())
             } finally {
-                FamilyAlerts.setEnabled(context, family, false)
+                FamilyAlerts.setEnabled(context, family, null)
                 preferences.edit().remove("alerts:$family").remove("budget:$family").remove("risk:$family")
                     .remove("budget-alert:$family").remove("spending-funding-alert:$family")
+                    .remove("family:$administrator").remove("known-families:$administrator")
+                    .remove("archived-families:$administrator").remove("family-name:$administrator:$family")
                     .remove("shared-budget:${BuildConfig.API_URL}:$family").commit()
             }
         }
@@ -159,7 +173,7 @@ class FamilyAlertsInstrumentedTest {
         }
     }
 
-    private class AlertApi(port: Int) : AutoCloseable {
+    private class AlertApi(port: Int, @Volatile var administrator: String?) : AutoCloseable {
         private val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
         @Volatile var monthStart = 1_796_083_200L
         @Volatile var atRisk = true
@@ -194,7 +208,10 @@ class FamilyAlertsInstrumentedTest {
                 }
                 "/api/kamino/positions" -> """{"debt":"${if (atRisk) 200_000_000 else 0}","protocolLtv":0.75,
                     "liquidationLtv":0.8,"oraclePrices":{},"collateral":"0","supplied":"0"}"""
-                "/api/family" -> """{"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0","liquidSol":"$liquidSol"}"""
+                "/api/family" -> {
+                    val admins = administrator?.let { "\"$it\"" }.orEmpty()
+                    """{"administrators":[$admins],"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0","liquidSol":"$liquidSol"}"""
+                }
                 "/api/quotes" -> """{"quotes":[{"asset":"USDC","usd":"1","updatedAt":${System.currentTimeMillis()}},
                     {"asset":"SOL","usd":"$solPrice","updatedAt":${System.currentTimeMillis()}}],"stale":$staleQuotes}"""
                 else -> null
