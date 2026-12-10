@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -48,25 +49,32 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         if (!prefs.getBoolean("alerts:$family", false) || !hasPermission()) return Result.success()
         return try {
             val api = FamilyVaultApi()
-            val snapshot = api.family(family)
             val positions = api.positions(family)
-            val quote = api.prices()
-            val spending = snapshot.getString("spending").toBigInteger()
-            val budget = prefs.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000)
-            val totalUsdc = spending + snapshot.getString("savings").toBigInteger() + snapshot.getString("credit").toBigInteger() + positions.getString("supplied").toBigInteger()
-            val totalSol = snapshot.getString("liquidSol").toBigInteger() + positions.getString("collateral").toBigInteger()
             val debt = positions.getString("debt").toBigInteger()
-            val coverage = calculateCoverage(mapOf("USDC" to totalUsdc.toBigDecimal(6), "SOL" to totalSol.toBigDecimal(9)), quote.prices, debt, spending, budget)
             val ltv = positions.optDouble("protocolLtv")
             val threshold = positions.optDouble("liquidationLtv")
-            val creditRisk = !positions.isNull("oraclePrices") && debt.signum() > 0 && threshold > 0 && ltv >= threshold * 0.85
-            val budgetRisk = !quote.stale && (coverage.months?.let { it < 1.toBigDecimal() } == true)
-            val state = "${if (creditRisk) 1 else 0}:${if (budgetRisk) 1 else 0}"
-            if (state != "0:0" && state != prefs.getString("risk:$family", "0:0")) {
-                notify(family, if (creditRisk) "Collateral buffer is low" else "Family reserves cover less than one month")
+            val creditRisk = when {
+                debt.signum() == 0 -> false
+                !positions.isNull("oraclePrices") && ltv.isFinite() && threshold.isFinite() && threshold > 0 -> ltv >= threshold * 0.85
+                else -> null
             }
-            prefs.edit().putString("risk:$family", state).apply()
-            Result.success()
+            val previous = prefs.getString("risk:$family", "0:0").orEmpty().split(':')
+            val hadCreditRisk = previous.getOrNull(0) == "1"
+            val hadBudgetRisk = previous.getOrNull(1) == "1"
+            fun saveRisks(credit: Boolean, budget: Boolean) {
+                prefs.edit().putString("risk:$family", "${if (credit) 1 else 0}:${if (budget) 1 else 0}").apply()
+            }
+            val creditChanged = creditRisk == true && !hadCreditRisk
+            if (creditChanged) notify(family, "Collateral buffer is low", "Open Kinrill to review the Kamino position.")
+            if (creditRisk != null) saveRisks(creditRisk, hadBudgetRisk)
+
+            val budgetRisk = checkBudget(api, family, prefs, debt, positions.getString("supplied").toBigInteger(),
+                positions.getString("collateral").toBigInteger())
+            if (budgetRisk == true && !hadBudgetRisk && !creditChanged) {
+                notify(family, "Family reserves cover less than one month", "Coverage uses CoinGecko reference prices.")
+            }
+            if (budgetRisk != null) saveRisks(creditRisk ?: hadCreditRisk, budgetRisk)
+            if (creditRisk == null || budgetRisk == null) Result.retry() else Result.success()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -74,17 +82,33 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
+    private suspend fun checkBudget(
+        api: FamilyVaultApi, family: String, prefs: SharedPreferences,
+        debt: BigInteger, supplied: BigInteger, collateral: BigInteger,
+    ): Boolean? {
+        val snapshot = api.family(family)
+        val quote = api.prices()
+        if (quote.stale) return null
+        val spending = snapshot.getString("spending").toBigInteger()
+        val budget = prefs.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000)
+        val totalUsdc = spending + snapshot.getString("savings").toBigInteger() + snapshot.getString("credit").toBigInteger() + supplied
+        val totalSol = snapshot.getString("liquidSol").toBigInteger() + collateral
+        val coverage = calculateCoverage(mapOf("USDC" to totalUsdc.toBigDecimal(6), "SOL" to totalSol.toBigDecimal(9)),
+            quote.prices, debt, spending, budget)
+        return coverage.months?.let { it < 1.toBigDecimal() }
+    }
+
     private fun hasPermission() = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun notify(family: String, title: String) {
+    private fun notify(family: String, title: String, detail: String) {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
         val open = Intent(applicationContext, MainActivity::class.java)
         val pending = PendingIntent.getActivity(applicationContext, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val alert = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
-            .setContentText("Open Kinrill to review the household balance.")
+            .setContentText(detail)
             .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
         if (hasPermission()) manager.notify(family.hashCode(), alert)
     }

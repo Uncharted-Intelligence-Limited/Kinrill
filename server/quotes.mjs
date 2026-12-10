@@ -1,27 +1,50 @@
 const COINS = { solana: 'SOL', seeker: 'SKR', 'usd-coin': 'USDC' }
 const CACHE_FRESH_MS = 60_000
 const CACHE_STALE_MS = 15 * 60_000
+const HOUR = 60 * 60_000
+const DAY = 24 * HOUR
+const HISTORY_DAYS = 30
 
-export function createQuoteService({ key, plan = 'demo', fetcher = fetch, now = Date.now } = {}) {
+function coinGeckoClient({ key, plan = 'demo', fetcher = fetch }) {
   const origin = plan === 'pro' ? 'https://pro-api.coingecko.com' : 'https://api.coingecko.com'
   const header = plan === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'
-  const url = new URL('/api/v3/simple/price', origin)
-  url.search = new URLSearchParams({
-    ids: Object.keys(COINS).join(','),
-    vs_currencies: 'usd',
-    include_24hr_change: 'true',
-    include_last_updated_at: 'true',
-  }).toString()
-  let snapshot
-  let pending
-
-  async function load() {
+  return async (path, parameters) => {
+    const url = new URL(path, origin)
+    url.search = new URLSearchParams(parameters)
     const result = await fetcher(url, {
       headers: key ? { [header]: key, Accept: 'application/json' } : { Accept: 'application/json' },
       signal: AbortSignal.timeout(8_000),
     })
     if (!result.ok) throw new Error('CoinGecko is temporarily unavailable.')
-    const data = await result.json()
+    return result.json()
+  }
+}
+
+function cachedMarketData(load, now, freshMs, staleMs) {
+  let snapshot
+  let pending
+  return async () => {
+    if (snapshot && now() - snapshot.fetchedAt < freshMs) return { ...snapshot, stale: false }
+    pending ??= load().then((data) => {
+      snapshot = { ...data, fetchedAt: now(), source: 'CoinGecko' }
+      return snapshot
+    }).finally(() => { pending = undefined })
+    try {
+      return { ...await pending, stale: false }
+    } catch (error) {
+      if (snapshot && now() - snapshot.fetchedAt < staleMs) return { ...snapshot, stale: true }
+      throw error
+    }
+  }
+}
+
+export function createQuoteService({ now = Date.now, ...options } = {}) {
+  const get = coinGeckoClient(options)
+  return cachedMarketData(async () => {
+    const data = await get('/api/v3/simple/price', {
+      ids: Object.keys(COINS).join(','), vs_currencies: 'usd',
+      include_24hr_change: 'true', include_last_updated_at: 'true',
+    })
     const quotes = []
     for (const [id, asset] of Object.entries(COINS)) {
       const coin = data[id]
@@ -35,18 +58,42 @@ export function createQuoteService({ key, plan = 'demo', fetcher = fetch, now = 
       })
     }
     if (!quotes.length) throw new Error('CoinGecko returned no usable market prices.')
-    snapshot = { quotes, fetchedAt: now(), source: 'CoinGecko' }
-    return snapshot
-  }
+    return { quotes }
+  }, now, CACHE_FRESH_MS, CACHE_STALE_MS)
+}
 
-  return async function getQuotes() {
-    if (snapshot && now() - snapshot.fetchedAt < CACHE_FRESH_MS) return { ...snapshot, stale: false }
-    pending ??= load().finally(() => { pending = undefined })
-    try {
-      return { ...await pending, stale: false }
-    } catch (error) {
-      if (snapshot && now() - snapshot.fetchedAt < CACHE_STALE_MS) return { ...snapshot, stale: true }
-      throw error
+export function createSolHistoryService({ now = Date.now, ...options } = {}) {
+  const get = coinGeckoClient(options)
+  return cachedMarketData(async () => {
+    const data = await get('/api/v3/coins/solana/market_chart', { vs_currency: 'usd', days: String(HISTORY_DAYS) })
+    const end = now()
+    const start = end - HISTORY_DAYS * DAY
+    const chronological = new Map()
+    for (const pair of Array.isArray(data?.prices) ? data.prices : []) {
+      if (!Array.isArray(pair)) continue
+      const [at, usd] = pair
+      if (Number.isSafeInteger(at) && at >= start && at <= end && Number.isFinite(usd) && usd > 0) {
+        chronological.set(at, { at, usd })
+      }
     }
-  }
+    const samples = [...chronological.values()].sort((a, b) => a.at - b.at)
+    const first = samples[0]
+    const last = samples.at(-1)
+    if (!first || first.at - start > HOUR * 6 || end - last.at > HOUR * 6 ||
+        samples.some((sample, index) => index > 0 && sample.at - samples[index - 1].at > HOUR * 6)) {
+      throw new Error('CoinGecko returned an incomplete SOL price history.')
+    }
+
+    let peak = first
+    let drawdown = { fraction: 0, peak: first, trough: first }
+    const chartDays = new Map()
+    for (const sample of samples) {
+      if (sample.usd > peak.usd) peak = sample
+      const fraction = 1 - sample.usd / peak.usd
+      if (fraction > drawdown.fraction) drawdown = { fraction, peak, trough: sample }
+      chartDays.set(Math.floor(sample.at / DAY), sample)
+    }
+    const chart = new Map([...chartDays.values(), first, drawdown.peak, drawdown.trough].map((sample) => [sample.at, sample]))
+    return { days: HISTORY_DAYS, asOf: last.at, drawdown, samples: [...chart.values()].sort((a, b) => a.at - b.at) }
+  }, now, HOUR, DAY)
 }

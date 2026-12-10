@@ -2,6 +2,11 @@
 
 Kinrill is a native Android app for family spending allowances, savings and credit on Solana Devnet. The Android app uses Kotlin, Jetpack Compose and Material 3 Expressive 1.5.0. It starts from Solana Mobile’s official Kotlin Compose Minimal template.
 
+## Screenshots
+
+<img src="docs/screenshots/home-devnet.png" width="300" alt="Kinrill Devnet household dashboard with independent wallet connected">
+<img src="docs/screenshots/credit-history.png" width="300" alt="Kinrill credit screen showing the 30-day SOL drawdown with CoinGecko attribution">
+
 ## Run locally
 
 Start the API with Node.js 24. Both development and review modes use test assets on Devnet.
@@ -32,6 +37,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 ## How CoinGecko is used
 
 Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
+
+Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance.
 
 ## Devnet verification
 

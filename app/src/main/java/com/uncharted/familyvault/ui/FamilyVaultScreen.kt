@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,10 +67,14 @@ import com.uncharted.familyvault.domain.UsdcDecimals
 import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyLink
 import com.uncharted.familyvault.domain.SavingsEarnings
+import com.uncharted.familyvault.domain.SolHistory
 import com.uncharted.familyvault.domain.SpendingPeriod
 import com.uncharted.familyvault.domain.calculateCoverage
+import com.uncharted.familyvault.domain.estimateBorrowInterest
+import com.uncharted.familyvault.domain.estimateCreditScenario
 import com.uncharted.familyvault.domain.formatAmount
 import java.math.BigInteger
+import java.math.BigDecimal
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -103,6 +108,7 @@ fun FamilyVaultScreen(
     onRequestApproval: (Map<String, String>) -> Unit,
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
+    onMarketHistory: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
     var input by rememberSaveable { mutableStateOf<Input?>(null) }
@@ -129,6 +135,7 @@ fun FamilyVaultScreen(
             onClearIncoming()
         }
     }
+    LaunchedEffect(tab) { if (tab == Page.Credit) onMarketHistory() }
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.surface,
@@ -230,7 +237,7 @@ fun FamilyVaultScreen(
                     }
                     Page.Credit -> {
                         Title("Credit", "SOL-backed USDC borrowing")
-                        Panel {
+                        if (state.family != null) Panel {
                             Metric("SOL collateral", state.collateral?.let { "${formatAmount(it, 9)} SOL" } ?: "—")
                             Metric("Unpledged SOL", state.creditSol?.let { "${formatAmount(it, 9)} SOL" } ?: "—")
                             Metric("USDC debt", state.debt?.let(::usdc) ?: "—")
@@ -240,6 +247,11 @@ fun FamilyVaultScreen(
                             if (oracles != null) Metric("Estimated available to borrow", usdc(maxBorrow ?: BigInteger.ZERO))
                             state.market?.optDouble("borrowApy")?.takeIf(Double::isFinite)?.let {
                                 Text("Variable borrow APY: ${percent(it)}", color = colors.onSurfaceVariant)
+                                val interest = state.debt?.takeIf { debt -> debt.signum() > 0 }?.let { debt -> estimateBorrowInterest(debt, it, 30) }
+                                if (interest != null) {
+                                    Metric("Estimated interest over 30 days", usdc(interest))
+                                    Text("Assumes today’s APY and an unchanged loan balance.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                }
                             }
                             state.market?.optDouble("protocolLtv")?.takeIf(Double::isFinite)?.let { Text("Kamino LTV: ${percent(it)}") }
                             if (oracles == null) Text("Kamino oracle prices are unavailable. Refresh before borrowing.", color = colors.onSurfaceVariant)
@@ -252,9 +264,9 @@ fun FamilyVaultScreen(
                                 OutlinedButton(onClick = { openAction(FamilyAction.Fund, "credit") }) { Text("Add USDC") }
                                 OutlinedButton(onClick = { openAction(FamilyAction.Move, "credit") }) { Text("Move to spending") }
                             }
-                            OutlinedButton(onClick = onRefresh) { Text("Refresh market") }
+                            OutlinedButton(onClick = { onRefresh(); onMarketHistory() }) { Text("Refresh market") }
                         }
-                        StressTest(state)
+                        StressTest(state, onMarketHistory)
                     }
                     Page.Family -> {
                         Title("Family", "Shared spending with independent wallets")
@@ -569,7 +581,7 @@ private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> 
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("CoinGecko") }
+                TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("Powered by CoinGecko") }
             }
         }
     }
@@ -690,33 +702,100 @@ private fun percent(value: Double) = NumberFormat.getPercentInstance(Locale.US).
 }.format(value)
 
 @Composable
-private fun StressTest(state: WalletUiState) {
-    val quotes = state.priceSnapshot?.prices ?: return
-    val sol = quotes["SOL"] ?: return
-    val stable = quotes["USDC"] ?: return
-    val collateral = state.collateral?.toBigDecimal(9) ?: return
-    val debt = state.debt?.toBigDecimal(6) ?: return
-    if (collateral.signum() == 0) return
-    var decline by rememberSaveable { mutableStateOf(30) }
-    val market = state.market ?: return
-    val threshold = market.optDouble("liquidationLtv").takeIf { it.isFinite() && it > 0 } ?: return
-    val factor = market.optDouble("borrowFactor").takeIf { it.isFinite() && it > 0 } ?: return
-    val shocked = collateral * sol * ((100 - decline).toBigDecimal() / 100.toBigDecimal())
-    val buffer = shocked * threshold.toBigDecimal() - debt * stable * factor.toBigDecimal()
+private fun StressTest(state: WalletUiState, onMarketHistory: () -> Unit) {
+    val quotes = state.priceSnapshot
+    val history = state.solHistory
+    var preset by rememberSaveable(state.family) { mutableStateOf(30) }
+    val drawdown = if (preset == 0) history?.drawdown ?: BigDecimal("0.30") else preset.toBigDecimal().movePointLeft(2)
+    val collateral = state.collateral?.toBigDecimal(9) ?: BigDecimal.ZERO
+    val debt = state.debt?.toBigDecimal(6) ?: BigDecimal.ZERO
+    val threshold = state.market?.optDouble("liquidationLtv")?.takeIf(Double::isFinite)?.toBigDecimal() ?: BigDecimal.ZERO
+    val factor = state.market?.optDouble("borrowFactor")?.takeIf(Double::isFinite)?.toBigDecimal() ?: BigDecimal.ZERO
+    val scenario = estimateCreditScenario(
+        collateral, debt, quotes?.prices?.get("SOL") ?: BigDecimal.ZERO, quotes?.prices?.get("USDC") ?: BigDecimal.ZERO,
+        threshold, factor, drawdown,
+    )
+    val currency = NumberFormat.getCurrencyInstance(Locale.US)
     val uri = LocalUriHandler.current
+    val colors = MaterialTheme.colorScheme
     Panel {
         Text("SOL price stress test", style = MaterialTheme.typography.titleMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            listOf(10, 30, 50).forEach { value ->
-                FilterChip(selected = decline == value, onClick = { decline = value }, label = { Text("−$value%") })
+        if (history != null) {
+            val dates = DateFormat.getDateInstance(DateFormat.MEDIUM)
+            val percentDecline = percent(history.drawdown.negate().toDouble())
+            Metric("Largest SOL decline in 30 days", percentDecline)
+            if (history.drawdown.signum() > 0) {
+                Text("${dates.format(Date(history.peak.at))} · ${currency.format(history.peak.usd)} → " +
+                    "${dates.format(Date(history.trough.at))} · ${currency.format(history.trough.usd)}",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            SolHistoryChart(history)
+            Text("${if (history.stale) "Saved history" else "Mainnet history"} · through ${dates.format(Date(history.asOf))}",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        } else {
+            Text(if (state.historyLoading) "Loading SOL price history…" else "SOL price history is temporarily unavailable.",
+                color = colors.onSurfaceVariant)
+            if (!state.historyLoading && state.family == null) {
+                OutlinedButton(onClick = onMarketHistory) { Text("Retry history") }
             }
         }
-        val currency = NumberFormat.getCurrencyInstance(Locale.US)
-        Metric("Estimated collateral after shock", currency.format(shocked))
-        Metric("Estimated liquidation buffer", currency.format(buffer))
-        Text("Scenario based on mainnet reference prices. Kamino’s oracle and on-chain terms govern borrowing and liquidation.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("Market data: CoinGecko") }
+        if (scenario != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf(10, 30, 50).forEach { value ->
+                    FilterChip(selected = preset == value || (preset == 0 && history == null && value == 30),
+                        onClick = { preset = value }, label = { Text("−$value%") })
+                }
+                if (history != null && history.drawdown.signum() > 0) {
+                    FilterChip(selected = preset == 0, onClick = { preset = 0 }, label = { Text("Largest 30-day decline") })
+                }
+            }
+            Metric("Collateral after shock", currency.format(scenario.collateralUsd))
+            Metric("Estimated liquidation buffer", currency.format(scenario.liquidationBufferUsd))
+            Text("Risk-adjusted LTV after shock · ${percent(scenario.adjustedLtv.toDouble())}",
+                style = MaterialTheme.typography.bodyMedium)
+            scenario.estimatedLiquidationSolUsd?.let {
+                Text("Estimated liquidation price · ${currency.format(it)} per SOL", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (quotes?.stale == true) Text("Using saved market prices.", color = colors.onSurfaceVariant)
+            Text("Estimates use mainnet reference prices. Kamino uses its own oracle for liquidation.",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        } else if (state.family == null) {
+            Text("Create or join a family to apply these scenarios to a credit position.", color = colors.onSurfaceVariant)
+        } else if (collateral.signum() == 0) {
+            Text("Add SOL collateral to apply a price decline to your position.", color = colors.onSurfaceVariant)
+        } else {
+            Text("Refresh market prices and the Kamino position to run a scenario.", color = colors.onSurfaceVariant)
+        }
+        TextButton(onClick = { uri.openUri("https://www.coingecko.com/en/api") }) { Text("Powered by CoinGecko") }
+    }
+}
+
+@Composable
+private fun SolHistoryChart(history: SolHistory) {
+    val lineColor = MaterialTheme.colorScheme.primary
+    val drawdownColor = MaterialTheme.colorScheme.error
+    Canvas(Modifier.fillMaxWidth().size(height = 92.dp, width = 280.dp)
+        .semantics { contentDescription = "SOL price chart for the last 30 days" }) {
+        val start = history.samples.first().at
+        val duration = (history.samples.last().at - start).coerceAtLeast(1)
+        val min = history.samples.minOf { it.usd.toDouble() }
+        val span = history.samples.maxOf { it.usd.toDouble() } - min
+        val padding = 5.dp.toPx()
+        fun offset(at: Long, price: Double): Offset {
+            val relativePrice = if (span > 0) (price - min) / span else 0.5
+            return Offset(padding + ((at - start).toDouble() / duration).toFloat() * (size.width - 2 * padding),
+                padding + (1 - relativePrice.toFloat()) * (size.height - 2 * padding))
+        }
+        val path = Path()
+        history.samples.forEachIndexed { index, sample ->
+            val point = offset(sample.at, sample.usd.toDouble())
+            if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+        }
+        drawPath(path, lineColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+        if (history.drawdown.signum() > 0) {
+            drawCircle(drawdownColor, 3.dp.toPx(), offset(history.peak.at, history.peak.usd.toDouble()))
+            drawCircle(drawdownColor, 3.dp.toPx(), offset(history.trough.at, history.trough.usd.toDouble()))
+        }
     }
 }
 

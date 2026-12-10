@@ -1,6 +1,8 @@
 package com.uncharted.familyvault.data
 
 import com.uncharted.familyvault.BuildConfig
+import com.uncharted.familyvault.domain.SolHistory
+import com.uncharted.familyvault.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -32,6 +34,27 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     }
 
     suspend fun positions(family: String): JSONObject = request("/api/kamino/positions?family=${encode(family)}")
+
+    suspend fun solHistory(): SolHistory {
+        val response = request("/api/market/sol-history")
+        val points = response.getJSONArray("samples")
+        fun sample(value: JSONObject): SolPriceSample {
+            val usd = value.getString("usd").toBigDecimal()
+            require(value.getLong("at") > 0 && usd.signum() > 0)
+            return SolPriceSample(value.getLong("at"), usd)
+        }
+        val series = List(points.length()) { sample(points.getJSONObject(it)) }
+        val asOf = response.getLong("asOf")
+        val drawdown = response.getJSONObject("drawdown")
+        val fraction = drawdown.getString("fraction").toBigDecimal()
+        val peak = sample(drawdown.getJSONObject("peak"))
+        val trough = sample(drawdown.getJSONObject("trough"))
+        require(response.getInt("days") == 30 && series.size >= 2 && series.last().at == asOf &&
+            fraction.signum() >= 0 && fraction < BigDecimal.ONE && trough.at >= peak.at &&
+            peak in series && trough in series && series.zipWithNext().all { (a, b) -> a.at < b.at })
+        return SolHistory(series, asOf, response.getBoolean("stale") || System.currentTimeMillis() - asOf > 7 * 60 * 60_000,
+            fraction, peak, trough)
+    }
 
     suspend fun earnings(family: String): JSONObject = request("/api/kamino/earnings?family=${encode(family)}")
 

@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
                     onDismissMessage = model::dismissMessage,
                     onPrepare = model::prepare,
                     onApprove = { model.approve(this) },
+                    onMarketHistory = model::refreshSolHistory,
                     onCancelReview = model::dismissReview,
                     onClearIncoming = model::clearIncoming,
                     onRequestApproval = { model.requestApproval(this, it) },

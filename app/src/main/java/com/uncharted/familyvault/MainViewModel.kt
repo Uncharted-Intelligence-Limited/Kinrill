@@ -30,6 +30,7 @@ import com.uncharted.familyvault.domain.PaymentApproval
 import com.uncharted.familyvault.domain.SavingsEarnings
 import com.uncharted.familyvault.domain.SavingsReceipt
 import com.uncharted.familyvault.domain.SolDecimals
+import com.uncharted.familyvault.domain.SolHistory
 import com.uncharted.familyvault.domain.SpendingLimit
 import com.uncharted.familyvault.domain.SpendingPeriod
 import com.uncharted.familyvault.domain.TransactionReview
@@ -55,6 +56,8 @@ data class WalletUiState(
     val accounts: List<String> = emptyList(),
     val family: String? = null,
     val priceSnapshot: MarketPrices? = null,
+    val solHistory: SolHistory? = null,
+    val historyLoading: Boolean = false,
     val spending: BigInteger? = null,
     val savings: BigInteger? = null,
     val collateral: BigInteger? = null,
@@ -208,6 +211,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         receipts = receipts, activityDetailsIncomplete = entries.any { entry -> !entry.optBoolean("detailsAvailable", true) },
                     )
                 }
+            }
+        }
+    }
+
+    fun refreshSolHistory() {
+        if (_uiState.value.historyLoading) return
+        _uiState.update { it.copy(historyLoading = true) }
+        viewModelScope.launch {
+            try {
+                val history = api.solHistory()
+                _uiState.update { it.copy(solHistory = history) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _uiState.update { it.copy(solHistory = it.solHistory?.copy(stale = true)) }
+            } finally {
+                _uiState.update { it.copy(historyLoading = false) }
             }
         }
     }

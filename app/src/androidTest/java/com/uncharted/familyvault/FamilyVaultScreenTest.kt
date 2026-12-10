@@ -9,9 +9,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.uncharted.familyvault.data.MarketPrices
 import com.uncharted.familyvault.domain.FamilyAction
 import com.uncharted.familyvault.domain.FamilyReceipt
 import com.uncharted.familyvault.domain.SavingsEarnings
+import com.uncharted.familyvault.domain.SolHistory
+import com.uncharted.familyvault.domain.SolPriceSample
 import com.uncharted.familyvault.ui.FamilyVaultScreen
 import com.uncharted.familyvault.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
@@ -25,7 +28,7 @@ import java.math.BigInteger
 class FamilyVaultScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    private val state = mutableStateOf(WalletUiState(admin = true))
+    private val state = mutableStateOf(WalletUiState(admin = true, family = "family"))
     private var review: Pair<FamilyAction, Map<String, String>>? = null
 
     @Test
@@ -95,6 +98,26 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Share earnings").performScrollTo().assertIsEnabled().performClick()
         compose.onNodeWithText("Review").performClick()
         compose.runOnIdle { assertEquals(FamilyAction.ShareYield to mapOf("amount" to "0.25"), review) }
+    }
+
+    @Test
+    fun appliesObservedMarketDeclineToTheCreditPosition() {
+        val peak = SolPriceSample(1_800_000_000_000, "100".toBigDecimal())
+        val trough = SolPriceSample(1_800_003_600_000, "65".toBigDecimal())
+        state.value = WalletUiState(
+            family = "family",
+            collateral = BigInteger("20000000000"),
+            debt = BigInteger("400000000"),
+            market = JSONObject().put("liquidationLtv", 0.8).put("borrowFactor", 1.25).put("borrowApy", 0.12),
+            priceSnapshot = MarketPrices(mapOf("SOL" to "100".toBigDecimal(), "USDC" to "1".toBigDecimal()), trough.at, false),
+            solHistory = SolHistory(listOf(peak, trough), trough.at, false, "0.35".toBigDecimal(), peak, trough),
+        )
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("$1,400.00").performScrollTo().assertExists()
+        compose.onNodeWithText("Largest 30-day decline", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("$1,300.00").performScrollTo().assertExists()
+        compose.onNodeWithText("Risk-adjusted LTV after shock", substring = true).assertExists()
     }
 
     private fun openScreen() {

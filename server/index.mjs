@@ -1,9 +1,11 @@
 import { createServer } from 'node:http'
-import { createQuoteService } from './quotes.mjs'
+import { createQuoteService, createSolHistoryService } from './quotes.mjs'
 
 const port = Number(process.env.PORT ?? 47918)
 const host = process.env.HOST ?? '127.0.0.1'
-const getQuotes = createQuoteService({ key: process.env.COINGECKO_API_KEY, plan: process.env.COINGECKO_PLAN })
+const coinGecko = { key: process.env.COINGECKO_API_KEY, plan: process.env.COINGECKO_PLAN }
+const getQuotes = createQuoteService(coinGecko)
+const getSolHistory = createSolHistoryService(coinGecko)
 
 async function readJson(request) {
   let body = ''
@@ -30,6 +32,14 @@ createServer(async (request, response) => {
       return json(response, 200, prices, prices.stale ? 'no-store' : 'public, max-age=30')
     } catch {
       return json(response, 503, { message: 'Market prices are temporarily unavailable.' })
+    }
+  }
+  if (path === '/api/market/sol-history' && request.method === 'GET') {
+    try {
+      const history = await getSolHistory()
+      return json(response, 200, history, history.stale ? 'no-store' : 'public, max-age=300')
+    } catch {
+      return json(response, 503, { message: 'SOL price history is temporarily unavailable.' })
     }
   }
   if (['/api/family', '/api/activity', '/api/prepare', '/api/receipt'].includes(path)) {
