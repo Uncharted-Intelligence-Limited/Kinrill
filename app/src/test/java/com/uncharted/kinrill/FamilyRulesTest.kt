@@ -1,15 +1,18 @@
 package com.uncharted.kinrill
 
 import com.uncharted.kinrill.domain.FamilyLink
+import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
+import com.uncharted.kinrill.domain.simulateReserve
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.math.BigInteger
 
 class FamilyRulesTest {
     private val wallet = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
@@ -22,6 +25,7 @@ class FamilyRulesTest {
         listOf("1e-6", "0", "0.0000001", "18446744073710").forEach {
             assertThrows(IllegalArgumentException::class.java) { parseAmount(it, 6) }
         }
+        assertEquals(BigInteger.ZERO, parseAmount("0", 6, allowZero = true))
     }
 
     @Test
@@ -49,5 +53,24 @@ class FamilyRulesTest {
         assertEquals("580", coverage.netUsd?.stripTrailingZeros()?.toPlainString())
         assertEquals("200000000", coverage.spendingGap.toString())
         assertNull(calculateCoverage(holdings, emptyMap(), "0".toBigInteger(), "0".toBigInteger(), "0".toBigInteger()).netUsd)
+    }
+
+    @Test
+    fun changingSolAndSkrPricesChangesCoverageWithoutIncreasingSpendableUsdc() {
+        val portfolio = ReservePortfolio(
+            holdings = mapOf("SOL" to "5".toBigDecimal(), "SKR" to "5000".toBigDecimal(), "USDC" to "100".toBigDecimal()),
+            spendableUsdc = BigInteger.valueOf(100_000_000), monthlyUsdc = BigInteger.valueOf(300_000_000), debtUsdc = BigInteger.ZERO,
+        )
+        val prices = mapOf("SOL" to "100".toBigDecimal(), "SKR" to "0.02".toBigDecimal(), "USDC" to "1".toBigDecimal())
+        val scenario = simulateReserve(portfolio, prices, mapOf("SOL" to -30, "SKR" to -50))
+        assertEquals("700", scenario.reference.netUsd?.stripTrailingZeros()?.toPlainString())
+        assertEquals("2.33", scenario.reference.months?.toPlainString())
+        assertEquals("500", scenario.projected.netUsd?.stripTrailingZeros()?.toPlainString())
+        assertEquals("1.67", scenario.projected.months?.toPlainString())
+        assertEquals(BigInteger.valueOf(200_000_000), scenario.projected.spendingGap)
+        val missing = simulateReserve(portfolio, prices - "SKR", emptyMap())
+        assertNull(missing.projected.netUsd)
+        assertNull(missing.projected.months)
+        assertEquals(scenario.projected.spendingGap, missing.projected.spendingGap)
     }
 }

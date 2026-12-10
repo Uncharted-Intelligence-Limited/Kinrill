@@ -123,6 +123,7 @@ fun FamilyVaultScreen(
     var field by rememberSaveable { mutableStateOf("") }
     var action by rememberSaveable(state.address, state.family) { mutableStateOf<FamilyAction?>(null) }
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var vault by rememberSaveable { mutableStateOf("spending") }
@@ -260,6 +261,7 @@ fun FamilyVaultScreen(
                                 field = formatAmount(state.budget, minimumDecimals = 0).replace(",", "")
                                 input = Input.Budget
                             },
+                            onReserveScenario = { reserveScenario = true },
                             navigate = { tab = it },
                         )
                     }
@@ -387,6 +389,8 @@ fun FamilyVaultScreen(
             }
         }
     }
+
+    if (reserveScenario && state.admin) ReserveScenarioDialog(state) { reserveScenario = false }
 
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
         AlertDialog(
@@ -597,16 +601,15 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?) {
 }
 
 @Composable
-private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit, onBudget: () -> Unit, navigate: (Page) -> Unit) {
+private fun Home(
+    state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> Unit, onCreate: () -> Unit,
+    onBudget: () -> Unit, onReserveScenario: () -> Unit, navigate: (Page) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val quotes = state.priceSnapshot
     val showAmounts = state.spending != null
-    val assets = mapOf(
-        "USDC" to ((state.spending ?: BigInteger.ZERO) + (state.savings ?: BigInteger.ZERO) +
-            (state.savingsSupplied ?: BigInteger.ZERO) + (state.creditUsdc ?: BigInteger.ZERO)).toBigDecimal(UsdcDecimals),
-        "SOL" to ((state.collateral ?: BigInteger.ZERO) + (state.liquidSol ?: BigInteger.ZERO)).toBigDecimal(9),
-    )
-    val coverage = calculateCoverage(assets, quotes?.prices.orEmpty(), state.debt ?: BigInteger.ZERO, state.spending ?: BigInteger.ZERO, state.budget)
+    val coverage = calculateCoverage(state.reserveHoldings(), quotes?.prices.orEmpty(), state.debt ?: BigInteger.ZERO,
+        state.spending ?: BigInteger.ZERO, state.budget)
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = forest, contentColor = softWhite)) {
         Box {
             HeroRings()
@@ -683,6 +686,7 @@ private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> 
                 coverage.months?.takeIf { showAmounts }?.let { "Reserve coverage · $it mo." } ?: "Reserve coverage · —",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             )
+            if (state.admin) FilledTonalButton(onClick = onReserveScenario) { Text("Test reserve coverage") }
             val uri = LocalUriHandler.current
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
@@ -789,14 +793,14 @@ private fun Section(name: String) {
 }
 
 @Composable
-private fun Panel(content: @Composable () -> Unit) {
+internal fun Panel(content: @Composable () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
     }
 }
 
 @Composable
-private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

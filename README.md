@@ -65,6 +65,8 @@ Administrators have the family dashboard, Earn, Credit, Family and Activity. An 
 
 Mainnet reference prices from CoinGecko drive the test portfolio estimate, monthly budget coverage and SOL price stress test. Quotes are cached by the API and labeled when stale. API keys live in the server environment. Kamino market accounts and the protocol’s oracles govern borrowing and liquidation.
 
+The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets and budget coverage. Spendable USDC and its funding gap stay tied to the entered cash balance and plan. SKR entered here represents a hypothetical reserve.
+
 Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance.
 
 ## Devnet verification

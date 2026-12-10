@@ -1,13 +1,16 @@
 package com.uncharted.kinrill
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.kinrill.data.MarketPrices
@@ -37,6 +40,27 @@ class FamilyVaultScreenTest {
     private var review: Pair<FamilyAction, Map<String, String>>? = null
     private var paymentRequest: Map<String, String>? = null
     private var scanRequested = false
+
+    @Test
+    fun reserveScenarioChangesQuotedCoverageAndKeepsTheUsdcGap() {
+        state.value = state.value.copy(priceSnapshot = MarketPrices(
+            mapOf("SOL" to "100".toBigDecimal(), "SKR" to "0.02".toBigDecimal(), "USDC" to "1".toBigDecimal()),
+            System.currentTimeMillis(), false,
+        ))
+        openScreen()
+        compose.onNodeWithText("Test reserve coverage").performScrollTo().performClick()
+        compose.onNodeWithText("Use example amounts").performScrollTo().performClick()
+        compose.onNodeWithText("2.33 months of reserve coverage").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("SOL price change").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) {
+            it(-30f)
+        }
+        compose.onNodeWithContentDescription("SKR price change").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) {
+            it(-50f)
+        }
+        compose.onNodeWithText("1.67 months of reserve coverage").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("200.00 USDC funding gap").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("100.00 USDC ready to spend").assertExists()
+    }
 
     @Test
     fun memberHomeOffersTheirAllowanceScanAndPaymentRequest() {

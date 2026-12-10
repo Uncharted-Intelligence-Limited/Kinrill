@@ -19,12 +19,12 @@ internal fun isKinrillLinkScheme(scheme: String?) = scheme == KinrillLinkScheme 
 private val amountPattern = Regex("[0-9]{1,20}(?:\\.[0-9]+)?")
 private val addressPattern = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 
-fun parseAmount(input: String, decimals: Int): BigInteger {
+fun parseAmount(input: String, decimals: Int, allowZero: Boolean = false): BigInteger {
     val value = input.trim()
     require(amountPattern.matches(value)) { "Enter a positive amount using digits and a decimal point." }
     require(value.substringAfter('.', "").length <= decimals) { "Use at most $decimals decimal places." }
     val amount = value.toBigDecimal().movePointRight(decimals).toBigIntegerExact()
-    require(amount.signum() > 0 && amount <= MaxTokenAmount) { "The amount is outside the supported range." }
+    require((allowZero || amount.signum() > 0) && amount <= MaxTokenAmount) { "The amount is outside the supported range." }
     return amount
 }
 
