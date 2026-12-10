@@ -168,6 +168,7 @@ fun FamilyVaultScreen(
     var showAdministrators by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showReferenceCurrencies by rememberSaveable(state.address) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var planningPaymentFunding by rememberSaveable(state.address, state.family, selectedPaymentRequestId) { mutableStateOf(false) }
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var selectedReceiptSignature by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -240,7 +241,7 @@ fun FamilyVaultScreen(
     LaunchedEffect(state.review) {
         if (state.review?.action == FamilyAction.Pay && action == FamilyAction.Pay && !approvalOnly) action = null
     }
-    LaunchedEffect(activeTab, selectedPaymentRequestId) {
+    LaunchedEffect(activeTab, selectedPaymentRequestId, planningPaymentFunding) {
         if (state.alertPage == null) pageScroll.scrollTo(0)
     }
     LaunchedEffect(state.pendingLink?.retryable) {
@@ -346,20 +347,21 @@ fun FamilyVaultScreen(
                         }
                     }
                 }
-                if (selectedPayment != null && activeTab in setOf(Page.Family, Page.Credit)) {
+                if (selectedPayment != null && activeTab == Page.Family) {
                     PaymentRequestPanel(
                         entry = selectedPayment,
                         state = state,
-                        creditPage = activeTab == Page.Credit,
+                        planning = planningPaymentFunding,
                         onBack = {
-                            if (activeTab == Page.Credit) tab = Page.Family
+                            if (planningPaymentFunding) planningPaymentFunding = false
                             else selectedPaymentRequestId = null
                         },
                         onRemove = { onRemovePaymentRequest(selectedPayment.id); selectedPaymentRequestId = null },
-                        onPlan = { tab = Page.Credit },
+                        onPlan = { planningPaymentFunding = true },
                         onPayment = { onPrepare(FamilyAction.DirectPay, mapOf("approvalId" to selectedPayment.id)) },
-                        onTransfer = { amount -> openAction(FamilyAction.Move, "credit", destination = "spending",
+                        onTransfer = { source, amount -> openAction(FamilyAction.Move, source, destination = "spending",
                             amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
+                        onRedeem = { amount -> openAction(FamilyAction.Redeem, amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
                         onBorrow = { amount -> openAction(FamilyAction.Borrow, amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
                         onRefresh = onRefresh,
                     )

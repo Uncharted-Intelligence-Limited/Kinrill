@@ -286,33 +286,51 @@ class FamilyVaultScreenTest {
     }
 
     @Test
-    fun keepsASignedRequestAcrossBorrowingAndTransfersUntilItCanBePaid() {
+    fun keepsASignedRequestAcrossSavingsAndCreditFundingUntilItCanBePaid() {
         val request = PaymentApproval("family", "member", "recipient", BigInteger.valueOf(100_000_000))
         val selected = ReceivedPaymentRequest("first", request)
-        state.value = state.value.copy(spending = BigInteger.valueOf(40_000_000), creditUsdc = BigInteger.valueOf(20_000_000),
+        state.value = state.value.copy(spending = 40_000_000.toBigInteger(), creditUsdc = 20_000_000.toBigInteger(),
+            savings = 15_000_000.toBigInteger(), savingsSupplied = 80_000_000.toBigInteger(),
             paymentRequests = listOf(selected, ReceivedPaymentRequest("different", request.copy(amount = BigInteger.valueOf(10_000_000)))),
-            market = JSONObject().put("oraclePrices", JSONObject().put("SOL", 60).put("USDC", 1)).put("maxBorrow", "80000000"))
+            market = JSONObject().put("oraclePrices", JSONObject().put("SOL", 60).put("USDC", 1))
+                .put("maxBorrow", "80000000").put("vaultLiquidity", "12000001"))
         openScreen()
         compose.onNodeWithText("Payment requests · 2").performScrollTo().performClick()
         compose.onNodeWithText("100.00 USDC ·", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("60.00 USDC needed in Spending").assertIsDisplayed()
         compose.onNodeWithText("Review payment").assertDoesNotExist()
         compose.onNodeWithText("Plan funding").performScrollTo().performClick()
+        compose.onNodeWithText("Fund requested payment").assertIsDisplayed()
+        compose.onNodeWithText("15.00 USDC available to move from Savings").assertExists()
         compose.onNodeWithText("20.00 USDC available to move from Credit").assertExists()
-        compose.onNodeWithText("40.00 USDC available to borrow for this request").assertExists()
-        compose.onNodeWithText("Review borrowing").performScrollTo().performClick()
-        compose.onNodeWithText("Review", substring = false).performClick()
-        compose.runOnIdle { assertEquals(FamilyAction.Borrow to mapOf("amount" to "40"), review) }
+        compose.onNodeWithText("Up to 12.000001 USDC to request from Kamino Savings").assertExists()
+        compose.onNodeWithText("25.00 USDC available to borrow for this request").assertExists()
 
-        compose.runOnIdle { state.value = state.value.copy(creditUsdc = BigInteger.valueOf(60_000_000)) }
-        compose.onNodeWithText("Review transfer").performScrollTo().performClick()
+        compose.onNodeWithText("Review redemption").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Redeem to mapOf("amount" to "12.000001"), review) }
+
+        compose.onNodeWithText("Move from Savings").performScrollTo().performClick()
         compose.onNodeWithText("Review", substring = false).performClick()
         compose.runOnIdle {
-            assertEquals(FamilyAction.Move to mapOf("amount" to "60", "vault" to "credit", "toVault" to "spending"), review)
+            assertEquals(FamilyAction.Move to mapOf("amount" to "15", "vault" to "savings", "toVault" to "spending"), review)
+            state.value = state.value.copy(spending = 55_000_000.toBigInteger(), savings = BigInteger.ZERO)
         }
 
-        compose.runOnIdle { state.value = state.value.copy(spending = BigInteger.valueOf(100_000_000), creditUsdc = BigInteger.ZERO) }
-        compose.onNodeWithText("Back to request").performScrollTo().performClick()
+        compose.onNodeWithText("Review borrowing").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Borrow to mapOf("amount" to "25"), review)
+            state.value = state.value.copy(creditUsdc = 45_000_000.toBigInteger())
+        }
+
+        compose.onNodeWithText("Move from Credit").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Move to mapOf("amount" to "45", "vault" to "credit", "toVault" to "spending"), review)
+            state.value = state.value.copy(spending = 100_000_000.toBigInteger(), creditUsdc = BigInteger.ZERO)
+        }
+
         compose.onNodeWithText("Review payment").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(FamilyAction.DirectPay to mapOf("approvalId" to selected.id), review) }
         compose.runOnIdle { state.value = state.value.copy(pendingPaymentRequestIds = setOf(selected.id)) }

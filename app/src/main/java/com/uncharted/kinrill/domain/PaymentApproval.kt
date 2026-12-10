@@ -121,13 +121,17 @@ internal fun walletMessageSignature(message: ByteArray, signedPayload: ByteArray
 
 internal data class PaymentFunding(
     val gap: BigInteger?,
+    val moveFromSavings: BigInteger?,
     val moveFromCredit: BigInteger?,
-    val borrowAfterMovingCredit: BigInteger?,
+    val gapAfterLiquidFunds: BigInteger?,
 )
 
-internal fun paymentFunding(amount: BigInteger, spending: BigInteger?, credit: BigInteger?): PaymentFunding {
-    val gap = spending?.let { (amount - it).max(BigInteger.ZERO) }
-    val readyToMove = credit?.let { gap?.min(it) }
-    val leftAfterCredit = if (gap != null && readyToMove != null) gap - readyToMove else null
-    return PaymentFunding(gap, readyToMove, leftAfterCredit)
+internal fun paymentFunding(amount: BigInteger, spending: BigInteger?, savings: BigInteger?, credit: BigInteger?): PaymentFunding {
+    if (spending == null) return PaymentFunding(null, null, null, null)
+    val gap = (amount - spending).max(BigInteger.ZERO)
+    val fromSavings = savings?.min(gap)
+    val fromCredit = credit?.min(gap)
+    val remaining = (gap - (fromSavings ?: BigInteger.ZERO) - (fromCredit ?: BigInteger.ZERO)).max(BigInteger.ZERO)
+    val knownRemaining = remaining.takeIf { it.signum() == 0 || (fromSavings != null && fromCredit != null) }
+    return PaymentFunding(gap, fromSavings, fromCredit, knownRemaining)
 }

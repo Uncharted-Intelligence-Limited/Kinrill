@@ -140,25 +140,31 @@ private fun requestExpiry(seconds: Long) =
 internal fun PaymentRequestPanel(
     entry: ReceivedPaymentRequest,
     state: WalletUiState,
-    creditPage: Boolean,
+    planning: Boolean,
     onBack: () -> Unit,
     onRemove: () -> Unit,
     onPlan: () -> Unit,
     onPayment: () -> Unit,
-    onTransfer: (BigInteger) -> Unit,
+    onTransfer: (String, BigInteger) -> Unit,
+    onRedeem: (BigInteger) -> Unit,
     onBorrow: (BigInteger) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val request = entry.approval
-    val funding = paymentFunding(request.amount, state.spending, state.creditUsdc)
+    val funding = paymentFunding(request.amount, state.spending, state.savings, state.creditUsdc)
     val expired = request.expires <= System.currentTimeMillis() / 1000
     val pending = entry.id in state.pendingPaymentRequestIds
     val availableBorrow = state.market?.takeIf { it.optJSONObject("oraclePrices") != null }
         ?.optString("maxBorrow")?.toBigIntegerOrNull()?.takeIf { it.signum() > 0 }
-    val suggestedBorrow = availableBorrow?.let { funding.borrowAfterMovingCredit?.min(it) }?.takeIf { it.signum() > 0 }
-    val moveAmount = funding.moveFromCredit?.takeIf { it.signum() > 0 }
+    val availableLiquidity = state.market?.optString("vaultLiquidity")?.toBigIntegerOrNull()
+    val suggestedRedeem = state.savingsSupplied?.let { supplied -> availableLiquidity?.min(supplied) }
+        ?.let { available -> funding.gapAfterLiquidFunds?.min(available) }?.takeIf { it.signum() > 0 }
+    val suggestedBorrow = availableBorrow?.let { funding.gapAfterLiquidFunds?.min(it) }?.takeIf { it.signum() > 0 }
+    val moveFromSavings = funding.moveFromSavings?.takeIf { it.signum() > 0 }
+    val moveFromCredit = funding.moveFromCredit?.takeIf { it.signum() > 0 }
+    val canReview = !state.isLoading && !state.familyAccessLoading
     Panel {
-        Text("Requested family payment", style = MaterialTheme.typography.titleLarge)
+        Text(if (planning) "Fund requested payment" else "Requested family payment", style = MaterialTheme.typography.titleLarge)
         Metric("Amount requested", usdc(request.amount))
         Text("From ${shorten(request.requester)}")
         Text("Recipient ${request.recipient}", style = MaterialTheme.typography.bodySmall)
@@ -169,32 +175,46 @@ internal fun PaymentRequestPanel(
             funding.gap.signum() == 0 -> Text("Spending covers this request. The normal family approval threshold applies.")
             else -> {
                 Text("${usdc(funding.gap)} needed in Spending")
-                if (creditPage) {
-                    moveAmount?.let { Text("${usdc(it)} available to move from Credit") }
+                if (planning) {
+                    moveFromSavings?.let { Text("${usdc(it)} available to move from Savings") }
+                    moveFromCredit?.let { Text("${usdc(it)} available to move from Credit") }
+                    suggestedRedeem?.let { Text("Up to ${usdc(it)} to request from Kamino Savings") }
                     suggestedBorrow?.let { Text("${usdc(it)} available to borrow for this request") }
-                    Text("Borrowed USDC lands in Credit. Move it to Spending before reviewing payment.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (suggestedRedeem != null || suggestedBorrow != null) {
+                        Text("After redemption or borrowing, move the confirmed USDC to Spending.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (moveFromSavings == null && moveFromCredit == null) {
+                        Text("Add USDC to Spending or refresh balances and Kamino liquidity.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!pending && !expired) {
                 when {
-                    funding.gap == BigInteger.ZERO -> Button(onClick = onPayment, enabled = !state.isLoading) { Text("Review payment") }
+                    funding.gap == BigInteger.ZERO -> Button(onClick = onPayment, enabled = canReview) { Text("Review payment") }
                     funding.gap == null -> OutlinedButton(onClick = onRefresh, enabled = !state.isLoading) { Text("Refresh balance") }
-                    !creditPage -> FilledTonalButton(onClick = onPlan, enabled = !state.isLoading) { Text("Plan funding") }
+                    !planning -> FilledTonalButton(onClick = onPlan, enabled = !state.isLoading) { Text("Plan funding") }
                     else -> {
-                        moveAmount?.let {
-                            FilledTonalButton(onClick = { onTransfer(it) }, enabled = !state.isLoading) { Text("Review transfer") }
+                        moveFromSavings?.let {
+                            FilledTonalButton(onClick = { onTransfer("savings", it) }, enabled = canReview) { Text("Move from Savings") }
+                        }
+                        moveFromCredit?.let {
+                            FilledTonalButton(onClick = { onTransfer("credit", it) }, enabled = canReview) { Text("Move from Credit") }
+                        }
+                        suggestedRedeem?.let {
+                            OutlinedButton(onClick = { onRedeem(it) }, enabled = canReview) { Text("Review redemption") }
                         }
                         suggestedBorrow?.let {
-                            OutlinedButton(onClick = { onBorrow(it) }, enabled = !state.isLoading) { Text("Review borrowing") }
+                            OutlinedButton(onClick = { onBorrow(it) }, enabled = canReview) { Text("Review borrowing") }
                         }
+                        TextButton(onClick = onRefresh, enabled = canReview) { Text("Refresh funding") }
                     }
                 }
             }
-            TextButton(onClick = onBack, enabled = !state.isLoading) { Text(if (creditPage) "Back to request" else "All requests") }
-            if (!creditPage && !pending) {
+            TextButton(onClick = onBack, enabled = !state.isLoading) { Text(if (planning) "Back to request" else "All requests") }
+            if (!planning && !pending) {
                 TextButton(onClick = onRemove, enabled = !state.isLoading) { Text("Remove from inbox") }
             }
         }

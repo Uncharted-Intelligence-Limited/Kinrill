@@ -196,18 +196,24 @@ class FamilyRulesTest {
     }
 
     @Test
-    fun paymentFundingKeepsUnknownBalancesUnknownAndCapsTheCreditTransfer() {
+    fun paymentFundingCapsEachTransferAndKeepsUnknownFundingGapsUnknown() {
         val amount = BigInteger.valueOf(100)
         val spending = BigInteger.valueOf(40)
-        val withUnknownSpending = paymentFunding(amount, null, amount)
+        val withUnknownSpending = paymentFunding(amount, null, amount, amount)
         assertNull(withUnknownSpending.gap)
+        assertNull(withUnknownSpending.moveFromSavings)
         assertNull(withUnknownSpending.moveFromCredit)
-        assertNull(withUnknownSpending.borrowAfterMovingCredit)
-        val withUnknownCredit = paymentFunding(amount, spending, null)
+        assertNull(withUnknownSpending.gapAfterLiquidFunds)
+        val withUnknownCredit = paymentFunding(amount, spending, BigInteger.ZERO, null)
         assertEquals(BigInteger.valueOf(60), withUnknownCredit.gap)
-        assertNull(withUnknownCredit.borrowAfterMovingCredit)
-        val coveredByCredit = paymentFunding(amount, spending, amount)
+        assertNull(withUnknownCredit.gapAfterLiquidFunds)
+        val coveredByCredit = paymentFunding(amount, spending, null, amount)
         assertEquals(BigInteger.valueOf(60), coveredByCredit.moveFromCredit)
-        assertEquals(BigInteger.ZERO, coveredByCredit.borrowAfterMovingCredit)
+        assertEquals(BigInteger.ZERO, coveredByCredit.gapAfterLiquidFunds)
+        val coveredBySavings = paymentFunding(amount, spending, amount, BigInteger.ZERO)
+        assertEquals(BigInteger.valueOf(60), coveredBySavings.moveFromSavings)
+        assertEquals(BigInteger.ZERO, coveredBySavings.gapAfterLiquidFunds)
+        val coveredInPart = paymentFunding(amount, spending, BigInteger.valueOf(15), BigInteger.valueOf(20))
+        assertEquals(BigInteger.valueOf(25), coveredInPart.gapAfterLiquidFunds)
     }
 }
