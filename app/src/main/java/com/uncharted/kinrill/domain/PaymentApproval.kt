@@ -46,6 +46,17 @@ data class PaymentApproval(
 
 data class ReceivedPaymentRequest(val id: String, val approval: PaymentApproval)
 
+private const val Ed25519SignatureSize = 64
+
+internal fun walletMessageSignature(message: ByteArray, signedPayload: ByteArray): ByteArray {
+    if (signedPayload.size == Ed25519SignatureSize) return signedPayload
+    // MWA appends the signature to the original message for a single signing address.
+    require(signedPayload.size == message.size + Ed25519SignatureSize && message.indices.all { message[it] == signedPayload[it] }) {
+        "The wallet returned an unexpected signed message."
+    }
+    return signedPayload.copyOfRange(message.size, signedPayload.size)
+}
+
 internal data class PaymentFunding(
     val gap: BigInteger?,
     val moveFromCredit: BigInteger?,

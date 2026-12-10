@@ -13,6 +13,8 @@ import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.paymentFunding
 import com.uncharted.kinrill.domain.simulateReserve
 import com.uncharted.kinrill.domain.suggestedShare
+import com.uncharted.kinrill.domain.walletMessageSignature
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -22,6 +24,18 @@ import java.math.BigInteger
 class FamilyRulesTest {
     private val wallet = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
     private val recipient = "11111111111111111111111111111111"
+
+    @Test
+    fun walletApprovalAcceptsDetachedSignaturesAndRejectsOtherSignedMessages() {
+        val message = "A family payment request".encodeToByteArray()
+        val signature = ByteArray(64) { it.toByte() }
+        assertArrayEquals(signature, walletMessageSignature(message, signature))
+        assertArrayEquals(signature, walletMessageSignature(message, message + signature))
+        val different = message.copyOf().apply { this[0] = 0 }
+        assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, different + signature) }
+        assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, message + signature.copyOf(63)) }
+        assertThrows(IllegalArgumentException::class.java) { walletMessageSignature(message, message + signature + signature) }
+    }
 
     @Test
     fun exactUsdcAmounts() {

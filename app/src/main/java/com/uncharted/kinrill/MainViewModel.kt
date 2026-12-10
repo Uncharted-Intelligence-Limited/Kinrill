@@ -43,6 +43,7 @@ import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
+import com.uncharted.kinrill.domain.walletMessageSignature
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SavingsReceipt
 import com.uncharted.kinrill.domain.SolDecimals
@@ -591,11 +592,14 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 FamilyLink(FamilyLink.Kind.Member, recipient).encode()
                 val amount = parseAmount(fields.getValue("amount"), UsdcDecimals)
                 val request = PaymentApproval(family, wallet, recipient, amount)
-                val signature = seekerConnect.signMessages(host, listOf(wallet), listOf(request.message())).single()
-                require(signature.size == 64) { "The wallet did not return a message signature." }
+                val message = request.message()
+                val signedPayload = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                val signature = walletMessageSignature(message, signedPayload)
                 val signed = request.copy(signature = Base58.encodeToString(signature))
                 api.verifyApproval(signed.toJson())
-                _uiState.update { it.copy(approvalToShare = signed.link()) }
+                _uiState.update {
+                    if (it.address == wallet && it.family == family) it.copy(approvalToShare = signed.link()) else it
+                }
             }
         }
     }

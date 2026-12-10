@@ -89,6 +89,8 @@ Credit requests SOL’s 30-day CoinGecko price series through the backend. It ca
 
 The native debug APK builds with Compose’s Expressive theme. The app launches on an Android API 35 emulator and connects to Solana Mobile’s Fake Wallet on Devnet. The API reads public prices, verifies the Devnet genesis hash and queries the selected KLend market. It has generated unsigned KLend supply instructions against the selected Devnet market.
 
+The off-chain payment request flow has been exercised with two Fake Wallet accounts. The member signed the request through Mobile Wallet Adapter and Kinrill rendered its QR code. Opening the code as a member prompted a wallet switch. The administrator's inbox showed the exact amount and recipient after verification. This check used a local family fixture with the production signature verifier, which also rejected an altered amount.
+
 Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsigned simulation of both Kamino reserve refresh instructions accepted the quotes. The API checks the feeds against the market’s price age, confidence, TWAP, and usage settings before it exposes borrowing capacity. The lending setup requires SOL in the Savings vault for account rent and SOL in the Credit vault for account rent and collateral.
 
 The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance on Devnet. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
