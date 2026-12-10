@@ -154,7 +154,11 @@ Android's unit tests feed the unsigned transactions accepted by those simulation
 
 After a wallet returns a transaction signature, Android saves it and keeps checking while Kinrill is in the foreground. Activity shows the submitting wallet its recent confirmed, failed or expired transactions even when the family ledger has not indexed them yet. When the ledger supplies details for the same signature, Activity shows that receipt. A confirmed proposal is identified separately from its eventual execution. An unseen signature is marked expired only after Devnet’s finalized block height passes its validity height.
 
+Kinrill also records the reviewed message before handing it to the wallet. If the wallet session ends without a signature, Activity checks for that exact message in the fee payer's recent Devnet transactions. Kinrill blocks another wallet handoff for the same operation until recovery finds the receipt or completes a finalized search past the validity height. If the relevant history is unavailable or incomplete, the check remains pending.
+
 An emulator check with a local receipt fixture confirmed that a delayed receipt updated on the fourteenth lookup, checks paused while Kinrill was in the background, and the confirmed and expired results survived a force-stop. Activity displayed one receipt after the fixture supplied the corresponding ledger entry.
+
+With a saved handoff that had no wallet signature, the emulator blocked a second handoff for the same payment. Activity replaced it with a single confirmed receipt when the local fixture returned the matching signature. The recovery route also checked an expired synthetic message against public Devnet.
 
 Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter recent receipts by member or open **View payments** from a member’s allowance. Former members remain selectable when a recent receipt identifies them.
 

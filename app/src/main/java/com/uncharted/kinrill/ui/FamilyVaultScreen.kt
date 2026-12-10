@@ -181,7 +181,7 @@ fun FamilyVaultScreen(
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var planningPaymentFunding by rememberSaveable(state.address, state.family, selectedPaymentRequestId) { mutableStateOf(false) }
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
-    var selectedReceiptSignature by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var selectedReceiptId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
@@ -207,11 +207,14 @@ fun FamilyVaultScreen(
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
     }.orEmpty()
-    val activityReceipts = (activity + state.submittedReceipts).distinctBy { it.signature }.sortedWith(
-        compareByDescending<FamilyReceipt> { it.status == "Awaiting confirmation" }
+    val activityReceipts = (activity + state.submittedReceipts).distinctBy(FamilyReceipt::id).sortedWith(
+        compareByDescending<FamilyReceipt> { it.status in setOf("Awaiting confirmation", "Checking wallet submission") }
             .thenByDescending { it.timestampSeconds ?: it.submittedAtSeconds ?: 0L },
     )
-    val selectedReceipt = activityReceipts.firstOrNull { it.signature == selectedReceiptSignature }
+    val selectedReceipt = selectedReceiptId?.let { selected ->
+        val resolved = state.submittedReceipts.firstOrNull { it.localId == selected }?.id ?: selected
+        activityReceipts.firstOrNull { it.id == resolved }
+    }
     val budgetDraftAvailable = state.address == budgetDraftWallet && state.family == budgetDraftFamily &&
         (state.family == null || state.admin)
     LaunchedEffect(budgetDraftAvailable) {
@@ -395,7 +398,7 @@ fun FamilyVaultScreen(
                             prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
                             onOpenFamily = { tab = Page.Family }, onActivity = { tab = Page.Activity }, onRefresh = onRefresh,
-                            onReceipt = { selectedReceiptSignature = it },
+                            onReceipt = { selectedReceiptId = it },
                         )
                     } else {
                         Home(
@@ -595,7 +598,7 @@ fun FamilyVaultScreen(
                             }
                             if (state.family != null || state.submittedReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
                         }
-                        receipts.forEach { receipt -> ReceiptRow(receipt, state.address) { selectedReceiptSignature = receipt.signature } }
+                        receipts.forEach { receipt -> ReceiptRow(receipt, state.address) { selectedReceiptId = receipt.id } }
                     }
                 }
                 Spacer(Modifier.size(2.dp))
@@ -604,7 +607,7 @@ fun FamilyVaultScreen(
     }
 
     if (state.walletSetupRequired) WalletSetupDialog(onDismissWalletSetup)
-    selectedReceipt?.let { ReceiptDialog(it) { selectedReceiptSignature = null } }
+    selectedReceipt?.let { ReceiptDialog(it) { selectedReceiptId = null } }
     visibleAllowances.firstOrNull { it.address == recipientListAllowance }?.let { allowance ->
         AlertDialog(
             onDismissRequest = { recipientListAllowance = null },
@@ -943,7 +946,7 @@ private fun MemberHome(
             TextButton(onClick = onActivity) { Text("View activity") }
         }
         if (payments.isEmpty()) Panel { Text("No confirmed family payments yet.") }
-        payments.forEach { receipt -> ReceiptRow(receipt, receipt.member) { onReceipt(receipt.signature) } }
+        payments.forEach { receipt -> ReceiptRow(receipt, receipt.member) { onReceipt(receipt.id) } }
     }
 }
 
@@ -1006,7 +1009,8 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Un
         color = colors.surfaceContainer, shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Text(receipt.title, style = MaterialTheme.typography.titleMedium)
-            Text("${receipt.status} · ${receipt.amount?.let(::usdc) ?: shorten(receipt.signature)}",
+            val detail = receipt.amount?.let(::usdc) ?: receipt.signature?.let(::shorten)
+            Text(listOfNotNull(receipt.status, detail).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (receipt.status in setOf("Failed", "Expired")) colors.error else colors.onSurface)
             val details = listOfNotNull(

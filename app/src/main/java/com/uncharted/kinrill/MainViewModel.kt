@@ -43,6 +43,8 @@ import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.data.SubmissionOutcome
+import com.uncharted.kinrill.data.SubmissionRecovery
+import com.uncharted.kinrill.data.SubmissionHandoffBlocked
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
@@ -71,9 +73,11 @@ import com.uncharted.kinrill.domain.TransactionIntent
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
+import com.uncharted.kinrill.domain.recoveryOperationKey
 import com.uncharted.kinrill.domain.settlementPayments
 import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,6 +88,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
@@ -169,7 +174,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val paymentInbox = ReceivedPaymentRequests(preferences)
     private val sentPayments = SentPaymentRequests(preferences)
     private var sentPaymentLookup: Job? = null
-    private val checkingSignatures = mutableSetOf<String>()
+    private val checkingSubmissions = mutableSetOf<String>()
+    private val walletHandoffs = mutableSetOf<String>()
     private var receiptTrackingActive = false
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
         runCatching { IncomingLink.parse(raw) }.getOrNull()
@@ -596,16 +602,50 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     }
                 }
                 val wire = Base64.decode(review.transactionBase64, Base64.DEFAULT)
-                verifyWalletTransaction(wire, review)
-                val result = seekerConnect.signAndSendTransactions(host, listOf(wire),
-                    SeekerSignAndSendOptions(minContextSlot = review.minimumSlot, commitment = "confirmed", skipPreflight = false, maxRetries = 2))
-                val signature = Base58.encodeToString(result.single())
-                submissions.save(SubmittedTransaction(signature, review.wallet, review.family, state.family,
+                val messageHash = verifyWalletTransaction(wire, review)
+                val transaction = SubmittedTransaction(null, review.wallet, review.family, state.family,
                     review.action, review.lastValidBlockHeight, review.paymentRequestId,
-                    proposalIndex = review.proposalIndex, submittedAt = System.currentTimeMillis() / 1_000))
+                    proposalIndex = review.proposalIndex, submittedAt = System.currentTimeMillis() / 1_000,
+                    recovery = SubmissionRecovery(messageHash, review.minimumSlot, review.recoveryOperationKey()))
+                try {
+                    sendFromWallet(host, wire, review, transaction)
+                } catch (error: SubmissionHandoffBlocked) {
+                    _uiState.update { if (it.review === review) it.copy(review = null, message = error.message) else it }
+                }
+            }
+        }
+    }
+
+    private suspend fun sendFromWallet(host: ComponentActivity, wire: ByteArray, review: TransactionReview, transaction: SubmittedTransaction) {
+        walletHandoffs += transaction.id
+        var tracking = false
+        var signature: String? = null
+        try {
+            tracking = withContext(Dispatchers.IO) { submissions.saveBeforeHandoff(transaction) }
+            check(tracking) { "Kinrill could not save the transaction before opening your wallet. Try again." }
+            signature = try {
+                seekerConnect.signAndSendTransactions(host, listOf(wire),
+                    SeekerSignAndSendOptions(minContextSlot = review.minimumSlot, commitment = "confirmed", skipPreflight = false, maxRetries = 2))
+                    .singleOrNull()?.takeIf { it.size == 64 }?.let(Base58::encodeToString)
+            } catch (error: SeekerConnectException) {
+                when (error.code) {
+                    SeekerConnectException.Code.NO_WALLET_FOUND, SeekerConnectException.Code.ASSOCIATION_FAILED,
+                    SeekerConnectException.Code.AUTHORIZATION_DECLINED, SeekerConnectException.Code.REQUEST_DECLINED -> {
+                        submissions.discard(transaction)
+                        tracking = false
+                        throw error
+                    }
+                    else -> null
+                }
+            }
+            signature?.let { submissions.save(transaction.copy(signature = it)) }
+        } finally {
+            walletHandoffs.remove(transaction.id)
+            if (tracking) {
                 _uiState.update {
-                    if (it.review !== review) it
-                    else it.copy(review = null, message = "Submitted on Devnet. Track confirmation in Activity.")
+                    if (it.review !== review) it else it.copy(review = null, message = if (signature == null) {
+                        "The wallet did not return a signature. Check Activity before repeating this operation."
+                    } else "Submitted on Devnet. Track confirmation in Activity.")
                 }
                 resumeSubmissions(review.wallet)
             }
@@ -629,26 +669,29 @@ class MainViewModel(application: Application, private val savedState: SavedState
             )
         }
         if (!receiptTrackingActive || _uiState.value.address != wallet) return
-        records.filter { it.outcome == null && checkingSignatures.add(it.signature) }.forEach { transaction ->
+        records.filter { it.outcome == null && it.id !in walletHandoffs && checkingSubmissions.add(it.id) }.forEach { transaction ->
             viewModelScope.launch {
                 try {
                     var attempts = 0
                     while (receiptTrackingActive && _uiState.value.address == wallet) {
-                        val outcome = try {
-                            SubmissionOutcome.fromRpc(api.receipt(transaction.signature, transaction.lastValidBlockHeight))
+                        val resolution = try {
+                            val signature = transaction.signature
+                            if (signature == null) api.recoverReceipt(transaction)
+                            else SubmissionOutcome.fromRpc(api.receipt(signature, transaction.lastValidBlockHeight))?.let { it to signature }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
                             null
                         }
-                        if (outcome != null) {
-                            finishSubmission(transaction, outcome)
+                        if (resolution != null) {
+                            val (outcome, signature) = resolution
+                            finishSubmission(transaction.copy(signature = signature), outcome)
                             return@launch
                         }
-                        delay(if (++attempts < 12) 1_000 else 5_000)
+                        delay(if (transaction.signature != null && ++attempts < 12) 1_000 else 5_000)
                     }
                 } finally {
-                    checkingSignatures.remove(transaction.signature)
+                    checkingSubmissions.remove(transaction.id)
                 }
             }
         }
@@ -669,7 +712,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         if (state.address == transaction.wallet && transaction.belongsInActivity(state.family)) {
             val message = when (outcome) {
                 SubmissionOutcome.Failed -> "Devnet rejected the transaction. See Activity for its signature."
-                SubmissionOutcome.Expired -> "The transaction expired on Devnet. Prepare it again if you still need it."
+                SubmissionOutcome.Expired -> "The window closed with no matching transaction on Devnet. Prepare it again if you still need it."
                 SubmissionOutcome.Confirmed -> if (transaction.proposalIndex == null) "Transaction confirmed on Solana Devnet."
                     else "Proposal #${transaction.proposalIndex} created. Open Family to see its approval status."
             }

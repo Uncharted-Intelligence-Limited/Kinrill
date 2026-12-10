@@ -74,7 +74,7 @@ createServer(async (request, response) => {
       return json(response, 503, { message: 'Reserve liquidity is temporarily unavailable.' })
     }
   }
-  if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt', '/api/wallet'].includes(path)) {
+  if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt', '/api/receipt/recover', '/api/wallet'].includes(path)) {
     try {
       const { getFamily, getActivity, getMonthlySpending, prepareFamilyAction, getReceipt, getWalletFunds } = await import('./family.mjs')
       const { verifyDevnet } = await import('./chain/transactions.ts')
@@ -91,6 +91,13 @@ createServer(async (request, response) => {
       }
       if (path === '/api/receipt' && request.method === 'GET') {
         return json(response, 200, await getReceipt(query.get('signature'), query.get('lastValidBlockHeight')))
+      }
+      if (path === '/api/receipt/recover' && request.method === 'GET') {
+        const { recoverReceipt } = await import('./chain/receipt-recovery.mjs')
+        return json(response, 200, await recoverReceipt({
+          wallet: query.get('wallet'), messageHash: query.get('messageHash'),
+          minimumSlot: query.get('minimumSlot'), lastValidBlockHeight: query.get('lastValidBlockHeight'),
+        }))
       }
       if (path === '/api/prepare' && request.method === 'POST') return json(response, 200, await prepareFamilyAction(await readJson(request)))
     } catch (error) {

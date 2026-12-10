@@ -666,7 +666,7 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Allowance payment").performScrollTo().performClick()
         compose.onNodeWithText("Confirmed · Solana Devnet").assertIsDisplayed()
         compose.onNodeWithText(recipient).assertIsDisplayed()
-        compose.onNodeWithText(confirmed.signature).assertIsDisplayed()
+        compose.onNodeWithText(requireNotNull(confirmed.signature)).assertIsDisplayed()
         compose.onNodeWithText("Open Solana Explorer").assertExists()
         compose.onNodeWithText("Share receipt").assertIsEnabled()
         compose.onNodeWithText("Close").performClick()
@@ -714,6 +714,28 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Your vault deposit").assertExists()
         compose.onNodeWithText("Submitted payment").assertExists()
         compose.onNodeWithText("Another member's payment").assertDoesNotExist()
+    }
+
+    @Test
+    fun recoveryReceiptShowsTheMatchingChainReceiptWithoutInventingASignature() {
+        val matchingSignature = "4".repeat(88)
+        val pending = FamilyReceipt(null, "Pay from allowance", "Checking wallet submission", null, localId = "message")
+        state.value = WalletUiState(address = "wallet-a", family = "family", submittedReceipts = listOf(pending))
+        openScreen()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Pay from allowance").performClick()
+        compose.onNodeWithText("Waiting to confirm whether the wallet submitted this transaction.").assertIsDisplayed()
+        compose.onNodeWithText("Transaction signature").assertDoesNotExist()
+        compose.onNodeWithText("Open Solana Explorer").assertDoesNotExist()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                receipts = listOf(FamilyReceipt(matchingSignature, "Confirmed family payment", "Confirmed", null, feePayer = "wallet-a")),
+                submittedReceipts = listOf(pending.copy(signature = matchingSignature, status = "Confirmed")),
+            )
+        }
+        compose.onNodeWithText("Open Solana Explorer").assertIsDisplayed()
+        compose.onNodeWithText(matchingSignature).assertIsDisplayed()
     }
 
     @Test

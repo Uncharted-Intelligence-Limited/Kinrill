@@ -65,8 +65,20 @@ data class TransactionIntent(
     val trackedRequestId: String? = null,
     val toVault: String? = null,
 )
+internal fun TransactionReview.recoveryOperationKey(): String {
+    val payments = intent.settlement.sortedBy { it.recipient }
+        .joinToString(",") { "${it.recipient}:${it.amount}" }
+    val fields = listOf(
+        action.name, family.takeUnless { action == FamilyAction.Create }, intent.amount, intent.recipient,
+        intent.vault, intent.toVault, intent.member, intent.recipients.sorted().joinToString(","),
+        intent.period, intent.allowance.takeIf { action == FamilyAction.Revoke }, intent.index,
+        intent.newThreshold, payments,
+    )
+    return sha256(fields.joinToString("|") { it?.toString().orEmpty() }.encodeToByteArray())
+}
+
 data class FamilyReceipt(
-    val signature: String,
+    val signature: String?,
     val title: String,
     val status: String,
     val amount: BigInteger?,
@@ -76,8 +88,10 @@ data class FamilyReceipt(
     val recipient: String? = null,
     val allowance: String? = null,
     val submittedAtSeconds: Long? = null,
+    val localId: String? = null,
 ) {
-    fun explorerUrl(): String? = signature.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
+    val id: String get() = signature ?: requireNotNull(localId)
+    fun explorerUrl(): String? = signature?.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
         ?.let { "https://explorer.solana.com/tx/$it?cluster=devnet" }
 
     fun paymentShareText(): String? {

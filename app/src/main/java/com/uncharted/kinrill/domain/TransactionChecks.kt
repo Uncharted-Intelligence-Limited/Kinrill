@@ -23,7 +23,7 @@ private val transactionSeed = "transaction".encodeToByteArray()
 private val proposalSeed = "proposal".encodeToByteArray()
 private val kaminoDecimalContext = MathContext(20, RoundingMode.HALF_UP)
 
-suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview) {
+suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview): String {
     val tx = decodeWalletTransaction(bytes, permitLookups = review.action == FamilyAction.Execute)
     require(tx.signers.first() == review.wallet) { "The connected wallet must be the fee payer." }
     require(tx.signers.size == if (review.action == FamilyAction.Create) 2 else 1) { "Unexpected wallet signers." }
@@ -62,6 +62,7 @@ suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview)
         FamilyAction.Execute -> verifyExecution(instructions, review, requireNotNull(intent.index))
         else -> verifyProposalCreation(instructions, review)
     }
+    return tx.messageHash
 }
 
 private suspend fun verifyCreate(ix: WireInstruction, review: TransactionReview, createKey: String) {

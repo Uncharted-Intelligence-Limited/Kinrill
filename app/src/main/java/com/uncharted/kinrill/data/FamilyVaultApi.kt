@@ -20,6 +20,7 @@ import java.net.URI
 import java.net.URLEncoder
 
 private val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
+private val solanaSignature = Regex("[1-9A-HJ-NP-Za-km-z]{80,90}")
 private val paymentRequestId = Regex("[a-f0-9]{64}")
 
 internal class PaymentInboxAccessDenied(message: String) : IllegalStateException(message)
@@ -140,6 +141,16 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun receipt(signature: String, lastValidBlockHeight: Long): String =
         request("/api/receipt?signature=${encode(signature)}&lastValidBlockHeight=$lastValidBlockHeight").getString("status")
+
+    internal suspend fun recoverReceipt(transaction: SubmittedTransaction): Pair<SubmissionOutcome, String?>? {
+        val recovery = requireNotNull(transaction.recovery)
+        val reply = request("/api/receipt/recover?wallet=${encode(transaction.wallet)}&messageHash=${recovery.messageHash}" +
+            "&minimumSlot=${recovery.minimumSlot}&lastValidBlockHeight=${transaction.lastValidBlockHeight}")
+        val outcome = SubmissionOutcome.fromRpc(reply.getString("status")) ?: return null
+        val signature = reply.optString("signature").takeIf(solanaSignature::matches)
+        require(outcome == SubmissionOutcome.Expired || signature != null) { "The recovered receipt is missing its signature." }
+        return outcome to signature
+    }
 
     suspend fun verifyApproval(request: JSONObject): JSONObject = request("/api/approval/verify", request)
 

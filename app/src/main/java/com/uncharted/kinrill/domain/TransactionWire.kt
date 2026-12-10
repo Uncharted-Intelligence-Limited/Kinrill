@@ -2,9 +2,10 @@ package com.uncharted.kinrill.domain
 
 import com.funkatronics.encoders.Base58
 import java.math.BigInteger
+import java.security.MessageDigest
 
 internal data class WireInstruction(val program: String, val accounts: List<String?>, val data: ByteArray)
-internal data class WireTransaction(val signers: List<String>, val instructions: List<WireInstruction>)
+internal data class WireTransaction(val signers: List<String>, val instructions: List<WireInstruction>, val messageHash: String)
 internal data class VaultMessage(val signer: String, val instructions: List<WireInstruction>)
 
 private data class CompiledInstruction(val programIndex: Int, val accountIndexes: List<Int>, val data: ByteArray) {
@@ -21,6 +22,7 @@ internal fun decodeWalletTransaction(bytes: ByteArray, permitLookups: Boolean): 
     val signatures = reader.shortVec()
     require(signatures in 1..2 && reader.take(64).all { it == 0.toByte() }) { "Unexpected fee payer signature." }
     reader.take((signatures - 1) * 64)
+    val messageStart = reader.position
     require(reader.byte() == 0x80 && reader.byte() == signatures) { "Expected a Solana v0 transaction." }
     val readOnlySigners = reader.byte()
     val readOnlyAccounts = reader.byte()
@@ -51,8 +53,11 @@ internal fun decodeWalletTransaction(bytes: ByteArray, permitLookups: Boolean): 
     }
     require(keys.size + loaded <= 256) { "The transaction has too many accounts." }
     reader.requireEnd()
-    return WireTransaction(keys.take(signatures), instructions.map { it.resolve(keys, loaded) })
+    val messageHash = sha256(bytes.copyOfRange(messageStart, bytes.size))
+    return WireTransaction(keys.take(signatures), instructions.map { it.resolve(keys, loaded) }, messageHash)
 }
+
+internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
 internal fun decodeVaultMessage(bytes: ByteArray): VaultMessage {
     val reader = WireReader(bytes)
@@ -74,6 +79,7 @@ internal fun decodeVaultMessage(bytes: ByteArray): VaultMessage {
 
 internal class WireReader(private val source: ByteArray) {
     private var offset = 0
+    val position: Int get() = offset
 
     fun byte() = take(1)[0].toInt() and 255
     fun key() = Base58.encodeToString(take(32))

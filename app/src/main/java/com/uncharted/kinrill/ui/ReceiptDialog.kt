@@ -51,8 +51,15 @@ internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
                     Text(if (receipt.timestampSeconds == null) "Submitted $time" else time,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
-                Text("Transaction signature", style = MaterialTheme.typography.labelLarge)
-                SelectionContainer { Text(receipt.signature, style = MaterialTheme.typography.bodySmall) }
+                val signature = receipt.signature
+                if (signature != null) {
+                    Text("Transaction signature", style = MaterialTheme.typography.labelLarge)
+                    SelectionContainer { Text(signature, style = MaterialTheme.typography.bodySmall) }
+                } else {
+                    Text(if (receipt.status == "Expired") "No matching Devnet transaction was found."
+                        else "Waiting to confirm whether the wallet submitted this transaction.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 explorer?.let { TextButton(onClick = { uri.openUri(it) }) { Text("Open Solana Explorer") } }
             }
         },

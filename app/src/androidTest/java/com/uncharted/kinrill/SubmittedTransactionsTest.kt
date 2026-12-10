@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.data.SubmissionOutcome
+import com.uncharted.kinrill.data.SubmissionRecovery
 import com.uncharted.kinrill.domain.FamilyAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +17,34 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class SubmittedTransactionsTest {
+    @Test
+    fun keepsAnUnsignedHandoffAcrossReopenAndBlocksOnlyItsDuplicateOperation() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "submissions-test-${UUID.randomUUID()}"
+        val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            val transfer = SubmittedTransaction(null, "alice", "family", "family", FamilyAction.Pay, 200,
+                recovery = SubmissionRecovery("a".repeat(64), 120, "same-payment"))
+            val duplicate = transfer.copy(lastValidBlockHeight = 220,
+                recovery = SubmissionRecovery("b".repeat(64), 150, "same-payment"))
+            val another = transfer.copy(lastValidBlockHeight = 225,
+                recovery = SubmissionRecovery("c".repeat(64), 150, "another-payment"))
+            assertTrue(SubmittedTransactions(preferences).saveBeforeHandoff(transfer))
+
+            val reopened = SubmittedTransactions(context.getSharedPreferences(name, Context.MODE_PRIVATE))
+            assertEquals(listOf(transfer), reopened.list("alice"))
+            assertTrue(runCatching { reopened.saveBeforeHandoff(duplicate) }.isFailure)
+            assertTrue(reopened.saveBeforeHandoff(another))
+            reopened.finish(transfer.copy(signature = "4".repeat(88)), SubmissionOutcome.Confirmed)
+            assertEquals(2, reopened.list("alice").size)
+            val confirmed = reopened.list("alice").single { it.outcome == SubmissionOutcome.Confirmed }
+            assertEquals("4".repeat(88), confirmed.receipt().signature)
+            assertTrue(reopened.saveBeforeHandoff(duplicate))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
     @Test
     fun recoversSubmittedTransactionsForTheirOriginalWallet() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

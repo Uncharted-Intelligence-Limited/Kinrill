@@ -6,8 +6,12 @@ import com.uncharted.kinrill.domain.SettlementPayment
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.TransactionIntent
 import com.uncharted.kinrill.domain.TransactionReview
+import com.uncharted.kinrill.domain.recoveryOperationKey
+import com.uncharted.kinrill.domain.sha256
 import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
@@ -26,6 +30,19 @@ class TransactionReviewTest {
     private val index = BigInteger.valueOf(7)
     private val requestId = "a1".repeat(32)
     private val market = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+
+    @Test
+    fun recoversUsingTheWireMessageAndRecognizesTheSamePaymentAfterRepreparing() = runBlocking {
+        val payment = review("Pay")
+        val original = wire(payment)
+        assertEquals(1, original[0].toInt())
+        assertEquals(sha256(original.copyOfRange(65, original.size)), verifyWalletTransaction(original, payment))
+        val refreshed = payment.copy(lastValidBlockHeight = payment.lastValidBlockHeight + 100, transactionBase64 = "",
+            intent = payment.intent.copy(market = market))
+        assertEquals(payment.recoveryOperationKey(), refreshed.recoveryOperationKey())
+        assertNotEquals(payment.recoveryOperationKey(),
+            refreshed.copy(intent = refreshed.intent.copy(amount = BigInteger.ONE)).recoveryOperationKey())
+    }
 
     @Test
     fun acceptsUnsignedTransactionsFromTheProductionSolanaAndSquadsBuilders() = runBlocking {
