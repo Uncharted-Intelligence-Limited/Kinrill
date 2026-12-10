@@ -470,7 +470,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         add("Replaces allowance ${intent.allowance}. The replacement starts with the full amount when it takes effect.")
                     }
                     requested?.let {
-                        if (it == MaxTokenAmount) add("Amount: the full position")
+                        if (action == FamilyAction.Repay) {
+                            if (it == MaxTokenAmount) {
+                                add("Repay the full USDC debt from Credit, including interest accrued by execution.")
+                                state.debt?.let { debt -> add("Estimated debt at last refresh: ${formatAmount(debt)} USDC") }
+                            } else add("Repay up to ${formatAmount(it)} USDC from Credit.")
+                        } else if (it == MaxTokenAmount) add("Amount: the full position")
                         else {
                             val token = if (decimals == SolDecimals) "SOL" else "USDC"
                             if (action == FamilyAction.Redeem || action == FamilyAction.Release) {

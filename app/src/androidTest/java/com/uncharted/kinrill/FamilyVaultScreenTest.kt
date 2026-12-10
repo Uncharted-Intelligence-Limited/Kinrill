@@ -356,6 +356,30 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun repaymentShowsTheFundingGapAndDistinguishesAnExactPaymentFromFullDebt() {
+        state.value = WalletUiState(admin = true, family = "family", debt = BigInteger.valueOf(1_234_567),
+            creditUsdc = BigInteger.valueOf(400_000))
+        openScreen()
+        compose.onNodeWithText("SOL-backed USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Repay", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("0.834567 USDC more needed to repay the full debt.").assertIsDisplayed()
+        compose.onNodeWithText("Use full debt").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Amount in USDC").performScrollTo().performTextReplacement("1")
+        compose.onNodeWithText("This amount exceeds the USDC in Credit.").assertExists()
+        compose.onNodeWithText("Review", substring = false).assertIsNotEnabled()
+        compose.onNodeWithText("Use available USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Repay to mapOf("amount" to "0.4"), review) }
+
+        compose.runOnIdle { state.value = state.value.copy(creditUsdc = BigInteger.valueOf(2_000_000)) }
+        compose.onNodeWithText("Repay", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("Use full debt").performScrollTo().performClick()
+        compose.onNodeWithText("Estimated now.", substring = true).assertExists()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Repay to mapOf("amount" to "all"), review) }
+    }
+
+    @Test
     fun savingsSolFundingSelectsTheSavingsVault() {
         openScreen()
         compose.onNodeWithText("Kamino Lend", substring = false).performClick()

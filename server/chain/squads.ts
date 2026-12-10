@@ -1,5 +1,5 @@
 import { getBase58Decoder } from '@solana/kit'
-import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
+import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
 import * as squads from '@sqds/multisig'
 import BN from 'bn.js'
 import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, TransactionMessage } from '@solana/web3.js'
@@ -11,6 +11,11 @@ import { connection, type TransactionPlan } from './transactions.ts'
 export const vaultIndexes = { spending: 0, savings: 1, credit: 2 } as const
 export type VaultName = keyof typeof vaultIndexes
 const stableMint = new PublicKey(USDC_MINT)
+const kaminoProgram = new PublicKey('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD')
+const fullPosition = (1n << 64n) - 1n
+const kaminoActions: Record<string, 'deposit' | 'withdraw' | 'borrow' | 'repay'> = {
+  d8e0bf1bcc9766af: 'deposit', eb34779895c51407: 'withdraw', a1808ff5abc7c206: 'borrow', '74aed54cb435d290': 'repay',
+}
 
 export function getVault(multisigPda: PublicKey, vault: VaultName) {
   return squads.getVaultPda({ multisigPda, index: vaultIndexes[vault] })[0]
@@ -124,10 +129,6 @@ function hasEarningsMemo(vault: squads.generated.VaultTransaction) {
 }
 
 function describeVaultAction(vault: squads.generated.VaultTransaction) {
-  const labels: Record<string, string> = {
-    d8e0bf1bcc9766af: 'Kamino supply collateral', eb34779895c51407: 'Kamino redeem collateral',
-    a1808ff5abc7c206: 'Kamino borrow', '74aed54cb435d290': 'Kamino repay',
-  }
   const description = vault.message.instructions.flatMap((ix) => {
     const program = vault.message.accountKeys[ix.programIdIndex]
     const data = Buffer.from(ix.data)
@@ -135,11 +136,37 @@ function describeVaultAction(vault: squads.generated.VaultTransaction) {
       const recipient = vault.message.accountKeys[ix.accountIndexes[2]]?.toBase58()
       return [`Transfer ${data.readBigUInt64LE(1)} token base units to ${recipient ?? 'external lookup account'}`]
     }
-    const label = labels[data.subarray(0, 8).toString('hex')]
-    return label && data.length === 16 ? [`${label}: ${data.readBigUInt64LE(8)} base units`] : []
+    const action = kaminoActions[data.subarray(0, 8).toString('hex')]
+    if (!program?.equals(kaminoProgram) || !action || data.length !== 16) return []
+    const mint = vault.message.accountKeys[ix.accountIndexes[action === 'repay' ? 4 : 5]]
+    const amount = data.readBigUInt64LE(8)
+    return describeKaminoAmount(action, amount, mint)
   })
   return [hasEarningsMemo(vault) ? 'Move redeemed earnings to family spending' : null,
     `Vault ${vault.vaultIndex} · ${vault.creator.toBase58()}`, ...description].filter(Boolean).join('\n')
+}
+
+function describeKaminoAmount(action: (typeof kaminoActions)[string], amount: bigint, mint: PublicKey | undefined) {
+  if (mint?.equals(stableMint)) {
+    const usdc = `${decimalUnits(amount, USDC_DECIMALS)} USDC`
+    switch (action) {
+      case 'deposit': return [`Supply ${usdc} to Kamino`]
+      case 'borrow': return [`Borrow ${usdc} from Kamino into Credit`]
+      case 'repay': return [amount === fullPosition ? 'Repay the full Kamino USDC debt from Credit' : `Repay up to ${usdc} from Credit`]
+      case 'withdraw': return [amount === fullPosition ? 'Redeem all USDC savings from Kamino' : `Redeem Kamino USDC savings (${amount} collateral base units)`]
+    }
+  }
+  if (mint?.equals(NATIVE_MINT)) {
+    if (action === 'deposit') return [`Post ${decimalUnits(amount, 9)} SOL as Kamino collateral`]
+    if (action === 'withdraw') return [amount === fullPosition ? 'Withdraw all SOL collateral from Kamino' : `Withdraw SOL collateral (${amount} collateral base units)`]
+  }
+  return []
+}
+
+function decimalUnits(amount: bigint, decimals: number) {
+  const padded = amount.toString().padStart(decimals + 1, '0')
+  const fraction = padded.slice(-decimals).replace(/0+$/, '')
+  return [padded.slice(0, -decimals), fraction].filter(Boolean).join('.')
 }
 
 async function readVaultBalances(multisigPda: PublicKey) {

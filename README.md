@@ -83,7 +83,7 @@ The household reserve scenario starts from vault balances when available. It als
 
 The simulator also shows the largest direct USDC pool by liquidity among the top Solana pools returned for wrapped SOL and SKR. It displays each pool's total liquidity and 24-hour volume in USD, with a link to its mainnet pool. The backend caches each pool lookup separately. A configured CoinGecko Analyst or higher plan supplies the pool data. Local builds also work with the public GeckoTerminal feed. Pool liquidity values include both assets, and swaps depend on trade size, pricing and fees.
 
-Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance.
+Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance. Before proposing a repayment, compare the outstanding debt with liquid USDC in Credit. A full repayment uses the amount owed at execution, including accrued interest. Pending Kamino proposals identify the asset and operation for reviewers.
 
 ## Devnet verification
 

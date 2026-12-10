@@ -108,19 +108,23 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   }
 
   let index = 0
-  async function submitProposal(fields) {
+  async function submitProposal(fields, description) {
     const proposal = await prepareReview(fields)
     assert.equal(proposal.cluster, 'solana:devnet')
     assert.equal(proposal.proposalIndex, String(++index))
     sim.adoptSimulation()
+    if (description) {
+      const pending = (await getFamily(action.family)).proposals.find(({ index }) => index === proposal.proposalIndex)
+      assert.ok(pending?.description.includes(description), pending?.description)
+    }
     await prepareReview({ kind: 'execute', index: proposal.proposalIndex })
     sim.adoptSimulation()
   }
-  const execute = (operation, amount) => submitProposal({ kind: 'kamino', operation, amount: String(amount) })
+  const execute = (operation, amount, description) => submitProposal({ kind: 'kamino', operation, amount: String(amount) }, description)
 
   await t.test('deposit and partial and full redemptions reconcile the Savings vault', async () => {
     const deposit = 250_000n
-    await execute('supply', deposit)
+    await execute('supply', deposit, 'Supply 0.25 USDC to Kamino')
     // KLend floors minted shares before converting them back to the liquidity it debits.
     const deposited = 1_000_000n - tokens(savingsUsdc)
     assert.ok(deposited >= deposit - 2n && deposited <= deposit, `Unexpected vault debit ${deposited}`)
@@ -135,7 +139,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.ok(remaining >= 149_998n && remaining <= 150_002n)
     assert.ok(tokens(savingsUsdc) >= 849_998n && tokens(savingsUsdc) <= 850_002n)
 
-    await execute('redeem', all)
+    await execute('redeem', all, 'Redeem all USDC savings from Kamino')
     const redeemed = await positions()
     assert.equal(redeemed.supplied, '0')
     assert.ok(tokens(savingsUsdc) >= 999_998n)
@@ -145,13 +149,13 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     const collateral = 20_000_000n
     const borrow = 50_000n
     const startingSol = account(credit).lamports
-    await execute('collateralize', collateral)
+    await execute('collateralize', collateral, 'Post 0.02 SOL as Kamino collateral')
     const secured = await positions()
     assert.ok(BigInt(secured.collateral) >= collateral - 2n, `Unexpected SOL collateral ${secured.collateral}`)
     assert.ok(secured.oraclePrices && BigInt(secured.maxBorrow ?? 0) >= borrow, 'Devnet market needs fresh prices and available borrowing capacity.')
     assert.ok(account(credit).lamports <= startingSol - collateral)
 
-    await execute('borrow', borrow)
+    await execute('borrow', borrow, 'Borrow 0.05 USDC from Kamino into Credit')
     const borrowed = await positions()
     const proceeds = tokens(creditUsdc)
     assert.ok(BigInt(borrowed.debt) >= borrow)
@@ -183,7 +187,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     await prepareReview({ kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '100000' })
     sim.adoptSimulation()
     assert.equal(tokens(creditUsdc), 100_000n)
-    await execute('repay', all)
+    await execute('repay', all, 'Repay the full Kamino USDC debt from Credit')
     assert.equal((await positions()).debt, '0')
     assert.ok(tokens(creditUsdc) <= 100_000n - borrow)
 
@@ -197,7 +201,7 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
 
     const solBeforeFullRelease = account(credit).lamports
-    await execute('release', all)
+    await execute('release', all, 'Withdraw all SOL collateral from Kamino')
     const released = await positions()
     assert.equal(released.collateral, '0')
     assert.equal(released.debt, '0')

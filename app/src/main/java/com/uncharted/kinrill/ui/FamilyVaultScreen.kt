@@ -597,7 +597,14 @@ fun FamilyVaultScreen(
         QrCodeDialog(title, code) { qr = null }
     }
 
-    action?.takeUnless { it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay }?.let { kind ->
+    if (action == FamilyAction.Repay) {
+        RepaymentDialog(state.debt, state.creditUsdc, onRefresh,
+            onFund = { openAction(FamilyAction.Fund, "credit") }, onDismiss = { action = null }) { amount ->
+            action = null
+            onPrepare(FamilyAction.Repay, mapOf("amount" to amount))
+        }
+    }
+    action?.takeUnless { it == FamilyAction.Repay || (it == FamilyAction.Pay && state.review?.action == FamilyAction.Pay) }?.let { kind ->
         val allowancePayment = kind == FamilyAction.Pay && !state.admin && !approvalOnly
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
             initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
@@ -1138,7 +1145,7 @@ private fun ActionDialog(
     val isLimit = action == FamilyAction.Limit
     val isAdministrator = action == FamilyAction.AddAdministrator
     val nativeSol = action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.WithdrawSol)
-    val supportsAll = action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)
+    val supportsAll = action == FamilyAction.Redeem || action == FamilyAction.Release
     val memberLimits = if (isLimit) currentLimits.filter { it.member == address.trim() } else emptyList()
     val replacedLimit = initialLimit ?: memberLimits.singleOrNull()?.address
     val ambiguousLimit = initialLimit == null && memberLimits.size > 1
