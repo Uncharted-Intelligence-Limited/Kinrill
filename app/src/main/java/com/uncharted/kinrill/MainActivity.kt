@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
                     onSwitchWallet = model::switchWallet,
                     onSwitchFamily = model::switchFamily,
                     onRenameFamily = model::renameFamily,
+                    onArchiveFamily = model::archiveFamily,
                     onRefresh = model::refresh,
                     onBudget = model::saveBudget,
                     onOpenCode = model::openLink,

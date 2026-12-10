@@ -30,11 +30,21 @@ internal fun FamilyVaultDirectoryDialog(
     onSwitch: (String) -> Unit,
     onCreate: () -> Unit,
     onRename: (String) -> Unit,
+    onArchive: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
     var naming by rememberSaveable(active) { mutableStateOf(false) }
+    var archiving by rememberSaveable(active) { mutableStateOf(false) }
     val current = vaults.firstOrNull { it.address == active }
-    if (naming && current != null) {
+    if (archiving && onArchive != null) {
+        AlertDialog(
+            onDismissRequest = { archiving = false },
+            title = { Text("Archive this vault?") },
+            text = { Text("Settle balances and positions, revoke allowances, and resolve proposals first. The vault stays on-chain and can be reopened from this list.") },
+            dismissButton = { TextButton(onClick = { archiving = false }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { onArchive(); onClose() }) { Text("Archive on this device") } },
+        )
+    } else if (naming && current != null) {
         var name by rememberSaveable(current.address) { mutableStateOf(current.name.orEmpty()) }
         AlertDialog(
             onDismissRequest = { naming = false },
@@ -68,13 +78,16 @@ internal fun FamilyVaultDirectoryDialog(
                         ListItem(
                             headlineContent = { Text(vault.name ?: "Family vault", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(shorten(vault.address)) },
-                            trailingContent = if (selected) {
-                                { Text("Current", color = MaterialTheme.colorScheme.primary) }
-                            } else null,
+                            trailingContent = when {
+                                selected -> { { Text("Current", color = MaterialTheme.colorScheme.primary) } }
+                                vault.archived -> { { Text("Archived") } }
+                                else -> null
+                            },
                             modifier = if (selected) Modifier else Modifier.clickable { onSwitch(vault.address) },
                         )
                     }
                     if (current != null) TextButton(onClick = { naming = true }) { Text("Rename current vault") }
+                    if (onArchive != null) TextButton(onClick = { archiving = true }) { Text("Archive current vault") }
                     FilledTonalButton(onClick = onCreate) { Text("Create another vault") }
                 }
             },

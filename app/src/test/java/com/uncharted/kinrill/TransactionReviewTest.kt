@@ -2,6 +2,7 @@ package com.uncharted.kinrill
 
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.MaxTokenAmount
+import com.uncharted.kinrill.domain.SettlementPayment
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.TransactionIntent
 import com.uncharted.kinrill.domain.TransactionReview
@@ -48,6 +49,8 @@ class TransactionReviewTest {
         val collateral = review("Collateralize")
         val borrow = review("Borrow")
         val release = review("Release")
+        val settlement = review("Settle")
+        val withdrawal = review("WithdrawSol")
         listOf(
             fund.copy(intent = fund.intent.copy(amount = BigInteger.ONE)),
             fund.copy(intent = fund.intent.copy(vault = "credit")),
@@ -59,6 +62,9 @@ class TransactionReviewTest {
             collateral.copy(intent = collateral.intent.copy(market = keys.getValue("other"))),
             borrow.copy(intent = borrow.intent.copy(amount = BigInteger.ONE)),
             release.copy(intent = release.intent.copy(amount = BigInteger.ONE)),
+            settlement.copy(intent = settlement.intent.copy(settlement = settlement.intent.settlement.reversed())),
+            settlement.copy(intent = settlement.intent.copy(settlement = settlement.intent.settlement.dropLast(1))),
+            withdrawal.copy(intent = withdrawal.intent.copy(recipient = member)),
         ).forEach { altered ->
             val result = runCatching { verifyWalletTransaction(wire(altered), altered) }
             assertTrue("Accepted altered ${altered.action} intent", result.isFailure)
@@ -93,6 +99,10 @@ class TransactionReviewTest {
             FamilyAction.FundSol, FamilyAction.Move -> TransactionIntent(amount = amount, vault = "credit")
             FamilyAction.Pay -> TransactionIntent(amount = amount, recipient = member, activeAllowances = setOf(limit))
             FamilyAction.DirectPay -> TransactionIntent(amount = amount, recipient = recipient)
+            FamilyAction.Settle -> TransactionIntent(settlement = listOf(
+                SettlementPayment(member, BigInteger.valueOf(100_000)), SettlementPayment(recipient, BigInteger.valueOf(150_000)),
+            ))
+            FamilyAction.WithdrawSol -> TransactionIntent(amount = amount, recipient = recipient, vault = "spending")
             FamilyAction.ShareYield -> TransactionIntent(amount = amount)
             FamilyAction.Supply, FamilyAction.Collateralize, FamilyAction.Borrow, FamilyAction.Repay ->
                 TransactionIntent(amount = amount, market = market)

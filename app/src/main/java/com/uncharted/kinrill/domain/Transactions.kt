@@ -17,6 +17,8 @@ enum class FamilyAction(val code: String, val title: String) {
     Move("move", "Move USDC to spending"),
     ShareYield("shareYield", "Share redeemed earnings"),
     DirectPay("directPay", "Pay as administrator"),
+    Settle("settle", "Settle spending balance"),
+    WithdrawSol("withdrawSol", "Withdraw SOL from vault"),
     Execute("execute", "Execute approved proposal"),
     Supply("kamino", "Supply USDC"),
     Redeem("kamino", "Redeem savings"),
@@ -53,6 +55,7 @@ data class TransactionIntent(
     val market: String? = null,
     val threshold: Int = 1,
     val withdrawalRate: BigDecimal? = null,
+    val settlement: List<SettlementPayment> = emptyList(),
 )
 data class FamilyReceipt(
     val signature: String,

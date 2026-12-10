@@ -1,14 +1,14 @@
 import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js'
-import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from '@solana/spl-token'
+import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from '@solana/spl-token'
 import { getTransactionPda } from '@sqds/multisig'
 import { loadActivity } from './chain/activity.ts'
 import { loadMonthlySpending } from './chain/budget.ts'
 import {
-  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getVault, loadSquad, payWithAllowance,
+  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
   proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
-import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
+import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
 
 const MAX_U64 = (1n << 64n) - 1n
 const vaultNames = ['spending', 'savings', 'credit']
@@ -26,6 +26,13 @@ function units(value) {
 function key(value) {
   if (typeof value !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value)) throw new Error('Invalid Solana address.')
   return new PublicKey(value)
+}
+
+async function requireWalletRecipients(recipients) {
+  const accounts = await connection.getMultipleAccountsInfo(recipients, 'confirmed')
+  if (accounts.some((account) => account && !account.owner.equals(SystemProgram.programId))) {
+    throw new Error('Enter recipient wallet addresses, including for wallets with a USDC token account.')
+  }
 }
 
 export function getFamily(address) {
@@ -171,6 +178,47 @@ export async function prepareFamilyAction(action) {
       }))
       const result = await proposeVaultAction(payer, multisig, source, instructions,
         shareYield ? YIELD_SHARE_MEMO : 'Kinrill USDC transfer', shareYield)
+      plan = result.plan
+      proposalIndex = String(result.transactionIndex)
+      break
+    }
+    case 'settle': {
+      const payments = action.payments
+      // Five recipients with account setup exceed the 1232-byte transaction limit.
+      if (!Array.isArray(payments) || !payments.length || payments.length > 4) throw new Error('Enter between one and four settlement recipients.')
+      const vaults = vaultNames.map((name) => getVault(multisig, name))
+      const recipients = payments.map((payment) => key(payment?.recipient))
+      if (new Set(recipients.map((recipient) => recipient.toBase58())).size !== recipients.length ||
+          recipients.some((recipient) => recipient.equals(PublicKey.default) || recipient.equals(multisig) || vaults.some((vault) => recipient.equals(vault)))) {
+        throw new Error('Choose distinct recipient wallets outside the family vaults.')
+      }
+      await requireWalletRecipients(recipients)
+      const amounts = payments.map(({ amount }) => units(amount))
+      const total = amounts.reduce((sum, amount) => sum + amount, 0n)
+      if (total > (await readFamily(multisig)).spending) throw new Error('The settlement exceeds the Spending balance.')
+      const owner = getVault(multisig, 'spending')
+      const source = getUsdcAccount(owner)
+      const mint = key(USDC_MINT)
+      const destinations = recipients.map(getUsdcAccount)
+      const transfers = destinations.map((destination, index) =>
+        createTransferCheckedInstruction(source, mint, destination, owner, amounts[index], USDC_DECIMALS))
+      const result = await proposeVaultAction(payer, multisig, 'spending', transfers, 'Kinrill group settlement')
+      plan = result.plan
+      plan.instructions.unshift(...recipients.map((recipient, index) =>
+        createAssociatedTokenAccountIdempotentInstruction(payer, destinations[index], recipient, mint)))
+      proposalIndex = String(result.transactionIndex)
+      break
+    }
+    case 'withdrawSol': {
+      if (!vaultNames.includes(action.vault)) throw new Error('Choose a valid family vault.')
+      const owner = getVault(multisig, action.vault)
+      const recipient = key(action.recipient)
+      if (owner.equals(recipient) || multisig.equals(recipient) || recipient.equals(PublicKey.default)) throw new Error('Choose a different recipient wallet.')
+      await requireWalletRecipients([recipient])
+      const amount = units(action.amount)
+      if (amount > BigInt(await connection.getBalance(owner, 'confirmed'))) throw new Error('The withdrawal exceeds the SOL balance.')
+      const result = await proposeVaultAction(payer, multisig, action.vault,
+        [SystemProgram.transfer({ fromPubkey: owner, toPubkey: recipient, lamports: amount })], 'Kinrill SOL withdrawal')
       plan = result.plan
       proposalIndex = String(result.transactionIndex)
       break

@@ -8,6 +8,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -35,6 +38,7 @@ import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.ui.FamilyVaultScreen
 import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +55,53 @@ class FamilyVaultScreenTest {
     private var scanRequested = false
     private var familySelection: String? = null
     private var familyRename: String? = null
+    private var archiveRequested = false
+
+    @Test
+    fun settlementSplitsExactUsdcUnitsAndSubmitsBothRecipientsForReview() {
+        val first = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val second = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        state.value = state.value.copy(address = "wallet", spending = BigInteger.valueOf(50_000_001))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Settle balance").performScrollTo().performClick()
+        compose.onNodeWithText("Recipient 1 wallet").performScrollTo().performTextInput(first)
+        compose.onNodeWithText("Recipient 2 wallet").performScrollTo().performTextInput(second)
+        compose.onNodeWithText("Split balance evenly").performScrollTo().performClick()
+        compose.onNodeWithText("Review settlement").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            val (action, fields) = requireNotNull(review)
+            assertEquals(FamilyAction.Settle, action)
+            val payments = JSONArray(fields.getValue("settlement"))
+            assertEquals(2, payments.length())
+            assertEquals(first, payments.getJSONObject(0).getString("recipient"))
+            assertEquals("25.000001", payments.getJSONObject(0).getString("amount"))
+            assertEquals(second, payments.getJSONObject(1).getString("recipient"))
+            assertEquals("25.000000", payments.getJSONObject(1).getString("amount"))
+        }
+    }
+
+    @Test
+    fun archiveRequiresConfirmationAndSolWithdrawalUsesTheSelectedVault() {
+        val destination = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        state.value = state.value.copy(address = "wallet", liquidSol = BigInteger.valueOf(8_000_001), savingsSol = BigInteger.ZERO,
+            creditSol = BigInteger.valueOf(3_000_001), savedFamilies = listOf(SavedFamily("family", "Trip")))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Withdraw SOL", substring = false).performScrollTo().performClick()
+        compose.onNode(hasText("Credit") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        compose.onNodeWithText("Use available SOL").performScrollTo().performClick()
+        compose.onNodeWithText("Recipient wallet").performScrollTo().performTextInput(destination)
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.WithdrawSol to mapOf("amount" to "0.003000001", "vault" to "credit", "recipient" to destination), review)
+        }
+        compose.onNodeWithText("Manage vaults").performScrollTo().performClick()
+        compose.onNodeWithText("Archive current vault").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(false, archiveRequested) }
+        compose.onNodeWithText("Archive on this device").performClick()
+        compose.runOnIdle { assertEquals(true, archiveRequested) }
+    }
 
     @Test
     fun keepsASignedRequestAcrossBorrowingAndTransfersUntilItCanBePaid() {
@@ -363,6 +414,7 @@ class FamilyVaultScreenTest {
                 FamilyVaultScreen(
                     state = state.value, onConnect = {}, onDisconnect = {}, onSwitchWallet = {},
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
+                    onArchiveFamily = { archiveRequested = true },
                     onRefresh = {}, onDismissMessage = {}, onBudget = {}, onScanCode = { scanRequested = true }, onOpenCode = {},
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },

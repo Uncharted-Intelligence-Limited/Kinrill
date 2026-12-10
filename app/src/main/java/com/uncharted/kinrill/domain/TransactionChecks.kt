@@ -36,6 +36,16 @@ suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview)
         }
         FamilyAction.Fund -> verifyUsdcTransfer(instructions, review.wallet, vault(review.family, vaultIndex(intent.vault)), intent.amount)
         FamilyAction.Pay -> verifyAllowancePayment(instructions, review)
+        FamilyAction.Settle -> {
+            val payments = intent.settlement
+            require(payments.size in 1..MaxSettlementRecipients && instructions.size == payments.size + 3) {
+                "Unexpected settlement instructions."
+            }
+            for ((index, payment) in payments.withIndex()) {
+                verifyTokenSetup(instructions[index], review.wallet, payment.recipient, DevnetUsdcMint)
+            }
+            verifyProposalCreation(instructions.drop(payments.size), review)
+        }
         FamilyAction.Approve -> verifyVote(instructions.single(), review, "proposal_approve", requireNotNull(intent.index))
         FamilyAction.Reject -> verifyVote(instructions.single(), review, "proposal_reject", requireNotNull(intent.index))
         FamilyAction.Cancel -> verifyVote(instructions.single(), review, "proposal_cancel", requireNotNull(intent.index))
@@ -68,7 +78,10 @@ private fun verifySolTransfer(ix: WireInstruction, source: String, destination: 
 private suspend fun verifyUsdcTransfer(instructions: List<WireInstruction>, source: String, destination: String, amount: BigInteger?) {
     require(instructions.size == 2) { "Unexpected token transfer instructions." }
     val destinationAta = verifyTokenSetup(instructions[0], source, destination, DevnetUsdcMint)
-    val transfer = instructions[1]
+    verifyUsdcDebit(instructions[1], source, destinationAta, amount)
+}
+
+private suspend fun verifyUsdcDebit(transfer: WireInstruction, source: String, destinationAta: String, amount: BigInteger?) {
     require(transfer.program == TokenProgram &&
         transfer.accounts == listOf(tokenAccount(source, DevnetUsdcMint), DevnetUsdcMint, destinationAta, source)) {
         "The USDC source or recipient does not match."
@@ -221,8 +234,8 @@ private suspend fun verifyConfigChange(ix: WireInstruction, review: TransactionR
 private suspend fun verifyVaultChange(ix: WireInstruction, review: TransactionReview) {
     val intent = review.intent
     val index = when (review.action) {
-        FamilyAction.DirectPay -> 0
-        FamilyAction.Move -> vaultIndex(intent.vault)
+        FamilyAction.DirectPay, FamilyAction.Settle -> 0
+        FamilyAction.Move, FamilyAction.WithdrawSol -> vaultIndex(intent.vault)
         FamilyAction.ShareYield, FamilyAction.Supply, FamilyAction.Redeem -> 1
         FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.Borrow, FamilyAction.Repay -> 2
         else -> error("Unexpected vault operation.")
@@ -236,7 +249,14 @@ private suspend fun verifyVaultChange(ix: WireInstruction, review: TransactionRe
     require(message.signer == owner) { "The vault message authority does not match." }
     when (review.action) {
         FamilyAction.DirectPay -> verifyUsdcTransfer(message.instructions, owner, requireNotNull(intent.recipient), intent.amount)
+        FamilyAction.Settle -> {
+            require(message.instructions.size == intent.settlement.size) { "The settlement transfers do not match." }
+            for ((position, payment) in intent.settlement.withIndex()) {
+                verifyUsdcDebit(message.instructions[position], owner, tokenAccount(payment.recipient, DevnetUsdcMint), payment.amount)
+            }
+        }
         FamilyAction.Move -> verifyUsdcTransfer(message.instructions, owner, vault(review.family, 0), intent.amount)
+        FamilyAction.WithdrawSol -> verifySolTransfer(message.instructions.single(), owner, requireNotNull(intent.recipient), intent.amount)
         FamilyAction.ShareYield -> {
             require(message.instructions.size == 3)
             verifyUsdcTransfer(message.instructions.take(2), owner, vault(review.family, 0), intent.amount)

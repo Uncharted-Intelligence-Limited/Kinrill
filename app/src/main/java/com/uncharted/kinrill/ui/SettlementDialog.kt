@@ -1,0 +1,84 @@
+package com.uncharted.kinrill.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.uncharted.kinrill.domain.MaxSettlementRecipients
+import com.uncharted.kinrill.domain.SettlementPayment
+import com.uncharted.kinrill.domain.UsdcDecimals
+import com.uncharted.kinrill.domain.settlementPayments
+import com.uncharted.kinrill.domain.splitSettlement
+import java.math.BigInteger
+
+@Composable
+internal fun SettlementDialog(balance: BigInteger?, onClose: () -> Unit, onReview: (List<SettlementPayment>) -> Unit) {
+    var recipients by rememberSaveable { mutableStateOf(listOf("", "")) }
+    var amounts by rememberSaveable { mutableStateOf(listOf("", "")) }
+    val result = runCatching {
+        settlementPayments(recipients.zip(amounts)).also { entries ->
+            val total = entries.fold(BigInteger.ZERO) { sum, entry -> sum + entry.amount }
+            require(balance != null) { "The Spending balance is unavailable." }
+            require(total <= balance) { "The settlement exceeds the Spending balance." }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Settle spending balance") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Metric("USDC available in Spending", balance?.let(::usdc) ?: "—")
+                recipients.indices.forEach { index ->
+                    val number = index + 1
+                    Panel {
+                        OutlinedTextField(recipients[index], { value ->
+                            recipients = recipients.toMutableList().apply { this[index] = value }
+                        }, Modifier.fillMaxWidth(), label = { Text("Recipient $number wallet") }, singleLine = true)
+                        OutlinedTextField(amounts[index], { value ->
+                            amounts = amounts.toMutableList().apply { this[index] = value }
+                        }, Modifier.fillMaxWidth(), label = { Text("Recipient $number USDC") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                        if (recipients.size > 1) TextButton(onClick = {
+                            recipients = recipients.toMutableList().apply { removeAt(index) }
+                            amounts = amounts.toMutableList().apply { removeAt(index) }
+                        }) { Text("Remove recipient $number") }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (recipients.size < MaxSettlementRecipients) TextButton(onClick = {
+                        recipients = recipients + ""
+                        amounts = amounts + ""
+                    }) { Text("Add recipient") }
+                    TextButton(enabled = balance != null && balance >= recipients.size.toBigInteger(), onClick = {
+                        amounts = splitSettlement(requireNotNull(balance), recipients.size)
+                            .map { it.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString() }
+                    }) { Text("Split balance evenly") }
+                }
+                if (recipients.all(String::isNotBlank) && amounts.all(String::isNotBlank)) {
+                    result.exceptionOrNull()?.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+        confirmButton = {
+            Button(enabled = result.isSuccess, onClick = { result.getOrNull()?.let(onReview) }) { Text("Review settlement") }
+        },
+    )
+}

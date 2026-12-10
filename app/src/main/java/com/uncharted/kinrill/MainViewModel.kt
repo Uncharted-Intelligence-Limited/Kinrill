@@ -47,6 +47,7 @@ import com.uncharted.kinrill.domain.TransactionIntent
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
+import com.uncharted.kinrill.domain.settlementPayments
 import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -316,9 +317,17 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val payload = JSONObject().put("wallet", wallet).put("kind", action.code)
                 if (action != FamilyAction.Create) payload.put("family", state.family ?: error("Create or join a family first."))
                 paymentRequest?.let { payload.put("approval", it.approval.toJson()) }
+                val settlement = if (action == FamilyAction.Settle) {
+                    settlementPayments(JSONArray(actionFields.getValue("settlement")).objects().map { entry ->
+                        entry.getString("recipient") to entry.getString("amount")
+                    })
+                } else emptyList()
+                if (settlement.isNotEmpty()) payload.put("payments", JSONArray(settlement.map { entry ->
+                    JSONObject().put("recipient", entry.recipient).put("amount", entry.amount.toString())
+                }))
                 actionFields.forEach { (name, value) ->
                     when (name) {
-                        "amount", "recipients", "approval", "approvalId" -> Unit
+                        "amount", "recipients", "approval", "approvalId", "settlement" -> Unit
                         else -> payload.put(name, value.trim())
                     }
                 }
@@ -327,7 +336,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     require(recipients.isNotEmpty()) { "Add at least one approved recipient." }
                     payload.put("recipients", JSONArray(recipients))
                 }
-                val decimals = if (action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release)) SolDecimals else UsdcDecimals
+                val decimals = if (action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.WithdrawSol)) SolDecimals else UsdcDecimals
                 val requested = actionFields["amount"]?.let { value ->
                     if (value == "all" && action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)) MaxTokenAmount
                     else parseAmount(value, decimals)
@@ -360,9 +369,14 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     market = state.market?.optString("market")?.takeIf(String::isNotBlank),
                     threshold = state.approvalThreshold,
                     withdrawalRate = prepared.optString("withdrawalRate").takeIf { it.length in 1..48 }?.toBigDecimalOrNull(),
+                    settlement = settlement,
                 )
                 val description = buildList {
                     add(action.title)
+                    if (settlement.isNotEmpty()) {
+                        add("You pay rent for any missing recipient USDC accounts when creating the proposal.")
+                        settlement.forEach { entry -> add("${formatAmount(entry.amount)} USDC to ${entry.recipient}") }
+                    }
                     paymentRequest?.let { add("Signed payment request from ${it.approval.requester}") }
                     if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
                     if (action in setOf(FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute)) {
@@ -545,6 +559,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private fun chooseFamily(wallet: String, address: String) {
         families.remember(wallet, address, activate = true)
+        showFamily(wallet, address)
+    }
+
+    private fun showFamily(wallet: String, address: String?) {
         val list = families.list(wallet)
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
@@ -554,7 +572,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 approvalToShare = null, budget = preferences.monthlyBudget(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
-                alertsEnabled = preferences.getBoolean("alerts:$address", false))
+                alertsEnabled = address?.let { preferences.getBoolean("alerts:$it", false) } ?: false)
         }
         resolvePendingLink()
     }
@@ -583,6 +601,35 @@ class MainViewModel(application: Application, private val savedState: SavedState
             families.rename(wallet, family, name)
             publishFamilies(wallet)
         } catch (error: IllegalArgumentException) { showError(error) }
+    }
+
+    fun archiveFamily() {
+        viewModelScope.launch {
+            perform {
+                val state = _uiState.value
+                val wallet = requireNotNull(state.address)
+                val family = requireNotNull(state.family)
+                val snapshot = api.family(family)
+                check(wallet in snapshot.getJSONArray("administrators").strings()) { "Only a family administrator can archive this vault." }
+                check(snapshot.getJSONArray("limits").length() == 0 && snapshot.getJSONArray("proposals").length() == 0 &&
+                    submissions.list(wallet).none { it.family == family }) {
+                    "Revoke allowances and resolve outstanding transactions before archiving."
+                }
+                check(listOf("spending", "savings", "credit", "liquidSol").all { snapshot.getString(it).toBigInteger().signum() == 0 }) {
+                    "Settle the liquid USDC and SOL balances before archiving."
+                }
+                val positions = api.positions(family)
+                check(listOf("supplied", "collateral", "debt").all { positions.getString(it).toBigInteger().signum() == 0 }) {
+                    "Redeem savings, repay debt and release collateral before archiving."
+                }
+                check(_uiState.value.address == wallet && _uiState.value.family == family) { "The selected vault changed." }
+                families.archive(wallet, family)
+                FamilyAlerts.setEnabled(getApplication(), family, false)
+                showFamily(wallet, null)
+                _uiState.update { it.copy(message = "Vault archived on this device.") }
+                refresh()
+            }
+        }
     }
 
     fun saveBudget(rawAmount: String) {

@@ -245,6 +245,38 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.equal(updated.limits.find((limit) => limit.member === requester).remaining, BigInt(limitAmount))
   })
 
+  await t.test('the administrator can settle four USDC balances atomically and return the vault’s remaining SOL', async () => {
+    const fourth = new PublicKey(new Uint8Array(32).fill(4))
+    putAccount(sim.runtime, fourth, SystemProgram.programId, undefined, 700_000_000n)
+    const recipients = [owner, member, merchant, fourth]
+    const balanceBefore = tokens(getUsdcAccount(spending))
+    const amounts = [1234n, 2345n, 3456n, balanceBefore - 7035n]
+    const payments = amounts.map((amount, position) => ({ amount: String(amount), recipient: recipients[position].toBase58() }))
+    const settlement = { ...action, kind: 'settle', payments }
+    await assert.rejects(prepareFamilyAction({ ...settlement, payments: [payments[0], payments[0]] }), /distinct recipient/)
+    await assert.rejects(prepareFamilyAction({ ...settlement, payments: [...payments, payments[0]] }), /four settlement recipients/)
+    const proposed = await prepareFamilyAction(settlement)
+    assert.equal(proposed.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    assert.equal(tokens(getUsdcAccount(spending)), balanceBefore)
+    const ataBalances = recipients.map((wallet) => tokens(getUsdcAccount(wallet)))
+    await prepareFamilyAction({ ...action, kind: 'execute', index: proposed.proposalIndex })
+    sim.adoptSimulation()
+    recipients.forEach((wallet, position) => assert.equal(tokens(getUsdcAccount(wallet)), ataBalances[position] + amounts[position]))
+    assert.equal(tokens(getUsdcAccount(spending)), 0n)
+
+    const rentSol = account(spending).lamports
+    const recipientSol = account(fourth).lamports
+    const withdrawal = await prepareFamilyAction({ ...action, kind: 'withdrawSol', vault: 'spending',
+      recipient: fourth.toBase58(), amount: String(rentSol) })
+    assert.equal(withdrawal.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    await prepareFamilyAction({ ...action, kind: 'execute', index: withdrawal.proposalIndex })
+    sim.adoptSimulation()
+    assert.ok(!account(spending).exists || account(spending).lamports === 0n)
+    assert.equal(account(fourth).lamports, recipientSol + rentSol)
+  })
+
   if (walletFixturePath) {
     assert.equal(walletReviews.length, 21, 'The Android fixture requires every accepted transaction in the scenario.')
     const records = walletReviews.map((review) => walletFixtureColumns.map((key) => review[key] ?? '-').join('\t'))

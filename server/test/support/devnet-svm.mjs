@@ -88,6 +88,10 @@ export async function startDevnetSimulation(t, { programs, sourceUrl }) {
       case 'getBlockTime': return Number(time)
       case 'getLatestBlockhash': return { context, value: { blockhash: runtime.latestBlockhash(), lastValidBlockHeight: Number(slot) + 150 } }
       case 'getBlockHeight': return Number(slot)
+      case 'getBalance': {
+        await loadMissing([params[0]])
+        return { context, value: Number(runtime.getAccount(address(params[0])).lamports ?? 0n) }
+      }
       case 'getFeeForMessage': return { context, value: 5_000 }
       case 'getAccountInfo': {
         await loadMissing([params[0]])

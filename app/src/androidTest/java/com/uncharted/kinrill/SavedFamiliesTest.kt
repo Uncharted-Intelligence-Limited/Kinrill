@@ -35,6 +35,12 @@ class SavedFamiliesTest {
             assertEquals(listOf(SavedFamily("family-two")), restored.list("bob"))
             restored.rename("alice", "family-two", " ")
             assertNull(restored.list("alice").first().name)
+            restored.archive("alice", "family-two")
+            assertNull(restored.current("alice"))
+            assertEquals(SavedFamily("family-two", archived = true), restored.list("alice").last())
+            restored.remember("alice", "family-two", activate = true)
+            assertEquals(SavedFamily("family-two"), restored.list("alice").first())
+            assertEquals("family-two", restored.current("bob"))
         } finally {
             context.deleteSharedPreferences(key)
         }

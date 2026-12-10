@@ -73,12 +73,15 @@ import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
+import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.estimateBorrowInterest
 import com.uncharted.kinrill.domain.estimateCreditScenario
 import com.uncharted.kinrill.domain.formatAmount
+import org.json.JSONArray
+import org.json.JSONObject
 import java.math.BigInteger
 import java.math.BigDecimal
 import java.text.DateFormat
@@ -119,6 +122,7 @@ fun FamilyVaultScreen(
     onDismissLink: () -> Unit = {},
     onSwitchFamily: (String) -> Unit = {},
     onRenameFamily: (String) -> Unit = {},
+    onArchiveFamily: () -> Unit = {},
     onClearIncomingPaymentRequest: () -> Unit = {},
     onRemovePaymentRequest: (String) -> Unit = {},
 ) {
@@ -130,6 +134,7 @@ fun FamilyVaultScreen(
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
+    var showSettlement by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
@@ -396,6 +401,12 @@ fun FamilyVaultScreen(
                                     if (state.family != null && (state.admin || ownAllowances.isNotEmpty())) {
                                         OutlinedButton(onClick = { openAction(FamilyAction.Fund) }) { Text("Add funds") }
                                         OutlinedButton(onClick = { openAction(if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay) }) { Text("Pay") }
+                                        if (state.admin && state.spending?.signum() == 1) {
+                                            OutlinedButton(onClick = { showSettlement = true }, enabled = !state.isLoading) { Text("Settle balance") }
+                                        }
+                                        if (state.admin && state.liquidSol?.signum() == 1) {
+                                            OutlinedButton(onClick = { openAction(FamilyAction.WithdrawSol) }, enabled = !state.isLoading) { Text("Withdraw SOL") }
+                                        }
                                         if (!state.admin) OutlinedButton(onClick = { openAction(FamilyAction.Fund, "credit") }) {
                                             Text("Contribute to repayment")
                                         }
@@ -463,7 +474,16 @@ fun FamilyVaultScreen(
             onSwitch = { address -> showFamilyVaults = false; onSwitchFamily(address) },
             onCreate = { showFamilyVaults = false; onPrepare(FamilyAction.Create, emptyMap()) },
             onRename = onRenameFamily,
+            onArchive = onArchiveFamily.takeIf { state.admin && state.family != null && !state.isLoading },
         )
+    }
+    if (showSettlement && state.admin) {
+        SettlementDialog(state.spending, onClose = { showSettlement = false }) { entries ->
+            val payload = JSONArray(entries.map { entry -> JSONObject()
+                .put("recipient", entry.recipient).put("amount", entry.amount.toBigDecimal(UsdcDecimals).toPlainString()) })
+            showSettlement = false
+            onPrepare(FamilyAction.Settle, mapOf("settlement" to payload.toString()))
+        }
     }
 
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
@@ -518,6 +538,12 @@ fun FamilyVaultScreen(
     action?.let { kind ->
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
             initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
+            withdrawableSol = if (kind == FamilyAction.WithdrawSol) {
+                val spendingSol = if (state.liquidSol != null && state.savingsSol != null && state.creditSol != null) {
+                    (state.liquidSol - state.savingsSol - state.creditSol).max(BigInteger.ZERO)
+                } else null
+                mapOf("spending" to spendingSol, "savings" to state.savingsSol, "credit" to state.creditSol)
+            } else emptyMap(),
             onRequestApproval = if (kind == FamilyAction.Pay && !state.admin && !approvalOnly) ({ values ->
                 action = null
                 onRequestApproval(values)
@@ -987,6 +1013,7 @@ private fun ActionDialog(
     initialRecipients: String,
     initialPeriod: SpendingPeriod,
     currentLimits: List<SpendingLimit>,
+    withdrawableSol: Map<String, BigInteger?>,
     onRequestApproval: ((Map<String, String>) -> Unit)? = null,
     onSubmit: (Map<String, String>) -> Unit,
 ) {
@@ -994,10 +1021,11 @@ private fun ActionDialog(
     var address by rememberSaveable(action, initialAddress) { mutableStateOf(initialAddress) }
     var recipients by rememberSaveable(action, initialRecipients) { mutableStateOf(initialRecipients) }
     var period by rememberSaveable(action, initialPeriod) { mutableStateOf(initialPeriod) }
-    val payment = action in setOf(FamilyAction.Pay, FamilyAction.DirectPay)
+    var sourceVault by rememberSaveable(action, vault) { mutableStateOf(vault) }
+    val payment = action in setOf(FamilyAction.Pay, FamilyAction.DirectPay, FamilyAction.WithdrawSol)
     val isLimit = action == FamilyAction.Limit
     val isAdministrator = action == FamilyAction.AddAdministrator
-    val nativeSol = action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release)
+    val nativeSol = action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.WithdrawSol)
     val supportsAll = action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)
     val memberLimits = if (isLimit) currentLimits.filter { it.member == address.trim() } else emptyList()
     val replacedLimit = initialLimit ?: memberLimits.singleOrNull()?.address
@@ -1029,6 +1057,19 @@ private fun ActionDialog(
                 }
                 if (!isAdministrator) OutlinedTextField(amount, { amount = it }, label = { Text(if (nativeSol) "Amount in SOL" else "Amount in USDC") },
                     singleLine = true, readOnly = merchantNote != null && initialAmount.isNotEmpty())
+                if (action == FamilyAction.WithdrawSol) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        withdrawableSol.keys.forEach { source ->
+                            FilterChip(selected = source == sourceVault, onClick = { sourceVault = source; amount = "" },
+                                label = { Text(source.replaceFirstChar(Char::uppercase)) })
+                        }
+                    }
+                    withdrawableSol[sourceVault]?.takeIf { it.signum() > 0 }?.let { available ->
+                        TextButton(onClick = { amount = available.toBigDecimal(SolDecimals).stripTrailingZeros().toPlainString() }) {
+                            Text("Use available SOL")
+                        }
+                    }
+                }
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
                 if (onRequestApproval != null) OutlinedButton(enabled = address.isNotBlank() && amount.isNotBlank(),
                     onClick = { onRequestApproval(mapOf("amount" to amount, "recipient" to address)) }) { Text("Request administrator payment") }
@@ -1048,7 +1089,7 @@ private fun ActionDialog(
                         put("period", period.name)
                         replacedLimit?.let { put("limit", it) }
                     }
-                    if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.Move)) put("vault", vault)
+                    if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.Move, FamilyAction.WithdrawSol)) put("vault", sourceVault)
                 }) }) { Text(if (approvalOnly) "Create request" else "Review") }
         },
     )
