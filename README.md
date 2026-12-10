@@ -57,6 +57,8 @@ Android decodes the prepared Solana message before displaying it and again befor
 
 Squads allocates separate spending, savings and credit vaults. A member allowance binds a wallet and recipient allowlist to Circle Devnet USDC. Family administrators create and revoke allowances. A 30-day allowance follows the Squads program’s period. Adding a co-administrator establishes a two-approval threshold. Members can sign a one-time payment request and share it using a QR code or Android’s share sheet. Vault actions that need a Squads proposal have distinct approval and execution steps. Confirmed transactions appear in Activity with links to Explorer.
 
+Editing an allowance starts from its current amount, period and recipients. Kinrill checks the original allowance address before preparing the replacement. When approved and executed, the replacement starts with the full configured amount.
+
 Invitation and payment links stay available while Android restores the wallet. Kinrill checks on-chain family access before it opens the relevant form. Switching to another authorized wallet rechecks an invitation or approval request that could not open with the previous wallet.
 
 Scan or paste a static Solana Pay transfer QR for Circle Devnet USDC to fill the recipient and any requested amount. Kinrill keeps the scanned values fixed and routes the payment through the family vault with its existing allowance or administrator approval rules. If the code has no amount, the payer enters it before review. For checkout codes that need merchant reconciliation, use the merchant's supported wallet. Kinrill rejects reference, memo, redirect and hosted transaction requests.

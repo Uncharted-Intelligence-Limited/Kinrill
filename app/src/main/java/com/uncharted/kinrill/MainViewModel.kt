@@ -350,6 +350,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         state.proposals.firstOrNull { it.index == index }?.description?.let(::add)
                     }
                     if (action == FamilyAction.ShareYield) add("From Savings to family Spending.")
+                    if (action == FamilyAction.Limit && intent.allowance != null) {
+                        add("Replaces allowance ${intent.allowance}. The replacement starts with the full amount when it takes effect.")
+                    }
                     requested?.let {
                         if (it == MaxTokenAmount) add("Amount: the full position")
                         else {

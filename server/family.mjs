@@ -122,7 +122,14 @@ export async function prepareFamilyAction(action) {
         throw new Error('Choose a period and up to eight approved recipients.')
       }
       const member = key(action.member)
-      const current = (await readLimits(multisig)).find((limit) => limit.member === member.toBase58())
+      const memberAddress = member.toBase58()
+      const replaces = action.limit === undefined ? undefined : key(action.limit).toBase58()
+      const limits = await readLimits(multisig)
+      const current = limits.find((limit) => limit.member === memberAddress && (!replaces || limit.address === replaces))
+      if (replaces && !current) throw new Error('This allowance changed. Refresh the family and reopen it.')
+      if (current && limits.some((limit) => limit.address === current.address && limit.member !== memberAddress)) {
+        throw new Error('This allowance is shared by several wallets. Manage it where it was created.')
+      }
       plan = await buildLimitChange({
         payer, multisigPda: multisig, member, destinations: action.recipients.map(key),
         amount: units(action.amount), period: action.period, replace: current ? key(current.address) : undefined,

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -225,6 +226,27 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Review", substring = false).performClick()
         compose.runOnIdle {
             assertEquals(FamilyAction.Pay to mapOf("recipient" to recipient, "amount" to "2.50"), review)
+        }
+    }
+
+    @Test
+    fun editingAnAllowanceKeepsTheSelectedMemberPeriodAndRecipients() {
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val recipient = "11111111111111111111111111111111"
+        val limit = SpendingLimit("original-allowance", member, setOf(recipient), BigInteger.valueOf(300_000_001),
+            BigInteger.valueOf(100_000_000), SpendingPeriod.Week, 1_800_000_000)
+        state.value = state.value.copy(limits = listOf(limit))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Edit allowance").performScrollTo().performClick()
+        compose.onNodeWithText("Member wallet").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        compose.onNodeWithText("7 days").assertIsSelected()
+        compose.onNodeWithText("The replacement starts with the full amount when it takes effect.").assertExists()
+        compose.onNodeWithText("Review").performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Limit to mapOf(
+                "limit" to limit.address, "member" to member, "recipients" to recipient, "period" to "Week", "amount" to "300.000001",
+            ), review)
         }
     }
 

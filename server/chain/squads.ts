@@ -188,17 +188,16 @@ export async function buildLimitChange(input: {
   if (!destinations.length) throw new Error('Add at least one approved recipient address.')
   const createKey = Keypair.generate().publicKey
   const [spendingLimit] = squads.getSpendingLimitPda({ multisigPda, createKey })
-  const actions: squads.generated.ConfigAction[] = []
-  const targets: PublicKey[] = []
+  const actions: squads.generated.ConfigAction[] = [{
+    __kind: 'AddSpendingLimit', createKey, vaultIndex: vaultIndexes.spending, mint: stableMint,
+    amount: new BN(input.amount.toString()), period: squads.generated.Period[input.period], members: [input.member], destinations,
+  }]
+  const targets = [spendingLimit]
   if (input.replace) {
+    // Create the new account before Squads closes the old one and credits its rent back.
     actions.push({ __kind: 'RemoveSpendingLimit', spendingLimit: input.replace })
     targets.push(input.replace)
   }
-  actions.push({
-    __kind: 'AddSpendingLimit', createKey, vaultIndex: vaultIndexes.spending, mint: stableMint,
-    amount: new BN(input.amount.toString()), period: squads.generated.Period[input.period], members: [input.member], destinations,
-  })
-  targets.push(spendingLimit)
   return buildConfig(payer, multisigPda, actions, targets)
 }
 

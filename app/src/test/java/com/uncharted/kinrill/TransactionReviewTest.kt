@@ -70,12 +70,14 @@ class TransactionReviewTest {
         val wrongVote = review("Reject").copy(action = FamilyAction.Approve)
         val execution = review("Execute")
         val allowance = review("Limit")
+        val replacement = review("ReplaceLimitAddFirst")
         listOf(
             wrongVote,
             execution.copy(intent = execution.intent.copy(index = index + BigInteger.ONE)),
             allowance.copy(intent = allowance.intent.copy(period = SpendingPeriod.Day)),
             allowance.copy(intent = allowance.intent.copy(recipients = setOf(member))),
             allowance.copy(intent = allowance.intent.copy(allowance = limit)),
+            replacement.copy(intent = replacement.intent.copy(allowance = recipient)),
         ).forEach { altered ->
             val result = runCatching { verifyWalletTransaction(wire(altered), altered) }
             assertTrue("Accepted altered ${altered.action} intent", result.isFailure)
@@ -84,7 +86,8 @@ class TransactionReviewTest {
 
     private fun review(name: String): TransactionReview {
         val (_, proposal, transaction) = fixtures.first { it.startsWith("$name\t") }.split('\t')
-        val action = FamilyAction.valueOf(if (name == "ReplaceLimit") "Limit" else name)
+        val replacesAllowance = name.startsWith("ReplaceLimit")
+        val action = FamilyAction.valueOf(if (replacesAllowance) "Limit" else name)
         val intent = when (action) {
             FamilyAction.Fund -> TransactionIntent(amount = amount, vault = "savings")
             FamilyAction.FundSol, FamilyAction.Move -> TransactionIntent(amount = amount, vault = "credit")
@@ -96,7 +99,7 @@ class TransactionReviewTest {
             FamilyAction.Redeem -> TransactionIntent(amount = amount, market = market, withdrawalRate = "0.99901".toBigDecimal())
             FamilyAction.Release -> TransactionIntent(amount = MaxTokenAmount, market = market)
             FamilyAction.Limit -> TransactionIntent(amount = amount, member = member, period = SpendingPeriod.Month,
-                recipients = setOf(recipient), allowance = limit.takeIf { name == "ReplaceLimit" })
+                recipients = setOf(recipient), allowance = limit.takeIf { replacesAllowance })
             FamilyAction.Revoke -> TransactionIntent(allowance = limit)
             FamilyAction.AddAdministrator -> TransactionIntent(member = member)
             FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute -> TransactionIntent(index = index)

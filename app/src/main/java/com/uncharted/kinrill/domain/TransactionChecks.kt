@@ -173,22 +173,32 @@ private suspend fun verifyConfigChange(ix: WireInstruction, review: TransactionR
     val targets = buildList {
         when (review.action) {
             FamilyAction.Limit -> {
-                require(count == if (intent.allowance == null) 1 else 2)
-                intent.allowance?.let {
-                    require(data.byte() == 5 && data.key() == it) { "The allowance being replaced does not match." }
-                    add(it)
+                val expectedActions = if (intent.allowance == null) setOf(4) else setOf(4, 5)
+                require(count == expectedActions.size) { "Unexpected allowance changes." }
+                val verifiedActions = mutableSetOf<Int>()
+                repeat(count) {
+                    val action = data.byte()
+                    require(action in expectedActions && verifiedActions.add(action)) { "Unexpected allowance changes." }
+                    when (action) {
+                        4 -> {
+                            val createKey = data.take(32)
+                            require(data.byte() == 0 && data.key() == DevnetUsdcMint && data.u64() == intent.amount &&
+                                data.byte() == intent.period?.ordinal && data.length(1) == 1 && data.key() == intent.member) {
+                                "The allowance member, amount or period does not match."
+                            }
+                            val recipients = List(data.length(8)) { data.key() }
+                            require(recipients.size == intent.recipients.size && recipients.toSet() == intent.recipients) {
+                                "The allowance recipients do not match."
+                            }
+                            add(derive(SquadsProgram, squadsSeed, keyBytes(review.family), "spending_limit".encodeToByteArray(), createKey))
+                        }
+                        5 -> {
+                            val removed = data.key()
+                            require(removed == intent.allowance) { "The allowance being replaced does not match." }
+                            add(removed)
+                        }
+                    }
                 }
-                require(data.byte() == 4) { "Expected a new spending limit." }
-                val createKey = data.take(32)
-                require(data.byte() == 0 && data.key() == DevnetUsdcMint && data.u64() == intent.amount &&
-                    data.byte() == intent.period?.ordinal && data.length(1) == 1 && data.key() == intent.member) {
-                    "The allowance member, amount or period does not match."
-                }
-                val recipients = List(data.length(8)) { data.key() }
-                require(recipients.size == intent.recipients.size && recipients.toSet() == intent.recipients) {
-                    "The allowance recipients do not match."
-                }
-                add(derive(SquadsProgram, squadsSeed, keyBytes(review.family), "spending_limit".encodeToByteArray(), createKey))
             }
             FamilyAction.Revoke -> {
                 val allowance = data.byte().let { kind -> require(kind == 5); data.key() }

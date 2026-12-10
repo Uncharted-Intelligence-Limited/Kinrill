@@ -127,6 +127,9 @@ fun FamilyVaultScreen(
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
+    var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var seedRecipients by rememberSaveable { mutableStateOf("") }
+    var seedPeriod by rememberSaveable { mutableStateOf(SpendingPeriod.Month) }
     var merchantNote by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var vault by rememberSaveable { mutableStateOf("spending") }
     var qr by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -139,12 +142,15 @@ fun FamilyVaultScreen(
     }.orEmpty()
     fun openAction(
         kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "", request: Boolean = false,
-        merchant: FamilyLink.MerchantDetails? = null,
+        merchant: FamilyLink.MerchantDetails? = null, currentLimit: SpendingLimit? = null,
     ) {
         action = kind
         approvalOnly = request
-        seedAddress = address
-        seedAmount = amount
+        seedAddress = currentLimit?.member ?: address
+        seedAmount = currentLimit?.amount?.toBigDecimal(UsdcDecimals)?.stripTrailingZeros()?.toPlainString() ?: amount
+        seedLimit = currentLimit?.address
+        seedRecipients = currentLimit?.recipients?.sorted()?.joinToString(", ").orEmpty()
+        seedPeriod = currentLimit?.period ?: SpendingPeriod.Month
         merchantNote = merchant?.let {
             listOfNotNull("Solana Pay QR · Devnet USDC", it.label, it.message).joinToString("\n")
         }
@@ -154,7 +160,8 @@ fun FamilyVaultScreen(
         state.incoming?.let { link ->
             tab = Page.Family
             when (link.kind) {
-                FamilyLink.Kind.Member -> openAction(FamilyAction.Limit, address = link.address)
+                FamilyLink.Kind.Member -> openAction(FamilyAction.Limit, address = link.address,
+                    currentLimit = state.limits.singleOrNull { it.member == link.address })
                 FamilyLink.Kind.Pay -> openAction(
                     if (state.admin) FamilyAction.DirectPay else FamilyAction.Pay, address = link.address, amount = link.amount.orEmpty(),
                     merchant = link.merchant,
@@ -370,7 +377,7 @@ fun FamilyVaultScreen(
                                 Text(allowancePeriod(limit.amount, limit.period), color = colors.onSurfaceVariant)
                                 Text("${limit.recipients.size} approved recipients", style = MaterialTheme.typography.bodySmall)
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { openAction(FamilyAction.Limit, address = limit.member) }) { Text("Edit allowance") }
+                                    TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
                                     TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) }) { Text("Revoke") }
                                 }
                             }
@@ -456,6 +463,7 @@ fun FamilyVaultScreen(
 
     action?.let { kind ->
         ActionDialog(kind, vault, seedAddress, seedAmount, onDismiss = { action = null }, approvalOnly = approvalOnly, merchantNote = merchantNote,
+            initialLimit = seedLimit, initialRecipients = seedRecipients, initialPeriod = seedPeriod, currentLimits = state.limits,
             onRequestApproval = if (kind == FamilyAction.Pay && !state.admin && !approvalOnly) ({ values ->
                 action = null
                 onRequestApproval(values)
@@ -935,27 +943,38 @@ private fun ActionDialog(
     onDismiss: () -> Unit,
     approvalOnly: Boolean,
     merchantNote: String?,
+    initialLimit: String?,
+    initialRecipients: String,
+    initialPeriod: SpendingPeriod,
+    currentLimits: List<SpendingLimit>,
     onRequestApproval: ((Map<String, String>) -> Unit)? = null,
     onSubmit: (Map<String, String>) -> Unit,
 ) {
     var amount by rememberSaveable(action, initialAmount) { mutableStateOf(initialAmount) }
     var address by rememberSaveable(action, initialAddress) { mutableStateOf(initialAddress) }
-    var recipients by rememberSaveable(action) { mutableStateOf("") }
-    var period by rememberSaveable(action) { mutableStateOf(SpendingPeriod.Month) }
+    var recipients by rememberSaveable(action, initialRecipients) { mutableStateOf(initialRecipients) }
+    var period by rememberSaveable(action, initialPeriod) { mutableStateOf(initialPeriod) }
     val payment = action in setOf(FamilyAction.Pay, FamilyAction.DirectPay)
     val isLimit = action == FamilyAction.Limit
     val isAdministrator = action == FamilyAction.AddAdministrator
     val nativeSol = action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release)
     val supportsAll = action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)
+    val memberLimits = if (isLimit) currentLimits.filter { it.member == address.trim() } else emptyList()
+    val replacedLimit = initialLimit ?: memberLimits.singleOrNull()?.address
+    val ambiguousLimit = initialLimit == null && memberLimits.size > 1
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (approvalOnly) "Request administrator payment" else action.title) },
+        title = { Text(when {
+            approvalOnly -> "Request administrator payment"
+            initialLimit != null -> "Edit allowance"
+            else -> action.title
+        }) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 merchantNote?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 if (payment || isLimit || isAdministrator) OutlinedTextField(address, { address = it },
                     label = { Text(if (isAdministrator) "Co-admin wallet" else if (isLimit) "Member wallet" else "Recipient wallet") },
-                    singleLine = true, readOnly = merchantNote != null)
+                    singleLine = true, readOnly = merchantNote != null || initialLimit != null)
                 if (isLimit) {
                     OutlinedTextField(recipients, { recipients = it }, label = { Text("Approved recipient wallets") },
                         supportingText = { Text("Separate addresses with a comma.") })
@@ -964,6 +983,9 @@ private fun ActionDialog(
                             FilterChip(selected = item == period, onClick = { period = item }, label = { Text(item.label) })
                         }
                     }
+                    if (ambiguousLimit) Text("Open the specific allowance from the Family page to edit it.")
+                    if (replacedLimit != null) Text("The replacement starts with the full amount when it takes effect.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (!isAdministrator) OutlinedTextField(amount, { amount = it }, label = { Text(if (nativeSol) "Amount in SOL" else "Amount in USDC") },
                     singleLine = true, readOnly = merchantNote != null && initialAmount.isNotEmpty())
@@ -974,12 +996,18 @@ private fun ActionDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = {
-            Button(enabled = (isAdministrator || amount.isNotBlank()) && (!(payment || isLimit || isAdministrator) || address.isNotBlank()) && (!isLimit || recipients.isNotBlank()),
+            Button(enabled = (isAdministrator || amount.isNotBlank()) && (!(payment || isLimit || isAdministrator) || address.isNotBlank()) &&
+                (!isLimit || recipients.isNotBlank()) && !ambiguousLimit,
                 onClick = { onSubmit(buildMap {
                     if (!isAdministrator) put("amount", amount)
                     if (payment) put("recipient", address)
                     if (isAdministrator) put("member", address)
-                    if (isLimit) { put("member", address); put("recipients", recipients); put("period", period.name) }
+                    if (isLimit) {
+                        put("member", address)
+                        put("recipients", recipients)
+                        put("period", period.name)
+                        replacedLimit?.let { put("limit", it) }
+                    }
                     if (action in setOf(FamilyAction.Fund, FamilyAction.FundSol, FamilyAction.Move)) put("vault", vault)
                 }) }) { Text(if (approvalOnly) "Create request" else "Review") }
         },

@@ -258,5 +258,22 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     await assert.rejects(prepareFamilyAction({ ...request, recipient: other.toBase58(), amount: '1' }),
       /Devnet rejected.*destination/i)
     assert.equal(rpcSimulate.mock.callCount(), 3)
+
+    await caseTest.test('an allowance edit is bound to its original account and member', async () => {
+      const change = { kind: 'limit', family: family.toBase58(), wallet: owner.toBase58(), member: member.toBase58(),
+        recipients: [merchant.toBase58()], period: 'Week', amount: '400000', limit: limit.toBase58() }
+      await assert.rejects(prepareFamilyAction({ ...change, limit: other.toBase58() }), /allowance changed/)
+      await assert.rejects(prepareFamilyAction({ ...change, member: other.toBase58() }), /allowance changed/)
+      assert.equal(rpcSimulate.mock.callCount(), 3)
+      const replacement = await prepareFamilyAction(change)
+      const tx = VersionedTransaction.deserialize(Buffer.from(replacement.transaction, 'base64'))
+      const plan = TransactionMessage.decompile(tx.message)
+      const [config] = squads.generated.configTransactionCreateStruct.deserialize(plan.instructions[0].data)
+      assert.equal(config.args.actions[1].spendingLimit.toBase58(), limit.toBase58())
+      const [newLimit] = squads.getSpendingLimitPda({ multisigPda: family, createKey: config.args.actions[0].createKey })
+      const result = succeeds(simulate(runtime, owner, plan.instructions))
+      assert.ok(!post(result, limit) || post(result, limit).lamports === 0n)
+      assert.equal(remaining(post(result, newLimit)), 400_000n)
+    })
   })
 })
