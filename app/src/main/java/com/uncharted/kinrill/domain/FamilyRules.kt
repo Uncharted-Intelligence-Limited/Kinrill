@@ -72,6 +72,19 @@ data class SpendingLimit(
         }
 }
 
+internal data class AllowanceFunding(val authorized: BigInteger, val covered: BigInteger) {
+    val shortfall: BigInteger get() = authorized - covered
+}
+
+internal fun allowanceFunding(limits: List<SpendingLimit>, spending: BigInteger?, chainTime: Long): AllowanceFunding? {
+    if (spending == null) return null
+    // Squads can give several wallets access to the same allowance account.
+    val grants = limits.distinctBy { it.address }
+    if (chainTime <= 0 && grants.any { it.period.seconds != null && it.remaining != it.amount }) return null
+    val authorized = grants.fold(BigInteger.ZERO) { total, grant -> total + grant.available(chainTime) }
+    return AllowanceFunding(authorized, authorized.min(spending))
+}
+
 data class BudgetCoverage(
     val netValue: BigDecimal?,
     val months: BigDecimal?,

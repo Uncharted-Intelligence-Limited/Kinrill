@@ -76,7 +76,9 @@ import com.uncharted.kinrill.WalletUiState
 import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.referenceMoneyFormatter
+import com.uncharted.kinrill.domain.AllowanceFunding
 import com.uncharted.kinrill.domain.AllowancePaymentFailure
+import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyLink
@@ -87,6 +89,7 @@ import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolDecimals
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.allowanceFunding
 import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.estimateBorrowInterest
 import com.uncharted.kinrill.domain.estimateCreditScenario
@@ -522,6 +525,16 @@ fun FamilyVaultScreen(
                                 Text("Manage administrators")
                             }
                         }
+                        if (state.admin && state.limits.isNotEmpty()) {
+                            AllowanceFundingPanel(
+                                funding = allowanceFunding(state.limits, state.spending, state.chainTime),
+                                refreshing = state.familyAccessLoading,
+                                canFund = state.address != null && !state.isLoading && !state.familyAccessLoading,
+                                onFund = { amount ->
+                                    openAction(FamilyAction.Fund, amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString())
+                                },
+                            )
+                        }
                         visibleAllowances.forEach { limit ->
                             Panel {
                                 Metric(if (state.admin) shorten(limit.member) else "Available allowance", usdc(limit.available(state.chainTime)))
@@ -913,6 +926,38 @@ private fun MemberHome(
         }
         if (payments.isEmpty()) Panel { Text("No confirmed family payments yet.") }
         payments.forEach { receipt -> ReceiptRow(receipt, receipt.member) { onReceipt(receipt.signature) } }
+    }
+}
+
+@Composable
+private fun AllowanceFundingPanel(
+    funding: AllowanceFunding?, refreshing: Boolean, canFund: Boolean, onFund: (BigInteger) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Panel {
+        Text("Allowance funding", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        when {
+            funding == null -> Text(if (refreshing) "Checking allowance funding…" else "Allowance funding is unavailable.",
+                color = colors.onSurfaceVariant)
+            funding.authorized.signum() == 0 -> Text("No remaining allowance.", color = colors.onSurfaceVariant)
+            else -> {
+                Text("${formatAmount(funding.covered)} of ${usdc(funding.authorized)} funded")
+                LinearProgressIndicator(
+                    progress = { (funding.covered.toDouble() / funding.authorized.toDouble()).toFloat() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("All allowances draw from the same Spending vault.", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+                if (funding.shortfall.signum() > 0) {
+                    Text("${usdc(funding.shortfall)} needed", color = colors.error)
+                    if (funding.authorized <= MaxTokenAmount) {
+                        FilledTonalButton(onClick = { onFund(funding.shortfall) }, enabled = canFund) { Text("Fund shortfall") }
+                    } else {
+                        Text("The allowances exceed the vault’s maximum USDC balance.", color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+        }
     }
 }
 

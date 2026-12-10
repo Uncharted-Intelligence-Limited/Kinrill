@@ -74,6 +74,25 @@ class FamilyVaultScreenTest {
     private var inboxActions = 0
 
     @Test
+    fun administratorCanReviewAnExactDepositForTheAllowanceShortfall() {
+        val grant = SpendingLimit("shared", "member", emptySet(), 30_000_000.toBigInteger(), 15_123_456.toBigInteger(),
+            SpendingPeriod.OneTime, 100)
+        state.value = state.value.copy(address = "admin", spending = 10_000_000.toBigInteger(),
+            limits = listOf(grant, grant.copy(member = "other-member")))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("10.00 of 15.123456 USDC funded").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("5.123456 USDC needed").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fund shortfall").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Fund to mapOf("amount" to "5.123456", "vault" to "spending"), review)
+            state.value = state.value.copy(address = "member", admin = false, spending = null, limits = listOf(grant))
+        }
+        compose.onNodeWithText("Allowance funding").assertDoesNotExist()
+    }
+
+    @Test
     fun sharedInboxShowsDeliveredRequestsWithoutOpeningAQRCode() {
         val approval = PaymentApproval("family", "member", "recipient", 12_500_000.toBigInteger(), sharedWithAdmins = true)
         state.value = state.value.copy(address = "admin", spending = 20_000_000.toBigInteger())

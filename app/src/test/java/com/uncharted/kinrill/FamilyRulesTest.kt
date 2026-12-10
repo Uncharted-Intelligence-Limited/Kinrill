@@ -7,6 +7,7 @@ import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.allowanceFunding
 import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.estimateEarningsPlan
 import com.uncharted.kinrill.domain.formatAmount
@@ -80,6 +81,37 @@ class FamilyRulesTest {
         assertNull(limit.copy(period = SpendingPeriod.OneTime).nextRefill(2_592_101))
         assertEquals("This exceeds your remaining allowance.", limit.paymentError(wallet, recipient, "120000".toBigInteger(), "150000".toBigInteger(), 100))
         assertEquals("The spending vault needs more USDC.", limit.paymentError(wallet, recipient, "120000".toBigInteger(), "80000".toBigInteger(), 2_592_101))
+    }
+
+    @Test
+    fun allowanceFundingCountsEachSquadsAccountOnceAndIncludesEligibleRefills() {
+        val shared = SpendingLimit("shared", wallet, setOf(recipient), 200.toBigInteger(), 100.toBigInteger(), SpendingPeriod.Day, 100)
+        val oneTime = SpendingLimit("once", wallet, emptySet(), 500.toBigInteger(), 50.toBigInteger(), SpendingPeriod.OneTime, 100)
+        val grants = listOf(shared, shared.copy(member = recipient), oneTime)
+        val spending = 180.toBigInteger()
+
+        val beforeRefill = requireNotNull(allowanceFunding(grants, spending, 86_500))
+        assertEquals(150.toBigInteger(), beforeRefill.authorized)
+        assertEquals(150.toBigInteger(), beforeRefill.covered)
+        assertEquals(BigInteger.ZERO, beforeRefill.shortfall)
+
+        val afterRefill = requireNotNull(allowanceFunding(grants, spending, 86_501))
+        assertEquals(250.toBigInteger(), afterRefill.authorized)
+        assertEquals(spending, afterRefill.covered)
+        assertEquals(70.toBigInteger(), afterRefill.shortfall)
+    }
+
+    @Test
+    fun allowanceFundingRequiresAClockOnlyWhenItCouldChangeTheTotal() {
+        val grant = SpendingLimit("periodic", wallet, setOf(recipient), 100.toBigInteger(), 80.toBigInteger(), SpendingPeriod.Week, 100)
+        assertNull(allowanceFunding(listOf(grant), 50.toBigInteger(), 0))
+        assertNull(allowanceFunding(listOf(grant), null, 100))
+
+        val full = grant.copy(remaining = grant.amount)
+        val oneTime = grant.copy(address = "once", period = SpendingPeriod.OneTime)
+        val funding = requireNotNull(allowanceFunding(listOf(full, oneTime), BigInteger.ZERO, 0))
+        assertEquals(180.toBigInteger(), funding.authorized)
+        assertEquals(BigInteger.ZERO, funding.covered)
     }
 
     @Test
