@@ -183,6 +183,7 @@ fun FamilyVaultScreen(
     var selectedSentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var selectedReceiptId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var revocationMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
@@ -203,6 +204,7 @@ fun FamilyVaultScreen(
     val selectedSentRequest = state.sentPaymentRequests.firstOrNull { it.id == selectedSentRequestId }
     val ownAllowances = state.limits.filter { it.member == state.address }
     val visibleAllowances = if (state.admin) state.limits else ownAllowances
+    val allowancesByMember = state.limits.groupBy { it.member }
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
         state.receipts.filter { it.member == wallet || it.feePayer == wallet }
@@ -554,7 +556,13 @@ fun FamilyVaultScreen(
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View payments") }
                                     TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
-                                    TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) }) { Text("Revoke") }
+                                    TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) },
+                                        enabled = !state.isLoading && !state.familyAccessLoading) { Text("Revoke") }
+                                    val memberAllowances = allowancesByMember.getValue(limit.member)
+                                    if (memberAllowances.first() == limit && memberAllowances.size > 1) {
+                                        TextButton(onClick = { revocationMember = limit.member },
+                                            enabled = !state.isLoading && !state.familyAccessLoading) { Text("Revoke all for this wallet") }
+                                    }
                                 }
                             }
                         }
@@ -626,6 +634,34 @@ fun FamilyVaultScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { recipientListAllowance = null }) { Text("Done") } },
+        )
+    }
+    revocationMember?.takeIf { state.admin }?.let { member ->
+        val addresses = allowancesByMember[member].orEmpty().map { it.address }.distinct().sorted()
+        val shared = state.limits.any { it.address in addresses && it.member != member }
+        AlertDialog(
+            onDismissRequest = { revocationMember = null },
+            title = { Text("Revoke wallet allowances") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectionContainer { Text(member, style = MaterialTheme.typography.bodyMedium) }
+                    if (shared) Text("This wallet shares an allowance with other wallets. Review each shared allowance individually to see who will lose access.")
+                    else if (addresses.size < 2) Text("The wallet’s allowances changed. Close this dialog and review the current allowances.")
+                    else Text("Remove these ${addresses.size} USDC allowances in one Squads proposal.")
+                    addresses.forEach { address ->
+                        SelectionContainer { Text(address, style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { revocationMember = null }) { Text("Close") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    revocationMember = null
+                    onPrepare(FamilyAction.Revoke, mapOf("member" to member, "limits" to addresses.joinToString(",")))
+                }, enabled = !shared && addresses.size > 1 && !state.isLoading && !state.familyAccessLoading) {
+                    Text("Review revocation")
+                }
+            },
         )
     }
     if (reserveScenario && state.admin) {

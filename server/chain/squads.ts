@@ -410,8 +410,8 @@ export async function buildLimitChange(input: {
   return buildConfig(payer, multisigPda, actions, targets)
 }
 
-export function revokeLimit(payer: PublicKey, multisigPda: PublicKey, spendingLimit: PublicKey) {
-  return buildConfig(payer, multisigPda, [{ __kind: 'RemoveSpendingLimit', spendingLimit }], [spendingLimit])
+export function revokeLimits(payer: PublicKey, multisigPda: PublicKey, spendingLimits: PublicKey[]) {
+  return buildConfig(payer, multisigPda, spendingLimits.map((spendingLimit) => ({ __kind: 'RemoveSpendingLimit', spendingLimit })), spendingLimits)
 }
 
 export async function addAdministrator(payer: PublicKey, multisigPda: PublicKey, newAdministrator: PublicKey) {

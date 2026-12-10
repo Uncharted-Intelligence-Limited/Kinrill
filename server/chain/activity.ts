@@ -20,6 +20,7 @@ export type ActivityItem = {
   recipient?: string
   feePayer?: string
   allowance?: string
+  allowances?: string[]
   detailsAvailable: boolean
 }
 
@@ -29,7 +30,7 @@ const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDis
 const configExecute = Buffer.from(generated.configTransactionExecuteInstructionDiscriminator)
 const configAccount = Buffer.from(generated.configTransactionDiscriminator)
 const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
-type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient' | 'allowance'>
+type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient' | 'allowance' | 'allowances'>
 const lendingActions = new Map(Object.entries({
   deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: NATIVE_MINT.toBase58() },
   withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: NATIVE_MINT.toBase58() },
@@ -217,8 +218,11 @@ function describeConfiguration(transaction: ParsedTransactionWithMeta, family: P
   if (!config || !getProposalPda({ multisigPda: family, transactionIndex: BigInt(config.index.toString()) })[0].equals(proposal)) return generic
 
   const [first, second] = config.actions
-  if (config.actions.length === 1 && first?.__kind === 'RemoveSpendingLimit' && targets.some((key) => key.equals(first.spendingLimit))) {
-    return { title: 'Spending allowance revoked', allowance: first.spendingLimit.toBase58() }
+  const removals = config.actions.filter((action) => action.__kind === 'RemoveSpendingLimit')
+  if (first?.__kind === 'RemoveSpendingLimit' && removals.length === config.actions.length &&
+    removals.every(({ spendingLimit }) => targets.some((key) => key.equals(spendingLimit)))) {
+    if (config.actions.length === 1) return { title: 'Spending allowance revoked', allowance: first.spendingLimit.toBase58() }
+    return { title: 'Spending allowances revoked', allowances: removals.map(({ spendingLimit }) => spendingLimit.toBase58()) }
   }
   if (first?.__kind !== 'AddSpendingLimit' || first.mint.toBase58() !== USDC_MINT || first.vaultIndex !== vaultIndexes.spending) return generic
   const allowance = getSpendingLimitPda({ multisigPda: family, createKey: first.createKey })[0]

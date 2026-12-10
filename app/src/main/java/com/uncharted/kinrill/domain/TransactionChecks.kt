@@ -192,8 +192,8 @@ private suspend fun verifyProposalCreation(instructions: List<WireInstruction>, 
 
 private suspend fun verifyConfigChange(ix: WireInstruction, review: TransactionReview): List<String> {
     val data = ix.anchor(SquadsProgram, "config_transaction_create")
-    val count = data.length(2)
     val intent = review.intent
+    val count = data.length(if (review.action == FamilyAction.Revoke) intent.revokedAllowances.size.coerceAtLeast(1) else 2)
     val targets = buildList {
         when (review.action) {
             FamilyAction.Limit -> {
@@ -225,9 +225,14 @@ private suspend fun verifyConfigChange(ix: WireInstruction, review: TransactionR
                 }
             }
             FamilyAction.Revoke -> {
-                val allowance = data.byte().let { kind -> require(kind == 5); data.key() }
-                require(count == 1 && allowance == intent.allowance) { "The revoked allowance does not match." }
-                add(allowance)
+                val expected = intent.revokedAllowances.ifEmpty { setOf(requireNotNull(intent.allowance)) }
+                require(count == expected.size) { "The allowances to revoke do not match." }
+                val removed = List(count) {
+                    require(data.byte() == 5) { "Unexpected allowance change." }
+                    data.key()
+                }
+                require(removed.toSet() == expected) { "The allowances to revoke do not match." }
+                addAll(removed)
             }
             FamilyAction.AddAdministrator -> {
                 require(count == if (intent.threshold < 2) 2 else 1)

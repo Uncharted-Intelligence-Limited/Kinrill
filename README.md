@@ -79,6 +79,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 
 Editing an allowance starts from its current amount, period and recipients. Kinrill checks the original allowance address before preparing the replacement. When approved and executed, the replacement starts with the full configured amount.
 
+When a wallet has several USDC allowances, **Revoke all for this wallet** reviews the current allowance accounts and removes them in one Squads proposal. If the reviewed set changes before preparation, refresh the family and review it again. Use the individual **Revoke** action for a shared allowance. Its review shows the wallets that lose access when the proposal executes.
+
 Home and Family display the amount used and the next refill time from the Squads period and Devnet clock. Members can open the approved wallet list in Family and start a payment to a listed address. If more than one allowance covers that recipient, Kinrill selects a single allowance that can cover the whole amount and simulates the payment before wallet review.
 
 Family administrators can compare the remaining on-chain allowances with liquid USDC in Spending. Allowances shared by multiple wallets count once. When the total exceeds the balance, Fund shortfall pre-fills a USDC deposit for review in the administrator’s wallet. All allowances draw from the same balance, so spending by one member can reduce the funds available to others.

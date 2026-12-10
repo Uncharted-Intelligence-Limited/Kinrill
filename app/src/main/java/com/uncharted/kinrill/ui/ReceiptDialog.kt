@@ -34,9 +34,13 @@ internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
                 val status = "${receipt.status} · Solana Devnet"
                 if (receipt.amount != null) Metric(status, usdc(receipt.amount))
                 else Text(status, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                receipt.allowance?.let { allowance ->
-                    Text("Spending allowance account", style = MaterialTheme.typography.labelLarge)
-                    SelectionContainer { Text(allowance, style = MaterialTheme.typography.bodyMedium) }
+                val allowances = receipt.allowances.ifEmpty { listOfNotNull(receipt.allowance) }
+                if (allowances.isNotEmpty()) {
+                    Text(if (allowances.size == 1) "Spending allowance account" else "Spending allowance accounts",
+                        style = MaterialTheme.typography.labelLarge)
+                    allowances.forEach { allowance ->
+                        SelectionContainer { Text(allowance, style = MaterialTheme.typography.bodyMedium) }
+                    }
                     receipt.member?.let { member ->
                         Text("Member wallet", style = MaterialTheme.typography.labelLarge)
                         SelectionContainer { Text(member, style = MaterialTheme.typography.bodyMedium) }

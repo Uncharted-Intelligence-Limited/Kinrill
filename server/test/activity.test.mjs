@@ -82,6 +82,8 @@ test('labels executed allowance changes and verifies their accounts before showi
   const grant = configuration(1n, [add], [allowance])
   const revoke = configuration(2n, [{ __kind: 'RemoveSpendingLimit', spendingLimit: allowance }], [allowance])
   const replace = configuration(3n, [add, { __kind: 'RemoveSpendingLimit', spendingLimit: previous }], [allowance, previous])
+  const batch = configuration(4n, [allowance, previous].map((spendingLimit) => ({ __kind: 'RemoveSpendingLimit', spendingLimit })),
+    [allowance, previous])
   const makeTransaction = (instructions, error = null) => transaction({ instructions, error, accounts: [admin, family], before: [], after: [] })
   const wrongProposal = { ...grant.instruction, accounts: grant.instruction.accounts.map((key, index) => index === 2 ? publicKey(9) : key) }
   const noTarget = { ...revoke.instruction, accounts: revoke.instruction.accounts.slice(0, 6) }
@@ -91,6 +93,7 @@ test('labels executed allowance changes and verifies their accounts before showi
     grant: makeTransaction([grant.instruction]),
     revoke: makeTransaction([revoke.instruction]),
     replace: makeTransaction([replace.instruction]),
+    batch: makeTransaction([batch.instruction]),
     'wrong-proposal': makeTransaction([wrongProposal]),
     'wrong-target': makeTransaction([noTarget]),
     'wrong-family': makeTransaction([wrongFamily]),
@@ -100,7 +103,7 @@ test('labels executed allowance changes and verifies their accounts before showi
   t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(family) ?
     Object.keys(cases).map((signature, index) => ({ signature, slot: 120 - index, blockTime: 300 - index })) : [])
   t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => cases[signature]))
-  const configurations = [grant, revoke, replace]
+  const configurations = [grant, revoke, replace, batch]
   const loadConfigurations = t.mock.method(connection, 'getMultipleAccountsInfo', async (addresses) => {
     assert.deepEqual(addresses.map((key) => key.toBase58()), configurations.map(({ account }) => account.toBase58()))
     return configurations.map(({ bytes }) => ({ data: bytes, owner: squads.PROGRAM_ID }))
@@ -112,12 +115,14 @@ test('labels executed allowance changes and verifies their accounts before showi
     ['Spending allowance granted', allowance.toBase58(), member.toBase58(), false, undefined],
     ['Spending allowance revoked', allowance.toBase58(), undefined, false, undefined],
     ['Spending allowances updated', allowance.toBase58(), member.toBase58(), false, undefined],
+    ['Spending allowances revoked', undefined, undefined, false, undefined],
     ['Family settings updated', undefined, undefined, false, undefined],
     ['Family settings updated', undefined, undefined, false, undefined],
     ['Family account transaction', undefined, undefined, false, undefined],
     ['Family account transaction', undefined, undefined, false, undefined],
     ['Family account transaction', undefined, undefined, true, undefined],
   ])
+  assert.deepEqual(activity.find(({ signature }) => signature === 'batch').allowances, [allowance.toBase58(), previous.toBase58()])
   loadConfigurations.mock.mockImplementation(async () => { throw new Error('Configuration unavailable') })
   const fallback = (await loadActivity(family)).activity[1]
   assert.equal(fallback.title, 'Family settings updated')

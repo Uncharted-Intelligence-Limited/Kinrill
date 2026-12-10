@@ -11,7 +11,7 @@ import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } fr
 import * as squads from '@sqds/multisig'
 import {
   addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, executeVaultAction, getUsdcAccount, getVault,
-  payWithAllowance, proposeVaultAction, readFamily, removeAdministrator, revokeLimit, usdcTransfer,
+  payWithAllowance, proposeVaultAction, readFamily, removeAdministrator, revokeLimits, usdcTransfer,
 } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
@@ -59,11 +59,12 @@ function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), funding)
 
 function seedAllowance(runtime, {
   createKey = limitKey, remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day, holder = member,
+  holders = [holder],
 } = {}) {
   const [account, bump] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
   const [data] = squads.accounts.SpendingLimit.fromArgs({
     multisig: family, createKey, vaultIndex: 0, mint: usdc, amount: periodAmount,
-    remainingAmount, lastReset, period, bump, members: [holder], destinations: [merchant],
+    remainingAmount, lastReset, period, bump, members: holders, destinations: [merchant],
   }).serialize()
   putAccount(runtime, account, program, data)
   return account
@@ -188,7 +189,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
   await t.test('the administrator revokes the allowance and the next payment instruction is rejected', async (caseTest) => {
     seedAllowance(runtime)
     stubChainView(caseTest, runtime)
-    const revoke = await revokeLimit(owner, family, limit)
+    const revoke = await revokeLimits(owner, family, [limit])
     const result = succeeds(simulate(runtime, owner, revoke.instructions))
     const revoked = post(result, limit)
     assert.ok(!revoked || revoked.lamports === 0n, 'A successful revocation closes the allowance account')
@@ -415,6 +416,54 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.equal(remaining(post(result, alternate)), 100_000n)
       assert.equal(remaining(runtime.getAccount(address(limit.toBase58()))), 100_000n)
       await assert.rejects(prepareFamilyAction({ ...request, amount: '350000' }), /Devnet rejected.*spending limit/i)
+    })
+
+    await caseTest.test('revokes the reviewed wallet allowances in a single Squads execution', async (revokeTest) => {
+      const alternateKey = new PublicKey(new Uint8Array(32).fill(68))
+      const alternate = seedAllowance(runtime, { createKey: alternateKey })
+      const unrelated = seedAllowance(runtime, { createKey: new PublicKey(new Uint8Array(32).fill(69)), holder: other })
+      accounts.push(alternate, unrelated)
+      revokeTest.after(() => { accounts.splice(1) })
+      const selected = [limit, alternate].map((key) => key.toBase58())
+      const request = { kind: 'revoke', family: family.toBase58(), wallet: owner.toBase58(), member: member.toBase58(), limits: selected }
+      await assert.rejects(prepareFamilyAction({ ...request, kind: 'limit', limits: undefined,
+        recipients: [merchant.toBase58()], period: 'Week', amount: '400000' }), /specific allowance you want to edit/)
+      await assert.rejects(prepareFamilyAction({ ...request, limits: [selected[0], unrelated.toBase58()] }), /allowances changed/)
+      seedAllowance(runtime, { createKey: alternateKey, holders: [member, other] })
+      await assert.rejects(prepareFamilyAction(request), /Review shared allowances individually/)
+      seedAllowance(runtime, { createKey: alternateKey })
+
+      const prepared = await prepareFamilyAction(request)
+      const tx = VersionedTransaction.deserialize(Buffer.from(prepared.transaction, 'base64'))
+      const plan = TransactionMessage.decompile(tx.message)
+      const [config] = squads.generated.configTransactionCreateStruct.deserialize(plan.instructions[0].data)
+      assert.deepEqual(config.args.actions.map(({ __kind, spendingLimit }) => [__kind, spendingLimit.toBase58()]),
+        selected.map((address) => ['RemoveSpendingLimit', address]))
+      const result = succeeds(simulate(runtime, owner, plan.instructions))
+      for (const account of [limit, alternate]) assert.equal(post(result, account)?.lamports ?? 0n, 0n)
+      assert.ok(!tx.message.staticAccountKeys.some((key) => key.equals(unrelated)))
+
+      const originalFamily = runtime.getAccount(address(family.toBase58()))
+      revokeTest.after(() => runtime.setAccount(originalFamily))
+      const addCoAdmin = await addAdministrator(owner, family, other)
+      persistFixtureState(runtime, succeeds(simulate(runtime, owner, addCoAdmin.instructions)), family)
+      const deferred = await prepareFamilyAction(request)
+      const index = BigInt(deferred.proposalIndex)
+      const [proposal] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+      const [configuration] = squads.getTransactionPda({ multisigPda: family, index })
+      revokeTest.after(() => {
+        for (const account of [proposal, configuration]) putAccount(runtime, account, program, Buffer.alloc(0), 0n)
+      })
+      const proposalMessage = VersionedTransaction.deserialize(Buffer.from(deferred.transaction, 'base64')).message
+      const creation = succeeds(simulate(runtime, owner, TransactionMessage.decompile(proposalMessage).instructions))
+      persistFixtureState(runtime, creation, family, proposal, configuration)
+      for (const account of [limit, alternate]) assert.equal(remaining(runtime.getAccount(address(account.toBase58()))), periodAmount)
+      await assert.rejects(executeVaultAction(owner, family, index, async () => {}), /required administrators/)
+      const second = await approveProposal(other, family, index)
+      persistFixtureState(runtime, succeeds(simulate(runtime, other, second.instructions)), proposal)
+      const execution = await executeVaultAction(owner, family, index, async () => {})
+      const revoked = succeeds(simulate(runtime, owner, execution.instructions))
+      for (const account of [limit, alternate]) assert.equal(post(revoked, account)?.lamports ?? 0n, 0n)
     })
 
     await caseTest.test('checks finalized status for the exact signed request through proposal execution', async (requestTest) => {

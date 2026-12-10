@@ -833,6 +833,30 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun batchRevocationShowsTheWalletAndEveryAllowanceAndStopsForASharedGrant() {
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val first = SpendingLimit("first-allowance-account", member, emptySet(), 5_000_000.toBigInteger(),
+            5_000_000.toBigInteger(), SpendingPeriod.Month, 1_800_000_000)
+        val second = first.copy(address = "second-allowance-account")
+        state.value = state.value.copy(limits = listOf(first, second, second.copy(member = "second-wallet")))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Revoke all for this wallet").performScrollTo().performClick()
+        compose.onNodeWithText("Review revocation").assertIsNotEnabled()
+        compose.runOnIdle {
+            state.value = state.value.copy(limits = listOf(first, second))
+            assertEquals(null, review)
+        }
+        compose.onNodeWithText(member).assertIsDisplayed()
+        compose.onNodeWithText(first.address).assertIsDisplayed()
+        compose.onNodeWithText(second.address).assertIsDisplayed()
+        compose.onNodeWithText("Review revocation").performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Revoke to mapOf("member" to member, "limits" to "${first.address},${second.address}"), review)
+        }
+    }
+
+    @Test
     fun devnetPaymentRejectionIsVisibleWithoutScrolling() {
         val rejection = "Devnet rejected this payment in simulation. Spending limit exceeded."
         openScreen()

@@ -5,7 +5,7 @@ import { loadMonthlySpending } from './chain/budget.ts'
 import {
   addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
   proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, requireAdministrator, requireUnsubmittedPaymentReservation,
-  revokeLimit, usdcTransfer, executeVaultAction, paymentRequestMemo,
+  revokeLimits, usdcTransfer, executeVaultAction, paymentRequestMemo,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
@@ -147,7 +147,11 @@ async function prepareAction(action, trackedRequestId) {
       const memberAddress = member.toBase58()
       const replaces = action.limit === undefined ? undefined : key(action.limit).toBase58()
       const limits = await readLimits(multisig)
-      const current = limits.find((limit) => limit.member === memberAddress && (!replaces || limit.address === replaces))
+      const memberLimits = limits.filter((limit) => limit.member === memberAddress)
+      if (!replaces && new Set(memberLimits.map(({ address }) => address)).size > 1) {
+        throw new Error('Open the specific allowance you want to edit.')
+      }
+      const current = memberLimits.find((limit) => !replaces || limit.address === replaces)
       if (replaces && !current) throw new Error('This allowance changed. Refresh the family and reopen it.')
       if (current && limits.some((limit) => limit.address === current.address && limit.member !== memberAddress)) {
         throw new Error('This allowance is shared by several wallets. Manage it where it was created.')
@@ -159,9 +163,27 @@ async function prepareAction(action, trackedRequestId) {
       break
     }
     case 'revoke': {
-      const limit = key(action.limit)
-      if (!(await readLimits(multisig)).some(({ address }) => address === limit.toBase58())) throw new Error('This allowance is inactive.')
-      plan = await revokeLimit(payer, multisig, limit)
+      const limits = await readLimits(multisig)
+      if (action.limits === undefined) {
+        const limit = key(action.limit)
+        if (!limits.some(({ address }) => address === limit.toBase58())) throw new Error('This allowance is inactive.')
+        plan = await revokeLimits(payer, multisig, [limit])
+        break
+      }
+      if (action.limit !== undefined || !Array.isArray(action.limits) || action.limits.length < 2) {
+        throw new Error('Review the allowances for one wallet before revoking them together.')
+      }
+      const member = key(action.member).toBase58()
+      const selected = action.limits.map(key)
+      const addresses = new Set(selected.map((limit) => limit.toBase58()))
+      const current = new Set(limits.filter((limit) => limit.member === member).map(({ address }) => address))
+      if (selected.length !== addresses.size || addresses.size !== current.size || ![...addresses].every((address) => current.has(address))) {
+        throw new Error('The wallet’s allowances changed. Refresh the family and review them again.')
+      }
+      if (limits.some((limit) => addresses.has(limit.address) && limit.member !== member)) {
+        throw new Error('Review shared allowances individually to see which wallets lose access.')
+      }
+      plan = await revokeLimits(payer, multisig, selected)
       break
     }
     case 'addAdmin': {

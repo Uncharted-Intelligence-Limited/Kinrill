@@ -64,6 +64,7 @@ data class TransactionIntent(
     val newThreshold: Int? = null,
     val trackedRequestId: String? = null,
     val toVault: String? = null,
+    val revokedAllowances: Set<String> = emptySet(),
 )
 internal fun TransactionReview.recoveryOperationKey(): String {
     val payments = intent.settlement.sortedBy { it.recipient }
@@ -71,7 +72,8 @@ internal fun TransactionReview.recoveryOperationKey(): String {
     val fields = listOf(
         action.name, family.takeUnless { action == FamilyAction.Create }, intent.amount, intent.recipient,
         intent.vault, intent.toVault, intent.member, intent.recipients.sorted().joinToString(","),
-        intent.period, intent.allowance.takeIf { action == FamilyAction.Revoke }, intent.index,
+        intent.period, intent.revokedAllowances.sorted().joinToString(",").ifEmpty { intent.allowance.orEmpty() }
+            .takeIf { action == FamilyAction.Revoke }, intent.index,
         intent.newThreshold, payments,
     )
     return sha256(fields.joinToString("|") { it?.toString().orEmpty() }.encodeToByteArray())
@@ -89,6 +91,7 @@ data class FamilyReceipt(
     val allowance: String? = null,
     val submittedAtSeconds: Long? = null,
     val localId: String? = null,
+    val allowances: List<String> = emptyList(),
 ) {
     val id: String get() = signature ?: requireNotNull(localId)
     fun explorerUrl(): String? = signature?.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }

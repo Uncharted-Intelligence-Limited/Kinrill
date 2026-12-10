@@ -58,6 +58,24 @@ class TransactionReviewTest {
     }
 
     @Test
+    fun checksEveryAllowanceInTheRevocationAndItsRecoveryIdentity() = runBlocking {
+        for (name in listOf("RevokeWallet", "RevokeWalletProposal")) {
+            val review = review(name)
+            val addresses = review.intent.revokedAllowances
+            val reordered = review.copy(intent = review.intent.copy(revokedAllowances = addresses.reversed().toSet()))
+            verifyWalletTransaction(wire(reordered), reordered)
+            assertEquals(review.recoveryOperationKey(), reordered.recoveryOperationKey())
+
+            val fewer = review.copy(intent = review.intent.copy(revokedAllowances = setOf(limit)))
+            val different = review.copy(intent = review.intent.copy(revokedAllowances = setOf(limit, recipient)))
+            for (changed in listOf(fewer, different)) {
+                assertTrue(runCatching { verifyWalletTransaction(wire(changed), changed) }.isFailure)
+                assertNotEquals(review.recoveryOperationKey(), changed.recoveryOperationKey())
+            }
+        }
+    }
+
+    @Test
     fun blocksDifferentAmountsRecipientsAndVaultsBeforeWalletSigning() = runBlocking {
         val fund = review("Fund")
         val allowance = review("Pay")
@@ -120,8 +138,10 @@ class TransactionReviewTest {
     private fun review(name: String): TransactionReview {
         val (_, proposal, transaction) = fixtures.first { it.startsWith("$name\t") }.split('\t')
         val replacesAllowance = name.startsWith("ReplaceLimit")
+        val revokesWallet = name.startsWith("RevokeWallet")
         val action = when {
             replacesAllowance -> FamilyAction.Limit
+            revokesWallet -> FamilyAction.Revoke
             name == "TrackedDirectPay" -> FamilyAction.DirectPay
             else -> FamilyAction.valueOf(name)
         }
@@ -142,7 +162,10 @@ class TransactionReviewTest {
             FamilyAction.Release -> TransactionIntent(amount = MaxTokenAmount, market = market)
             FamilyAction.Limit -> TransactionIntent(amount = amount, member = member, period = SpendingPeriod.Month,
                 recipients = setOf(recipient), allowance = limit.takeIf { replacesAllowance })
-            FamilyAction.Revoke -> TransactionIntent(allowance = limit)
+            FamilyAction.Revoke -> if (revokesWallet) {
+                TransactionIntent(member = member, revokedAllowances = setOf(limit, keys.getValue("newLimit")),
+                    threshold = if (name.endsWith("Proposal")) 2 else 1)
+            } else TransactionIntent(allowance = limit)
             FamilyAction.AddAdministrator -> TransactionIntent(member = member)
             FamilyAction.RemoveAdministrator -> TransactionIntent(member = member, threshold = 2, newThreshold = 1)
             FamilyAction.SetApprovalThreshold -> TransactionIntent(threshold = 2, newThreshold = 1)

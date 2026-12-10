@@ -364,7 +364,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
                             entry.optLong("timestamp").takeIf { it > 0 },
                             entry.optString("feePayer").takeIf { it.isNotEmpty() },
                             entry.optString("recipient").takeIf { it.isNotEmpty() },
-                            entry.optString("allowance").takeIf { it.isNotEmpty() })
+                            entry.optString("allowance").takeIf { it.isNotEmpty() },
+                            allowances = entry.optJSONArray("allowances")?.let { addresses ->
+                                List(addresses.length()) { addresses.getString(it) }
+                            }.orEmpty())
                     }
                     updateFamily {
                         it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },
@@ -475,7 +478,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }))
                 actionFields.forEach { (name, value) ->
                     when (name) {
-                        "amount", "recipients", "approval", "approvalId", "settlement" -> Unit
+                        "amount", "recipients", "approval", "approvalId", "settlement", "limits" -> Unit
                         else -> payload.put(name, value.trim())
                     }
                 }
@@ -484,6 +487,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     require(recipients.isNotEmpty()) { "Add at least one approved recipient." }
                     payload.put("recipients", JSONArray(recipients))
                 }
+                val revokedAllowances = actionFields["limits"]?.split(',')?.toSet().orEmpty()
+                if (revokedAllowances.isNotEmpty()) payload.put("limits", JSONArray(revokedAllowances.sorted()))
                 val decimals = if (action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.WithdrawSol)) SolDecimals else UsdcDecimals
                 val requested = actionFields["amount"]?.let { value ->
                     if (value == "all" && action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)) MaxTokenAmount
@@ -512,7 +517,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val intent = TransactionIntent(
                     amount = requested, recipient = recipient, vault = actionFields["vault"]?.trim(), member = member,
                     recipients = recipients.orEmpty().toSet(), period = actionFields["period"]?.let(SpendingPeriod::valueOf),
-                    allowance = actionFields["limit"]?.trim() ?: state.limits.firstOrNull { it.member == member }?.address,
+                    allowance = actionFields["limit"]?.trim() ?: state.limits.filter { it.member == member }
+                        .map { it.address }.distinct().singleOrNull().takeIf { action == FamilyAction.Limit },
                     activeAllowances = state.limits.filter { recipient != null && it.member == wallet && recipient in it.recipients }
                         .map { it.address }.toSet(),
                     index = actionFields["index"]?.trim()?.toBigInteger(),
@@ -523,9 +529,19 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     newThreshold = actionFields["newThreshold"]?.toInt(),
                     trackedRequestId = trackedRequestId,
                     toVault = actionFields["toVault"]?.trim(),
+                    revokedAllowances = revokedAllowances,
                 )
                 val description = buildList {
-                    add(action.title)
+                    add(if (revokedAllowances.isEmpty()) action.title else "Revoke ${revokedAllowances.size} USDC allowances")
+                    if (action == FamilyAction.Revoke) {
+                        member?.let { add("Member wallet $it") }
+                        val removals = revokedAllowances.ifEmpty { setOf(requireNotNull(intent.allowance)) }
+                        removals.sorted().forEach { address ->
+                            add("Allowance $address")
+                            if (member == null) state.limits.filter { it.address == address }.map { it.member }.distinct().sorted()
+                                .forEach { add("Wallet losing access $it") }
+                        }
+                    }
                     if (settlement.isNotEmpty()) {
                         add("You pay rent for any missing recipient USDC accounts when creating the proposal.")
                         settlement.forEach { entry -> add("${formatAmount(entry.amount)} USDC to ${entry.recipient}") }
