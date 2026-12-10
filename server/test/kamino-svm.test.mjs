@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { address } from '@solana/kit'
+import { AccountLayout, AccountState, NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
+import { PublicKey, SystemProgram } from '@solana/web3.js'
+import * as squads from '@sqds/multisig'
+import { USDC_MINT } from '../chain/types.ts'
+import { startDevnetSimulation } from './support/devnet-svm.mjs'
+
+const programs = [
+  { programId: squads.PROGRAM_ID.toBase58(), path: process.env.KINRILL_SQUADS_PROGRAM },
+  { programId: 'KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD', path: process.env.KINRILL_KAMINO_PROGRAM },
+  { programId: 'FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr', path: process.env.KINRILL_FARMS_PROGRAM },
+]
+const owner = new PublicKey(new Uint8Array(32).fill(1))
+const member = new PublicKey(new Uint8Array(32).fill(6))
+const merchant = new PublicKey(new Uint8Array(32).fill(3))
+const familyKey = new PublicKey(new Uint8Array(32).fill(145))
+const [family, familyBump] = squads.getMultisigPda({ createKey: familyKey })
+const usdc = new PublicKey(USDC_MINT)
+const all = (1n << 64n) - 1n
+
+function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), lamports) {
+  runtime.setAccount({
+    address: key.toBase58(), programAddress: ownerProgram.toBase58(), data, executable: false, space: BigInt(data.length),
+    lamports: lamports ?? runtime.minimumBalanceForRentExemption(BigInt(data.length)),
+  })
+}
+
+function putUsdcAccount(runtime, key, ownerVault, balance) {
+  const data = Buffer.alloc(AccountLayout.span)
+  AccountLayout.encode({
+    mint: usdc, owner: ownerVault, amount: balance, delegateOption: 0, delegate: PublicKey.default,
+    state: AccountState.Initialized, isNativeOption: 0, isNative: 0n, delegatedAmount: 0n,
+    closeAuthorityOption: 0, closeAuthority: PublicKey.default,
+  }, data)
+  putAccount(runtime, key, TOKEN_PROGRAM_ID, data)
+}
+
+test('deployed Kamino programs accept savings and credit operations through a Kinrill Squads vault', {
+  skip: programs.every(({ path }) => path) ? false : 'Set the Squads, Kamino and Farms program dump paths.',
+  timeout: 120_000,
+}, async (t) => {
+  const digests = await Promise.all(programs.map(async ({ programId, path }) =>
+    `${programId} SHA-256 ${createHash('sha256').update(await readFile(path)).digest('hex')}`,
+  ))
+  for (const digest of digests) t.diagnostic(digest)
+  const sim = await startDevnetSimulation(t, { programs, sourceUrl: process.env.KINRILL_DEVNET_RPC || 'https://api.devnet.solana.com' })
+  const previousRpc = process.env.SOLANA_RPC_URL
+  process.env.SOLANA_RPC_URL = sim.url
+  t.after(() => {
+    if (previousRpc === undefined) delete process.env.SOLANA_RPC_URL
+    else process.env.SOLANA_RPC_URL = previousRpc
+  })
+  const [{ getFamily, prepareFamilyAction }, { getKaminoPositions }, { getUsdcAccount, getVault }] = await Promise.all([
+    import('../family.mjs'), import('../kamino.mjs'), import('../chain/squads.ts'),
+  ])
+
+  const spending = getVault(family, 'spending')
+  const savings = getVault(family, 'savings')
+  const credit = getVault(family, 'credit')
+  const savingsUsdc = getUsdcAccount(savings)
+  const creditUsdc = getUsdcAccount(credit)
+  const creditWsol = getAssociatedTokenAddressSync(NATIVE_MINT, credit, true)
+  const [familyData] = squads.accounts.Multisig.fromArgs({
+    createKey: familyKey, configAuthority: PublicKey.default, threshold: 1, timeLock: 0, transactionIndex: 0,
+    staleTransactionIndex: 0, rentCollector: owner, bump: familyBump, members: [{ key: owner, permissions: squads.types.Permissions.all() }],
+  }).serialize()
+  assert.ok([owner, member, merchant].every((wallet) => PublicKey.isOnCurve(wallet.toBytes())))
+  putAccount(sim.runtime, family, squads.PROGRAM_ID, familyData)
+  for (const wallet of [owner, member, merchant, spending, savings, credit]) {
+    putAccount(sim.runtime, wallet, SystemProgram.programId, undefined, 700_000_000n)
+  }
+  putUsdcAccount(sim.runtime, savingsUsdc, savings, 1_000_000n)
+  putUsdcAccount(sim.runtime, getUsdcAccount(member), member, 500_000n)
+
+  const account = (key) => sim.runtime.getAccount(address(key.toBase58()))
+  const tokens = (key) => AccountLayout.decode(Buffer.from(account(key).data)).amount
+  const positions = () => getKaminoPositions(family.toBase58())
+  const action = { family: family.toBase58(), wallet: owner.toBase58() }
+  let index = 0
+  async function submitProposal(fields) {
+    const proposal = await prepareFamilyAction({ ...action, ...fields })
+    assert.equal(proposal.cluster, 'solana:devnet')
+    assert.equal(proposal.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    await prepareFamilyAction({ ...action, kind: 'execute', index: proposal.proposalIndex })
+    sim.adoptSimulation()
+  }
+  const execute = (operation, amount) => submitProposal({ kind: 'kamino', operation, amount: String(amount) })
+
+  t.diagnostic(`Devnet clock slot ${sim.slot}`)
+  const initial = await positions()
+  assert.deepEqual([initial.supplied, initial.collateral, initial.debt], ['0', '0', '0'])
+
+  await t.test('deposit and full redemption reconcile the Savings vault and Kamino obligation', async () => {
+    const deposit = 250_000n
+    await execute('supply', deposit)
+    assert.equal(tokens(savingsUsdc), 1_000_000n - deposit)
+    const supplied = await positions()
+    assert.ok(BigInt(supplied.supplied) >= deposit - 2n, `Unexpected supplied amount ${supplied.supplied}`)
+    assert.equal(supplied.debt, '0')
+
+    await execute('redeem', all)
+    const redeemed = await positions()
+    assert.equal(redeemed.supplied, '0')
+    assert.ok(tokens(savingsUsdc) >= 999_998n)
+  })
+
+  await t.test('borrowed USDC funds a member payment before full repayment and collateral release', async () => {
+    const collateral = 20_000_000n
+    const borrow = 50_000n
+    const startingSol = account(credit).lamports
+    await execute('collateralize', collateral)
+    const secured = await positions()
+    assert.ok(BigInt(secured.collateral) >= collateral - 2n, `Unexpected SOL collateral ${secured.collateral}`)
+    assert.ok(secured.oraclePrices && BigInt(secured.maxBorrow ?? 0) >= borrow, 'Devnet market needs fresh prices and available borrowing capacity.')
+    assert.ok(account(credit).lamports <= startingSol - collateral)
+
+    await execute('borrow', borrow)
+    const borrowed = await positions()
+    const proceeds = tokens(creditUsdc)
+    assert.ok(BigInt(borrowed.debt) >= borrow)
+    assert.ok(proceeds > 0n && proceeds <= borrow)
+    assert.equal(borrowed.supplied, '0')
+
+    await submitProposal({ kind: 'move', vault: 'credit', amount: String(proceeds) })
+    assert.equal(tokens(creditUsdc), 0n)
+    assert.equal(tokens(getUsdcAccount(spending)), proceeds)
+    const allowance = proceeds / 2n
+    await prepareFamilyAction({ ...action, kind: 'limit', member: member.toBase58(), recipients: [merchant.toBase58()],
+      period: 'Month', amount: String(allowance) })
+    sim.adoptSimulation()
+    index += 1
+
+    const payment = { ...action, wallet: member.toBase58(), kind: 'pay', recipient: merchant.toBase58() }
+    const paid = await prepareFamilyAction({ ...payment, amount: String(allowance) })
+    assert.equal(paid.feePayer, member.toBase58())
+    assert.equal(paid.remainingAfter, '0')
+    sim.adoptSimulation()
+    assert.equal(tokens(getUsdcAccount(merchant)), allowance)
+    const afterPayment = await getFamily(action.family)
+    assert.equal(afterPayment.spending, proceeds - allowance)
+    assert.equal(afterPayment.limits[0].remaining, 0n)
+    await assert.rejects(prepareFamilyAction({ ...payment, amount: '1' }), /Devnet rejected.*spending limit/i)
+    assert.equal(tokens(getUsdcAccount(merchant)), allowance)
+
+    await prepareFamilyAction({ ...action, kind: 'fund', wallet: member.toBase58(), vault: 'credit', amount: '100000' })
+    sim.adoptSimulation()
+    assert.equal(tokens(creditUsdc), 100_000n)
+    await execute('repay', all)
+    assert.equal((await positions()).debt, '0')
+    assert.ok(tokens(creditUsdc) <= 100_000n - borrow)
+
+    const solBeforeRelease = account(credit).lamports
+    await execute('release', all)
+    const released = await positions()
+    assert.equal(released.collateral, '0')
+    assert.equal(released.debt, '0')
+    assert.ok(account(credit).lamports >= solBeforeRelease + collateral - 2n)
+    assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
+  })
+})

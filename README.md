@@ -50,7 +50,7 @@ The native debug APK builds with Compose’s Expressive theme. The app launches 
 
 Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsigned simulation of both Kamino reserve refresh instructions accepted the quotes. The API checks the feeds against the market’s price age, confidence, TWAP, and usage settings before it exposes borrowing capacity. The lending setup requires SOL in the Savings vault for account rent and SOL in the Credit vault for account rent and collateral.
 
-The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
+The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance on Devnet. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
 
 The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
 
@@ -58,6 +58,17 @@ The optional chain tests execute the deployed Devnet Squads V4 program locally i
 kinrill_fixture_dir=$(mktemp -d)
 NO_DNA=1 solana --url devnet program dump SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf "$kinrill_fixture_dir/squads-v4.so"
 KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" node --test server/test/squads-svm.test.mjs
+```
+
+The optional Kamino test loads the deployed KLend and Farms programs alongside Squads V4. It reads public Devnet reserve and oracle accounts and creates a synthetic family in LiteSVM. It checks the Savings vault's USDC deposit and redemption. It then posts SOL collateral, borrows USDC, moves the proceeds to Spending and pays a recipient from a member wallet. The program rejects a second payment after the allowance runs out. The suite verifies that a member can contribute USDC toward repayment and that the family can repay the full debt and release its collateral. Each step uses the application's transaction preparation path and applies only the simulated local state. It requires a usable Devnet market with current oracle data and available borrow liquidity.
+
+```sh
+NO_DNA=1 solana --url devnet program dump KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD "$kinrill_fixture_dir/kamino-klend.so"
+NO_DNA=1 solana --url devnet program dump FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr "$kinrill_fixture_dir/kamino-farms.so"
+KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" \
+  KINRILL_KAMINO_PROGRAM="$kinrill_fixture_dir/kamino-klend.so" \
+  KINRILL_FARMS_PROGRAM="$kinrill_fixture_dir/kamino-farms.so" \
+  node --test server/test/*.test.mjs
 ```
 
 After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
