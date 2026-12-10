@@ -25,6 +25,8 @@ import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.IncomingLink
+import com.uncharted.kinrill.domain.PaymentApproval
+import com.uncharted.kinrill.domain.ReceivedPaymentRequest
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
@@ -49,6 +51,39 @@ class FamilyVaultScreenTest {
     private var scanRequested = false
     private var familySelection: String? = null
     private var familyRename: String? = null
+
+    @Test
+    fun keepsASignedRequestAcrossBorrowingAndTransfersUntilItCanBePaid() {
+        val request = PaymentApproval("family", "member", "recipient", BigInteger.valueOf(100_000_000))
+        val selected = ReceivedPaymentRequest("first", request)
+        state.value = state.value.copy(spending = BigInteger.valueOf(40_000_000), creditUsdc = BigInteger.valueOf(20_000_000),
+            paymentRequests = listOf(selected, ReceivedPaymentRequest("different", request.copy(amount = BigInteger.valueOf(10_000_000)))),
+            market = JSONObject().put("oraclePrices", JSONObject().put("SOL", 60).put("USDC", 1)).put("maxBorrow", "80000000"))
+        openScreen()
+        compose.onNodeWithText("Payment requests · 2").performScrollTo().performClick()
+        compose.onNodeWithText("100.00 USDC ·", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("60.00 USDC needed in Spending").assertIsDisplayed()
+        compose.onNodeWithText("Review payment").assertDoesNotExist()
+        compose.onNodeWithText("Plan funding").performScrollTo().performClick()
+        compose.onNodeWithText("20.00 USDC available to move from Credit").assertExists()
+        compose.onNodeWithText("40.00 USDC available to borrow for this request").assertExists()
+        compose.onNodeWithText("Review borrowing").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Borrow to mapOf("amount" to "40"), review) }
+
+        compose.runOnIdle { state.value = state.value.copy(creditUsdc = BigInteger.valueOf(60_000_000)) }
+        compose.onNodeWithText("Review transfer").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Move to mapOf("amount" to "60", "vault" to "credit"), review) }
+
+        compose.runOnIdle { state.value = state.value.copy(spending = BigInteger.valueOf(100_000_000), creditUsdc = BigInteger.ZERO) }
+        compose.onNodeWithText("Back to request").performScrollTo().performClick()
+        compose.onNodeWithText("Review payment").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.DirectPay to mapOf("approvalId" to selected.id), review) }
+        compose.runOnIdle { state.value = state.value.copy(pendingPaymentRequestIds = setOf(selected.id)) }
+        compose.onNodeWithText("Awaiting proposal confirmation").assertIsDisplayed()
+        compose.onNodeWithText("Review payment").assertDoesNotExist()
+    }
 
     @Test
     fun managesTwoVaultsWithTheSameWallet() {

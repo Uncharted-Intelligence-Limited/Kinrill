@@ -36,9 +36,25 @@ data class PaymentApproval(
                 uri.userInfo == null && uri.port == -1 && uri.fragment == null && Regex("[A-Za-z0-9_-]{1,1200}").matches(payload)) {
                 "The approval code is invalid."
             }
-            val value = JSONObject(Base64.decode(payload, flags).decodeToString())
-            return PaymentApproval(value.getString("family"), value.getString("requester"), value.getString("recipient"),
-                value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"))
+            return fromJson(JSONObject(Base64.decode(payload, flags).decodeToString()))
         }
+
+        internal fun fromJson(value: JSONObject) = PaymentApproval(value.getString("family"), value.getString("requester"), value.getString("recipient"),
+            value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"))
     }
+}
+
+data class ReceivedPaymentRequest(val id: String, val approval: PaymentApproval)
+
+internal data class PaymentFunding(
+    val gap: BigInteger?,
+    val moveFromCredit: BigInteger?,
+    val borrowAfterMovingCredit: BigInteger?,
+)
+
+internal fun paymentFunding(amount: BigInteger, spending: BigInteger?, credit: BigInteger?): PaymentFunding {
+    val gap = spending?.let { (amount - it).max(BigInteger.ZERO) }
+    val readyToMove = credit?.let { gap?.min(it) }
+    val leftAfterCredit = if (gap != null && readyToMove != null) gap - readyToMove else null
+    return PaymentFunding(gap, readyToMove, leftAfterCredit)
 }

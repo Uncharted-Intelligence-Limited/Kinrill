@@ -119,6 +119,8 @@ fun FamilyVaultScreen(
     onDismissLink: () -> Unit = {},
     onSwitchFamily: (String) -> Unit = {},
     onRenameFamily: (String) -> Unit = {},
+    onClearIncomingPaymentRequest: () -> Unit = {},
+    onRemovePaymentRequest: (String) -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
     var input by rememberSaveable { mutableStateOf<Input?>(null) }
@@ -128,6 +130,7 @@ fun FamilyVaultScreen(
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var showFamilyVaults by rememberSaveable(state.address) { mutableStateOf(false) }
+    var selectedPaymentRequestId by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -139,6 +142,8 @@ fun FamilyVaultScreen(
     val snackbar = remember { SnackbarHostState() }
     val pages = if (state.admin) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
     val activeTab = tab.takeIf { it in pages } ?: Page.Home
+    val pageScroll = rememberScrollState()
+    val selectedPayment = state.paymentRequests.firstOrNull { state.admin && it.id == selectedPaymentRequestId && it.approval.family == state.family }
     val ownAllowances = state.limits.filter { it.member == state.address }
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
@@ -176,7 +181,14 @@ fun FamilyVaultScreen(
         }
     }
     LaunchedEffect(activeTab) { if (activeTab == Page.Credit) onMarketHistory() }
-    LaunchedEffect(state.paymentApproval) { if (state.paymentApproval != null) tab = Page.Family }
+    LaunchedEffect(activeTab, selectedPaymentRequestId) { pageScroll.scrollTo(0) }
+    LaunchedEffect(state.incomingPaymentRequestId) {
+        state.incomingPaymentRequestId?.let {
+            selectedPaymentRequestId = it
+            tab = Page.Family
+            onClearIncomingPaymentRequest()
+        }
+    }
     LaunchedEffect(state.message) {
         state.message?.let { message ->
             snackbar.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
@@ -221,7 +233,7 @@ fun FamilyVaultScreen(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
-                Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(pageScroll)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
@@ -242,6 +254,23 @@ fun FamilyVaultScreen(
                             TextButton(onClick = onDismissLink) { Text("Dismiss link") }
                         }
                     }
+                }
+                if (selectedPayment != null && activeTab in setOf(Page.Family, Page.Credit)) {
+                    PaymentRequestPanel(
+                        entry = selectedPayment,
+                        state = state,
+                        creditPage = activeTab == Page.Credit,
+                        onBack = {
+                            if (activeTab == Page.Credit) tab = Page.Family
+                            else selectedPaymentRequestId = null
+                        },
+                        onRemove = { onRemovePaymentRequest(selectedPayment.id); selectedPaymentRequestId = null },
+                        onPlan = { tab = Page.Credit },
+                        onPayment = { onPrepare(FamilyAction.DirectPay, mapOf("approvalId" to selectedPayment.id)) },
+                        onTransfer = { amount -> openAction(FamilyAction.Move, "credit", amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
+                        onBorrow = { amount -> openAction(FamilyAction.Borrow, amount = amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()) },
+                        onRefresh = onRefresh,
+                    )
                 }
                 if (state.admin) state.proposals.forEach { proposal ->
                     Panel {
@@ -350,6 +379,9 @@ fun FamilyVaultScreen(
                     }
                     Page.Family -> {
                         Title("Family", "Shared spending with independent wallets")
+                        if (state.admin && selectedPayment == null && state.paymentRequests.isNotEmpty()) {
+                            PaymentRequestList(state, onOpen = { selectedPaymentRequestId = it })
+                        }
                         Panel {
                             if (state.admin) Metric("Spending vault", state.spending?.let(::usdc) ?: "—")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -497,25 +529,6 @@ fun FamilyVaultScreen(
     }
 
     state.approvalToShare?.let { code -> QrCodeDialog("Payment approval request", code, onDismissApprovals) }
-
-    state.paymentApproval?.let { request ->
-        AlertDialog(
-            onDismissRequest = onDismissApprovals,
-            title = { Text("Requested family payment") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("${usdc(request.amount)} requested by ${shorten(request.requester)}")
-                    Text("Recipient ${request.recipient}")
-                    Text("The one-time payment requires the family’s normal approval threshold.")
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismissApprovals) { Text("Close") } },
-            confirmButton = { Button(enabled = !state.isLoading, onClick = {
-                onPrepare(FamilyAction.DirectPay, mapOf("amount" to request.amount.toBigDecimal(6).toPlainString(),
-                    "recipient" to request.recipient, "approval" to request.toJson().toString()))
-            }) { Text("Review payment") } },
-        )
-    }
 
     state.review?.let { review ->
         AlertDialog(
@@ -686,6 +699,11 @@ private fun Home(
         }
     }
 
+    val requestCount = state.paymentRequests.count { it.approval.expires > System.currentTimeMillis() / 1000 }
+    if (state.admin && requestCount > 0) OutlinedButton(onClick = { navigate(Page.Family) }) {
+        Text("Payment requests · $requestCount")
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Section("Family accounts")
         FamilyAccountRow(Page.Family, "Spending", "Family allowances", state.spending?.let(::usdc), true, false, navigate)
@@ -851,7 +869,7 @@ internal fun Metric(label: String, value: String, modifier: Modifier = Modifier)
 }
 
 internal fun shorten(value: String) = "${value.take(5)}…${value.takeLast(4)}"
-private fun usdc(value: BigInteger, minDecimals: Int = 2) =
+internal fun usdc(value: BigInteger, minDecimals: Int = 2) =
     "${formatAmount(value, minimumDecimals = minDecimals)} USDC"
 
 private fun percent(value: Double) = NumberFormat.getPercentInstance(Locale.US).apply {

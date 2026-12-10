@@ -37,6 +37,7 @@ data class TransactionReview(
     val proposalIndex: String?,
     val lastValidBlockHeight: Long,
     val intent: TransactionIntent = TransactionIntent(),
+    val paymentRequestId: String? = null,
 )
 
 data class TransactionIntent(

@@ -22,7 +22,7 @@ class SubmittedTransactionsTest {
         val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
         try {
             val create = SubmittedTransaction("one", "alice", "new-family", null, FamilyAction.Create, 200)
-            val pay = SubmittedTransaction("two", "alice", "existing-family", "existing-family", FamilyAction.Pay, 100)
+            val pay = SubmittedTransaction("two", "alice", "existing-family", "existing-family", FamilyAction.DirectPay, 100, "request-id")
             val repay = SubmittedTransaction("three", "bob", "another-family", "another-family", FamilyAction.Repay, 300)
             val store = SubmittedTransactions(preferences)
             listOf(pay, create, repay).forEach(store::save)

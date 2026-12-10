@@ -22,6 +22,7 @@ import com.uncharted.kinrill.data.MarketPrices
 import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.data.DefaultMonthlyBudget
 import com.uncharted.kinrill.data.monthlyBudget
+import com.uncharted.kinrill.data.ReceivedPaymentRequests
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction
@@ -34,6 +35,7 @@ import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
+import com.uncharted.kinrill.domain.ReceivedPaymentRequest
 import com.uncharted.kinrill.domain.SavingsEarnings
 import com.uncharted.kinrill.domain.SavingsReceipt
 import com.uncharted.kinrill.domain.SolDecimals
@@ -98,7 +100,9 @@ data class WalletUiState(
     val proposals: List<FamilyProposal> = emptyList(),
     val approvalThreshold: Int = 1,
     val approvalToShare: String? = null,
-    val paymentApproval: PaymentApproval? = null,
+    val paymentRequests: List<ReceivedPaymentRequest> = emptyList(),
+    val pendingPaymentRequestIds: Set<String> = emptySet(),
+    val incomingPaymentRequestId: String? = null,
     val alertsEnabled: Boolean = false,
     val budget: BigInteger = DefaultMonthlyBudget,
     val monthlySpending: MonthlySpending? = null,
@@ -117,6 +121,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private var familyRefreshRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val families = SavedFamilies(preferences)
+    private val paymentInbox = ReceivedPaymentRequests(preferences)
     private val checkingSignatures = mutableSetOf<String>()
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
         runCatching { IncomingLink.parse(raw) }.getOrNull()
@@ -178,7 +183,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
             it.copy(address = address, accounts = accounts, family = family, savedFamilies = savedFamilies, spending = null, savings = null,
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
-                incoming = null, approvalToShare = null, paymentApproval = null, budget = preferences.monthlyBudget(family),
+                incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
+                incomingPaymentRequestId = null, budget = preferences.monthlyBudget(family),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
@@ -298,22 +304,31 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 check(state.admin || action in setOf(FamilyAction.Create, FamilyAction.Fund, FamilyAction.Pay)) {
                     "Switch to a family administrator wallet for this action."
                 }
+                val paymentRequest = fields["approvalId"]?.let { id ->
+                    check(action == FamilyAction.DirectPay && id !in state.pendingPaymentRequestIds) { "This request is awaiting confirmation." }
+                    state.paymentRequests.firstOrNull { it.id == id && it.approval.family == state.family }
+                        ?: error("Open the payment request in this family’s inbox.")
+                }
+                val actionFields = if (paymentRequest == null) fields else mapOf(
+                    "amount" to paymentRequest.approval.amount.toBigDecimal(UsdcDecimals).toPlainString(),
+                    "recipient" to paymentRequest.approval.recipient,
+                )
                 val payload = JSONObject().put("wallet", wallet).put("kind", action.code)
                 if (action != FamilyAction.Create) payload.put("family", state.family ?: error("Create or join a family first."))
-                fields.forEach { (name, value) ->
+                paymentRequest?.let { payload.put("approval", it.approval.toJson()) }
+                actionFields.forEach { (name, value) ->
                     when (name) {
-                        "amount", "recipients" -> Unit
-                        "approval" -> payload.put(name, JSONObject(value))
+                        "amount", "recipients", "approval", "approvalId" -> Unit
                         else -> payload.put(name, value.trim())
                     }
                 }
-                val recipients = fields["recipients"]?.split(Regex("[,\\s]+"))?.filter(String::isNotBlank)?.distinct()
+                val recipients = actionFields["recipients"]?.split(Regex("[,\\s]+"))?.filter(String::isNotBlank)?.distinct()
                 recipients?.let {
                     require(recipients.isNotEmpty()) { "Add at least one approved recipient." }
                     payload.put("recipients", JSONArray(recipients))
                 }
                 val decimals = if (action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release)) SolDecimals else UsdcDecimals
-                val requested = fields["amount"]?.let { value ->
+                val requested = actionFields["amount"]?.let { value ->
                     if (value == "all" && action in setOf(FamilyAction.Redeem, FamilyAction.Release, FamilyAction.Repay)) MaxTokenAmount
                     else parseAmount(value, decimals)
                 }
@@ -333,24 +348,25 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     prepared.getString("action") == action.code) { "The API returned a different transaction request." }
                 val destinationFamily = prepared.getString("family")
                 check(action == FamilyAction.Create || destinationFamily == state.family) { "The family account changed." }
-                val member = fields["member"]?.trim()
-                val recipient = fields["recipient"]?.trim()
+                val member = actionFields["member"]?.trim()
+                val recipient = actionFields["recipient"]?.trim()
                 val intent = TransactionIntent(
-                    amount = requested, recipient = recipient, vault = fields["vault"]?.trim(), member = member,
-                    recipients = recipients.orEmpty().toSet(), period = fields["period"]?.let(SpendingPeriod::valueOf),
-                    allowance = fields["limit"]?.trim() ?: state.limits.firstOrNull { it.member == member }?.address,
+                    amount = requested, recipient = recipient, vault = actionFields["vault"]?.trim(), member = member,
+                    recipients = recipients.orEmpty().toSet(), period = actionFields["period"]?.let(SpendingPeriod::valueOf),
+                    allowance = actionFields["limit"]?.trim() ?: state.limits.firstOrNull { it.member == member }?.address,
                     activeAllowances = state.limits.filter { recipient != null && it.member == wallet && recipient in it.recipients }
                         .map { it.address }.toSet(),
-                    index = fields["index"]?.trim()?.toBigInteger(),
+                    index = actionFields["index"]?.trim()?.toBigInteger(),
                     market = state.market?.optString("market")?.takeIf(String::isNotBlank),
                     threshold = state.approvalThreshold,
                     withdrawalRate = prepared.optString("withdrawalRate").takeIf { it.length in 1..48 }?.toBigDecimalOrNull(),
                 )
                 val description = buildList {
                     add(action.title)
+                    paymentRequest?.let { add("Signed payment request from ${it.approval.requester}") }
                     if (action == FamilyAction.AddAdministrator) add("Two administrators will be required for changes and vault transactions.")
                     if (action in setOf(FamilyAction.Approve, FamilyAction.Reject, FamilyAction.Cancel, FamilyAction.Execute)) {
-                        val index = fields.getValue("index")
+                        val index = actionFields.getValue("index")
                         add("Squads proposal #$index")
                         state.proposals.firstOrNull { it.index == index }?.description?.let(::add)
                     }
@@ -371,16 +387,17 @@ class MainViewModel(application: Application, private val savedState: SavedState
                         }
                     }
                     listOf("member", "recipient", "recipients", "vault", "period").forEach { key ->
-                        fields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
+                        actionFields[key]?.let { add("${key.replaceFirstChar(Char::uppercase)}: $it") }
                     }
                 }.joinToString("\n")
                 val review = TransactionReview(action, wallet, destinationFamily, prepared.getString("transaction"),
                     prepared.getString("feeLamports").toBigInteger(), description, prepared.getInt("minContextSlot"),
-                    prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"), intent)
+                    prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"), intent,
+                    paymentRequestId = paymentRequest?.id)
                 verifyWalletTransaction(Base64.decode(review.transactionBase64, Base64.DEFAULT), review)
                 _uiState.update {
                     if (it.address != wallet || it.family != state.family) it
-                    else it.copy(review = review, incoming = null, paymentApproval = null)
+                    else it.copy(review = review, incoming = null)
                 }
             }
         }
@@ -394,13 +411,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 check(state.address == review.wallet && (review.action == FamilyAction.Create || state.family == review.family)) {
                     "The wallet or family changed. Prepare the transaction again."
                 }
+                review.paymentRequestId?.let { id ->
+                    check(state.paymentRequests.any { it.id == id && it.approval.expires > System.currentTimeMillis() / 1000 }) {
+                        "This payment request was removed or expired. Open a valid request before signing."
+                    }
+                }
                 val wire = Base64.decode(review.transactionBase64, Base64.DEFAULT)
                 verifyWalletTransaction(wire, review)
                 val result = seekerConnect.signAndSendTransactions(host, listOf(wire),
                     SeekerSignAndSendOptions(minContextSlot = review.minimumSlot, commitment = "confirmed", skipPreflight = false, maxRetries = 2))
                 val signature = Base58.encodeToString(result.single())
                 submissions.save(SubmittedTransaction(signature, review.wallet, review.family, state.family,
-                    review.action, review.lastValidBlockHeight))
+                    review.action, review.lastValidBlockHeight, review.paymentRequestId))
                 _uiState.update {
                     if (it.address != review.wallet) it
                     else it.copy(review = null, message = "Submitted on Devnet. Track confirmation in Activity.")
@@ -415,9 +437,11 @@ class MainViewModel(application: Application, private val savedState: SavedState
         _uiState.update {
             if (it.address != wallet) return@update it
             val visible = pending.filter { transaction -> transaction.belongsInActivity(it.family) }
-            it.copy(pendingReceipts = visible.map { transaction ->
-                FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null)
-            })
+            it.copy(
+                pendingReceipts = visible.map { transaction -> FamilyReceipt(transaction.signature, transaction.action.title, "Awaiting confirmation", null) },
+                pendingPaymentRequestIds = visible.mapNotNull { it.paymentRequestId }.toSet(),
+                paymentRequests = it.family?.let { family -> paymentInbox.list(wallet, family) }.orEmpty(),
+            )
         }
         pending.filter { checkingSignatures.add(it.signature) }.forEach { transaction ->
             viewModelScope.launch {
@@ -445,6 +469,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private fun finishSubmission(transaction: SubmittedTransaction, status: String) {
         val confirmed = status == "confirmed" || status == "finalized"
+        if (confirmed) transaction.paymentRequestId?.let { paymentInbox.markProposalCreated(transaction.wallet, transaction.family, it) }
         if (confirmed && transaction.action == FamilyAction.Create) {
             val state = _uiState.value
             val activate = families.current(transaction.wallet) == transaction.previousFamily &&
@@ -495,8 +520,21 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     fun dismissApprovals() {
-        _uiState.update { it.copy(paymentApproval = null, approvalToShare = null) }
+        _uiState.update { it.copy(approvalToShare = null) }
         resolvePendingLink()
+    }
+
+    fun clearIncomingPaymentRequest() {
+        _uiState.update { it.copy(incomingPaymentRequestId = null) }
+    }
+
+    fun removePaymentRequest(id: String) {
+        val state = _uiState.value
+        val wallet = state.address ?: return
+        val family = state.family ?: return
+        if (!state.admin || id in state.pendingPaymentRequestIds || state.paymentRequests.none { it.id == id }) return
+        paymentInbox.remove(wallet, family, id)
+        _uiState.update { it.copy(paymentRequests = paymentInbox.list(wallet, family)) }
     }
 
     fun setAlerts(enabled: Boolean) {
@@ -512,7 +550,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, review = null, incoming = null,
-                paymentApproval = null, approvalToShare = null, budget = preferences.monthlyBudget(address),
+                paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(), incomingPaymentRequestId = null,
+                approvalToShare = null, budget = preferences.monthlyBudget(address),
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
@@ -609,14 +648,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val data = api.family(family)
                 val administrator = wallet in data.getJSONArray("administrators").strings()
                 val member = data.getJSONArray("limits").objects().any { it.getString("member") == wallet }
-                when (request) {
+                val receivedPayment = when (request) {
                     is IncomingLink.Approval -> {
                         check(administrator) { "Switch to an administrator wallet for this family." }
-                        api.verifyApproval(request.request.toJson())
+                        val verified = api.verifyApproval(request.request.toJson())
+                        ReceivedPaymentRequest(verified.getString("id"), request.request)
                     }
-                    is IncomingLink.Code -> when (request.link.kind) {
-                        FamilyLink.Kind.Member -> check(administrator) { "Switch to an administrator wallet to set an allowance." }
-                        else -> check(administrator || member) { "Switch to an invited wallet or ask the administrator to set its allowance." }
+                    is IncomingLink.Code -> {
+                        when (request.link.kind) {
+                            FamilyLink.Kind.Member -> check(administrator) { "Switch to an administrator wallet to set an allowance." }
+                            else -> check(administrator || member) { "Switch to an invited wallet or ask the administrator to set its allowance." }
+                        }
+                        null
                     }
                 }
                 if (!isCurrent(attempt)) return@launch
@@ -624,6 +667,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     lastLinkAttempt = null
                     return@launch
                 }
+                val newRequestId = receivedPayment?.takeIf { paymentInbox.receive(wallet, it) }?.id
                 dismissPendingLink()
                 if (family != _uiState.value.family) {
                     chooseFamily(wallet, family)
@@ -631,7 +675,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }
                 _uiState.update {
                     when (request) {
-                        is IncomingLink.Approval -> it.copy(admin = true, paymentApproval = request.request)
+                        is IncomingLink.Approval -> it.copy(admin = true, paymentRequests = paymentInbox.list(wallet, family),
+                            incomingPaymentRequestId = newRequestId,
+                            message = if (newRequestId == null) "A proposal was already created for this request." else null)
                         is IncomingLink.Code -> if (request.link.kind == FamilyLink.Kind.Family) {
                             it.copy(admin = administrator, message = "Family account opened.")
                         } else it.copy(admin = administrator, incoming = request.link)
@@ -653,7 +699,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun WalletUiState.hasOpenAction() =
-        isLoading || review != null || paymentApproval != null || approvalToShare != null || incoming != null
+        isLoading || review != null || approvalToShare != null || incoming != null
 
     private fun isCurrent(attempt: LinkAttempt): Boolean {
         val state = _uiState.value

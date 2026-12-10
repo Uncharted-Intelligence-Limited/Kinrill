@@ -8,6 +8,7 @@ import com.uncharted.kinrill.domain.calculateCoverage
 import com.uncharted.kinrill.domain.estimateEarningsPlan
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
+import com.uncharted.kinrill.domain.paymentFunding
 import com.uncharted.kinrill.domain.simulateReserve
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -89,5 +90,21 @@ class FamilyRulesTest {
         assertEquals(allShared.annualEarnings, allShared.annualShared)
         assertEquals(allRetained.annualEarnings, allRetained.annualRetained)
         assertEquals("83.33", allShared.monthlyShared.toPlainString())
+    }
+
+    @Test
+    fun paymentFundingKeepsUnknownBalancesUnknownAndCapsTheCreditTransfer() {
+        val amount = BigInteger.valueOf(100)
+        val spending = BigInteger.valueOf(40)
+        val withUnknownSpending = paymentFunding(amount, null, amount)
+        assertNull(withUnknownSpending.gap)
+        assertNull(withUnknownSpending.moveFromCredit)
+        assertNull(withUnknownSpending.borrowAfterMovingCredit)
+        val withUnknownCredit = paymentFunding(amount, spending, null)
+        assertEquals(BigInteger.valueOf(60), withUnknownCredit.gap)
+        assertNull(withUnknownCredit.borrowAfterMovingCredit)
+        val coveredByCredit = paymentFunding(amount, spending, amount)
+        assertEquals(BigInteger.valueOf(60), coveredByCredit.moveFromCredit)
+        assertEquals(BigInteger.ZERO, coveredByCredit.borrowAfterMovingCredit)
     }
 }

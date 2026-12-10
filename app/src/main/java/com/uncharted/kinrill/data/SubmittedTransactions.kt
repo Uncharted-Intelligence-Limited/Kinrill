@@ -11,6 +11,7 @@ internal data class SubmittedTransaction(
     val previousFamily: String?,
     val action: FamilyAction,
     val lastValidBlockHeight: Long,
+    val paymentRequestId: String? = null,
 ) {
     fun belongsInActivity(activeFamily: String?): Boolean =
         activeFamily == family || (action == FamilyAction.Create && activeFamily == previousFamily)
@@ -23,6 +24,7 @@ internal class SubmittedTransactions(private val preferences: SharedPreferences)
             .put("previousFamily", transaction.previousFamily)
             .put("action", transaction.action.name)
             .put("lastValidBlockHeight", transaction.lastValidBlockHeight)
+            .put("paymentRequestId", transaction.paymentRequestId)
         preferences.edit().putString(key(transaction), data.toString()).apply()
     }
 
@@ -36,6 +38,7 @@ internal class SubmittedTransactions(private val preferences: SharedPreferences)
                     key.removePrefix(prefix), wallet, data.getString("family"),
                     data.optString("previousFamily").takeIf { it.isNotEmpty() },
                     FamilyAction.valueOf(data.getString("action")), data.getLong("lastValidBlockHeight"),
+                    data.optString("paymentRequestId").takeIf(String::isNotBlank),
                 )
             }.getOrNull()
         }.sortedByDescending(SubmittedTransaction::lastValidBlockHeight)

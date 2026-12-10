@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { address } from '@solana/kit'
+import { address, getBase58Decoder } from '@solana/kit'
 import { AccountLayout, AccountState, NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
 import { PublicKey, SystemProgram } from '@solana/web3.js'
 import * as squads from '@sqds/multisig'
@@ -201,6 +203,46 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.equal(released.debt, '0')
     assert.ok(account(credit).lamports >= solBeforeFullRelease + remaining - 2n)
     assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
+  })
+
+  await t.test('borrowed USDC remaining in Spending covers a signed request beyond a member’s allowance', async (caseTest) => {
+    const folder = await mkdtemp(join(tmpdir(), 'kinrill-credit-approval-'))
+    const previousDatabase = process.env.KINRILL_APPROVAL_DB
+    process.env.KINRILL_APPROVAL_DB = join(folder, 'requests.sqlite')
+    caseTest.after(async () => {
+      if (previousDatabase === undefined) delete process.env.KINRILL_APPROVAL_DB
+      else process.env.KINRILL_APPROVAL_DB = previousDatabase
+      await rm(folder, { recursive: true, force: true })
+    })
+
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const requester = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)).toBase58()
+    const recipient = merchant.toBase58()
+    const limitAmount = '1000'
+    const paymentAmount = '10000'
+    await prepareFamilyAction({ ...action, kind: 'limit', member: requester, recipients: [recipient], period: 'Month', amount: limitAmount })
+    sim.adoptSimulation()
+    index += 1
+
+    const terms = { family: action.family, requester, recipient, amount: paymentAmount,
+      expires: String(Math.floor(Date.now() / 1000) + 3600), nonce: randomUUID() }
+    const message = ['Kinrill payment approval v1', 'solana:devnet', ...Object.values(terms)].join('\n')
+    const signature = getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey))
+    const payment = { ...action, kind: 'directPay', recipient, amount: paymentAmount, approval: { ...terms, signature } }
+    const spendingBefore = tokens(getUsdcAccount(spending))
+    const receivedBefore = tokens(getUsdcAccount(merchant))
+    await assert.rejects(prepareFamilyAction({ ...payment, amount: '10001' }), /differs from the signed approval request/)
+    const proposed = await prepareFamilyAction(payment)
+    assert.deepEqual(await prepareFamilyAction(payment), proposed)
+    assert.equal(proposed.proposalIndex, String(++index))
+    sim.adoptSimulation()
+    assert.equal(tokens(getUsdcAccount(merchant)), receivedBefore)
+    await prepareFamilyAction({ ...action, kind: 'execute', index: proposed.proposalIndex })
+    sim.adoptSimulation()
+    assert.equal(tokens(getUsdcAccount(spending)), spendingBefore - BigInt(paymentAmount))
+    assert.equal(tokens(getUsdcAccount(merchant)), receivedBefore + BigInt(paymentAmount))
+    const updated = await getFamily(action.family)
+    assert.equal(updated.limits.find((limit) => limit.member === requester).remaining, BigInt(limitAmount))
   })
 
   if (walletFixturePath) {

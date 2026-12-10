@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
                     onClearIncoming = model::clearIncoming,
                     onRequestApproval = { model.requestApproval(this, it) },
                     onDismissApprovals = model::dismissApprovals,
+                    onClearIncomingPaymentRequest = model::clearIncomingPaymentRequest,
+                    onRemovePaymentRequest = model::removePaymentRequest,
                     onAlerts = ::setAlerts,
                 )
                 SeekerConnectDialogs(model.dialogs)
