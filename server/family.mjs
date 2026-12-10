@@ -2,8 +2,9 @@ import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction 
 import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from '@solana/spl-token'
 import { getTransactionPda } from '@sqds/multisig'
 import { loadActivity } from './chain/activity.ts'
+import { loadMonthlySpending } from './chain/budget.ts'
 import {
-  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getVault, payWithAllowance,
+  addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getVault, loadSquad, payWithAllowance,
   proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
 import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
@@ -33,6 +34,12 @@ export function getFamily(address) {
 
 export async function getActivity(address) {
   return { activity: await loadActivity(key(address)) }
+}
+
+export async function getMonthlySpending(address) {
+  const multisig = key(address)
+  await loadSquad(multisig)
+  return loadMonthlySpending(multisig)
 }
 
 export async function getEarnings(address) {

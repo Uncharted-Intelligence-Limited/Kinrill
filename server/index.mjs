@@ -42,14 +42,15 @@ createServer(async (request, response) => {
       return json(response, 503, { message: 'SOL price history is temporarily unavailable.' })
     }
   }
-  if (['/api/family', '/api/activity', '/api/prepare', '/api/receipt'].includes(path)) {
+  if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt'].includes(path)) {
     try {
-      const { getFamily, getActivity, prepareFamilyAction, getReceipt } = await import('./family.mjs')
+      const { getFamily, getActivity, getMonthlySpending, prepareFamilyAction, getReceipt } = await import('./family.mjs')
       const { verifyDevnet } = await import('./chain/transactions.ts')
       await verifyDevnet()
       const query = new URL(request.url, 'http://localhost').searchParams
       if (path === '/api/family' && request.method === 'GET') return json(response, 200, await getFamily(query.get('address')))
       if (path === '/api/activity' && request.method === 'GET') return json(response, 200, await getActivity(query.get('address')))
+      if (path === '/api/budget' && request.method === 'GET') return json(response, 200, await getMonthlySpending(query.get('address')))
       if (path === '/api/receipt' && request.method === 'GET') {
         return json(response, 200, await getReceipt(query.get('signature'), query.get('lastValidBlockHeight')))
       }

@@ -19,6 +19,9 @@ import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.uncharted.kinrill.data.FamilyVaultApi
 import com.uncharted.kinrill.data.FamilyAlerts
 import com.uncharted.kinrill.data.MarketPrices
+import com.uncharted.kinrill.data.MonthlySpending
+import com.uncharted.kinrill.data.DefaultMonthlyBudget
+import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.SubmittedTransaction
 import com.uncharted.kinrill.data.SubmittedTransactions
 import com.uncharted.kinrill.domain.Devnet
@@ -42,6 +45,7 @@ import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,7 +96,9 @@ data class WalletUiState(
     val approvalToShare: String? = null,
     val paymentApproval: PaymentApproval? = null,
     val alertsEnabled: Boolean = false,
-    val budget: BigInteger = BigInteger.valueOf(300_000_000),
+    val budget: BigInteger = DefaultMonthlyBudget,
+    val monthlySpending: MonthlySpending? = null,
+    val monthlySpendingLoading: Boolean = false,
     val isLoading: Boolean = false,
     val message: String? = null,
     val incoming: FamilyLink? = null,
@@ -103,6 +109,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     val dialogs = SeekerConnectDialogState()
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
     private val api = FamilyVaultApi()
+    private var monthlySpendingRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val checkingSignatures = mutableSetOf<String>()
     private var pendingLink = savedState.get<String>(PendingLinkKey)?.let { raw ->
@@ -122,7 +129,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     )
 
     private val _uiState = MutableStateFlow(WalletUiState(
-        budget = preferences.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000),
+        budget = preferences.monthlyBudget(null),
     ))
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
 
@@ -164,7 +171,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
             it.copy(address = address, accounts = accounts, family = family, spending = null, savings = null,
                 collateral = null, debt = null, review = null, limits = emptyList(), admin = false, market = null,
                 receipts = emptyList(), pendingReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
-                incoming = null, approvalToShare = null, paymentApproval = null,
+                incoming = null, approvalToShare = null, paymentApproval = null, budget = preferences.monthlyBudget(family),
+                monthlySpending = null, monthlySpendingLoading = false,
                 alertsEnabled = family?.let { prefs -> preferences.getBoolean("alerts:$prefs", false) } ?: false,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
         }
@@ -178,7 +186,23 @@ class MainViewModel(application: Application, private val savedState: SavedState
             val snapshot = runCatching { api.prices() }.getOrNull()
             _uiState.update { it.copy(priceSnapshot = snapshot ?: it.priceSnapshot?.copy(stale = true)) }
         }
-        val family = _uiState.value.family ?: return
+        monthlySpendingRequest?.cancel()
+        val state = _uiState.value
+        val family = state.family ?: return
+        _uiState.update { it.copy(monthlySpending = null, monthlySpendingLoading = true) }
+        monthlySpendingRequest = viewModelScope.launch {
+            val spending = try {
+                api.monthlySpending(family)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            _uiState.update {
+                if (it.family != family || it.address != state.address) it
+                else it.copy(monthlySpending = spending, monthlySpendingLoading = false)
+            }
+        }
         viewModelScope.launch {
             runCatching { api.family(family) }.onSuccess { data ->
                 _uiState.update {
@@ -467,7 +491,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (it.address != wallet) it else it.copy(family = address, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
                 liquidSol = null, market = null, admin = false, review = null, incoming = null,
-                paymentApproval = null, approvalToShare = null,
+                paymentApproval = null, approvalToShare = null, budget = preferences.monthlyBudget(address),
+                monthlySpending = null, monthlySpendingLoading = false,
                 receipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(),
                 alertsEnabled = preferences.getBoolean("alerts:$address", false))
         }
@@ -477,7 +502,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
     fun saveBudget(rawAmount: String) {
         try {
             val amount = parseAmount(rawAmount, UsdcDecimals)
-            preferences.edit().putString("budget", amount.toString()).apply()
+            val key = _uiState.value.family?.let { "budget:$it" } ?: "budget"
+            preferences.edit().putString(key, amount.toString()).apply()
             _uiState.update { it.copy(budget = amount) }
         } catch (error: IllegalArgumentException) { showError(error) }
     }

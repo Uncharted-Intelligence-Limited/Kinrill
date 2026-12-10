@@ -588,16 +588,32 @@ private fun Home(state: WalletUiState, onConnect: () -> Unit, onOpenCode: () -> 
             TextButton(onClick = onBudget) { Text("Edit budget") }
         }
         Panel {
+            val spent = state.monthlySpending?.spend
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Metric("Spent this month", spent?.let(::usdc) ?: "—", Modifier.weight(1f))
                 Metric("Monthly plan", usdc(state.budget, minDecimals = 0), Modifier.weight(1f))
-                Metric("Reserve coverage", coverage.months?.takeIf { showAmounts }?.let { "$it mo." } ?: "—", Modifier.weight(1f))
             }
-            val progress = ((state.spending?.toDouble() ?: 0.0) / state.budget.toDouble()).toFloat().coerceIn(0f, 1f)
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)))
+            if (spent != null) {
+                val progress = (spent.toDouble() / state.budget.toDouble()).toFloat().coerceIn(0f, 1f)
+                val remaining = state.budget - spent
+                val planColor = if (remaining.signum() < 0) colors.error else colors.primary
+                LinearProgressIndicator(progress = { progress }, color = planColor,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)))
+                Text(
+                    if (remaining.signum() < 0) "${usdc(-remaining)} over the plan"
+                    else "${usdc(remaining)} left in the plan",
+                    style = MaterialTheme.typography.bodyMedium, color = if (remaining.signum() < 0) colors.error else colors.onSurface,
+                )
+                val fundingGap = state.spending?.let { remaining - it }?.takeIf { it.signum() > 0 }
+                if (fundingGap != null) Text("${usdc(fundingGap)} still needed in Spending", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+                Text("Confirmed payments · Calendar month in UTC", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            } else if (state.family != null) {
+                Text(if (state.monthlySpendingLoading) "Checking confirmed payments…" else "Monthly spending is unavailable",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
             Text(
-                if (showAmounts) "${usdc(coverage.spendingGap)} to fund this month’s plan."
-                else if (state.address == null) "Connect a wallet to see how much of the plan is funded."
-                else "Create or join a family to see how much of the plan is funded.",
+                coverage.months?.takeIf { showAmounts }?.let { "Reserve coverage · $it mo." } ?: "Reserve coverage · —",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
             )
             val uri = LocalUriHandler.current

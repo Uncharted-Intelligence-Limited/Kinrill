@@ -7,11 +7,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.math.BigDecimal
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
 data class MarketPrices(val prices: Map<String, BigDecimal>, val asOf: Long?, val stale: Boolean)
+data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 
 class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     suspend fun prices(): MarketPrices {
@@ -57,6 +59,13 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     }
 
     suspend fun earnings(family: String): JSONObject = request("/api/kamino/earnings?family=${encode(family)}")
+
+    suspend fun monthlySpending(family: String): MonthlySpending? {
+        val response = request("/api/budget?address=${encode(family)}")
+        val startsAt = response.optLong("startsAt").takeIf { it > 0 } ?: return null
+        val spend = response.optString("spend").toBigIntegerOrNull()?.takeIf { it.signum() >= 0 } ?: return null
+        return MonthlySpending(startsAt, spend)
+    }
 
     suspend fun family(family: String): JSONObject = request("/api/family?address=${encode(family)}")
 

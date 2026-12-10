@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.kinrill.data.MarketPrices
+import com.uncharted.kinrill.data.MonthlySpending
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyReceipt
@@ -32,6 +33,26 @@ class FamilyVaultScreenTest {
 
     private val state = mutableStateOf(WalletUiState(admin = true, family = "family"))
     private var review: Pair<FamilyAction, Map<String, String>>? = null
+
+    @Test
+    fun householdBudgetUsesConfirmedMonthlySpendAndTheRemainingFundingNeed() {
+        val month = MonthlySpending(1_796_083_200, BigInteger.valueOf(386_500_000))
+        state.value = WalletUiState(admin = true, family = "family", budget = BigInteger.valueOf(1_000_000_000),
+            spending = BigInteger.valueOf(280_000_000), monthlySpending = month)
+        openScreen()
+        compose.onNodeWithText("386.50 USDC").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("613.50 USDC left in the plan").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("333.50 USDC still needed in Spending").performScrollTo().assertIsDisplayed()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(monthlySpending = month.copy(spend = BigInteger.valueOf(1_025_000_000)))
+        }
+        compose.onNodeWithText("25.00 USDC over the plan").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("still needed in Spending", substring = true).assertDoesNotExist()
+
+        compose.runOnIdle { state.value = state.value.copy(monthlySpending = null) }
+        compose.onNodeWithText("Monthly spending is unavailable").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun borrowingRequiresUsablePricesAndPositiveCapacity() {

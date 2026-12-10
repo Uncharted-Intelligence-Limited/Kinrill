@@ -51,6 +51,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         if (!prefs.getBoolean("alerts:$family", false) || !hasPermission()) return Result.success()
         return try {
             val api = FamilyVaultApi()
+            notifyIfBudgetReached(api, family, prefs)
             val positions = api.positions(family)
             val debt = positions.getString("debt").toBigInteger()
             val ltv = positions.optDouble("protocolLtv")
@@ -84,6 +85,20 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
+    private suspend fun notifyIfBudgetReached(api: FamilyVaultApi, family: String, prefs: SharedPreferences) {
+        val monthly = try {
+            api.monthlySpending(family)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val key = "budget-alert:$family"
+        if (monthly.spend < prefs.monthlyBudget(family) || prefs.getLong(key, 0) == monthly.startsAt) return
+        notify(family, "Monthly spending reached the plan", "Open Kinrill to review confirmed payments.", key.hashCode())
+        prefs.edit().putLong(key, monthly.startsAt).apply()
+    }
+
     private suspend fun checkBudget(
         api: FamilyVaultApi, family: String, prefs: SharedPreferences,
         debt: BigInteger, supplied: BigInteger, collateral: BigInteger,
@@ -92,7 +107,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         val quote = api.prices()
         if (quote.stale) return null
         val spending = snapshot.getString("spending").toBigInteger()
-        val budget = prefs.getString("budget", null)?.toBigIntegerOrNull() ?: BigInteger.valueOf(300_000_000)
+        val budget = prefs.monthlyBudget(family)
         val totalUsdc = spending + snapshot.getString("savings").toBigInteger() + snapshot.getString("credit").toBigInteger() + supplied
         val totalSol = snapshot.getString("liquidSol").toBigInteger() + collateral
         val coverage = calculateCoverage(mapOf("USDC" to totalUsdc.toBigDecimal(6), "SOL" to totalSol.toBigDecimal(9)),
@@ -103,7 +118,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
     private fun hasPermission() = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun notify(family: String, title: String, detail: String) {
+    private fun notify(family: String, title: String, detail: String, notificationId: Int = family.hashCode()) {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
         val open = Intent(applicationContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
@@ -114,6 +129,6 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
             .setContentText(detail)
             .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
-        if (hasPermission()) manager.notify(family.hashCode(), alert)
+        if (hasPermission()) manager.notify(notificationId, alert)
     }
 }
