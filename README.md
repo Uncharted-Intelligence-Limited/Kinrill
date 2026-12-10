@@ -28,6 +28,27 @@ node --test server/test/*.test.mjs
 
 The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development.
 
+## Build an installable review APK
+
+Use the HTTPS origin where the reviewer can reach the Kinrill API. The `review` variant uses Android's normal HTTPS trust, has debugging disabled, and uses the local Android debug signing key so the APK is installable for Devnet review. App identity defaults to the API's origin. Set `kinrillIdentity` if the wallet identity files are hosted on a separate HTTPS origin.
+
+```sh
+./gradlew :app:assembleReview -PkinrillApi=https://your-kinrill-api.example
+apksigner verify --print-certs app/build/outputs/apk/review/app-review.apk
+```
+
+Set `KINRILL_APP_CERT_FINGERPRINTS` in the backend environment to the SHA-256 certificate fingerprint of the exact APK. Use colon-separated bytes, with commas between fingerprints when serving more than one signed APK. The identity origin serves `/.well-known/assetlinks.json` and `/wallet-icon.webp`. If the identity uses a separate host, serve those same two paths there.
+
+Build the API image from the repository root and run a single instance with persistent approval storage. Keep the API port behind the HTTPS endpoint. The `.env` file stays on the server and supplies market API credentials at runtime.
+
+```sh
+docker build -t kinrill-api .
+docker run -d --name kinrill-api --env-file .env -e HOST=0.0.0.0 -e PORT=47918 \
+  -p 127.0.0.1:47918:47918 -v kinrill-approvals:/var/lib/kinrill kinrill-api
+```
+
+After HTTPS is configured, check `/health`, `/api/quotes`, and `/.well-known/assetlinks.json` on the public origin. The Digital Asset Links statement should identify `com.uncharted.kinrill` and the certificate fingerprint printed by `apksigner`. Preserve the `kinrill-approvals` volume across updates so an existing payment request retains its original proposal reservation.
+
 ## How Solana Mobile is used
 
 Seeker Connect authorizes the external wallet through Mobile Wallet Adapter. Amounts use integer token units. The application displays the transaction intent, Devnet fee payer and estimated network fee before opening the wallet for signing. The API prepares and simulates transactions with official Squads and Kamino SDKs. User keys remain in their wallet. The API checks the Devnet genesis hash before interacting with the programs.

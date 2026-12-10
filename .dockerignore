@@ -1,0 +1,14 @@
+**
+!server/
+!server/.npmrc
+!server/package.json
+!server/package-lock.json
+!server/*.mjs
+!server/chain/
+!server/chain/*.ts
+!app/
+!app/src/
+!app/src/main/
+!app/src/main/res/
+!app/src/main/res/mipmap-xhdpi/
+!app/src/main/res/mipmap-xhdpi/ic_launcher.webp

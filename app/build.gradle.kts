@@ -1,3 +1,6 @@
+import com.android.build.api.variant.BuildConfigField
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
@@ -5,10 +8,20 @@ plugins {
 
 val kinrillApi = providers.gradleProperty("kinrillApi")
     .orElse(providers.gradleProperty("familyVaultApi"))
-    .orElse("http://10.0.2.2:47918")
 val kinrillIdentity = providers.gradleProperty("kinrillIdentity")
     .orElse(providers.gradleProperty("familyVaultIdentity"))
-    .orElse("https://kinrill.local")
+
+fun endpoint(value: String, property: String, httpsOnly: Boolean): URI {
+    val uri = runCatching { URI(value.trim()) }.getOrNull()
+    val schemes = if (httpsOnly) setOf("https") else setOf("http", "https")
+    require(uri != null && uri.scheme in schemes && uri.host != null && uri.rawUserInfo == null &&
+        uri.rawQuery == null && uri.rawFragment == null) {
+        "$property must be an absolute ${if (httpsOnly) "HTTPS" else "HTTP or HTTPS"} URL without credentials, a query or a fragment."
+    }
+    return uri
+}
+
+fun configString(uri: URI) = "\"${uri.toASCIIString().trimEnd('/')}\""
 
 android {
     namespace = "com.uncharted.kinrill"
@@ -20,8 +33,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "API_URL", "\"${kinrillApi.get()}\"")
-        buildConfigField("String", "IDENTITY_URL", "\"${kinrillIdentity.get()}\"")
+        buildConfigField("String", "API_URL", configString(endpoint(kinrillApi.orElse("http://10.0.2.2:47918").get(), "kinrillApi", false)))
+        buildConfigField("String", "IDENTITY_URL", configString(endpoint(kinrillIdentity.orElse("https://kinrill.local").get(), "kinrillIdentity", true)))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -35,6 +48,11 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("review") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -46,7 +64,23 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("review")) { variant ->
+        val api = kinrillApi.orElse("").map { endpoint(it, "kinrillApi", true) }
+        val identity = kinrillIdentity.map { endpoint(it, "kinrillIdentity", true) }
+            .orElse(api.map { URI(it.scheme, it.authority, null, null, null) })
+        val fields = checkNotNull(variant.buildConfigFields)
+        fields.put("API_URL", api.map { BuildConfigField("String", configString(it), null) })
+        fields.put("IDENTITY_URL", identity.map { BuildConfigField("String", configString(it), null) })
+    }
+}
+
 dependencies {
+    constraints {
+        implementation(libs.androidx.fragment) {
+            because("The Google code scanner brings an older Fragment release that predates the Activity Result API.")
+        }
+    }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

@@ -122,7 +122,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private var boundWallet = false
     private val seekerConnect = SeekerConnect(
         SeekerConnectConfig(
-            identity = DappIdentity(application.getString(R.string.app_name), BuildConfig.IDENTITY_URL, "favicon.ico"),
+            identity = DappIdentity(application.getString(R.string.app_name), BuildConfig.IDENTITY_URL, "wallet-icon.webp"),
             chain = Devnet,
         ),
         MwaSeekerLink(application),
@@ -357,6 +357,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                             if (action == FamilyAction.Redeem || action == FamilyAction.Release) {
                                 add("Requested amount: ${formatAmount(it, decimals)} $token")
                                 add("The amount received depends on the Kamino collateral exchange rate.")
+                            } else if (action == FamilyAction.Supply || action == FamilyAction.Collateralize) {
+                                add("Maximum deposit: ${formatAmount(it, decimals)} $token")
                             } else add("Amount: ${formatAmount(it, decimals)} $token")
                         }
                     }

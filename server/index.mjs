@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
 import { createQuoteService, createSolHistoryService } from './quotes.mjs'
 
 const port = Number(process.env.PORT ?? 47918)
@@ -6,6 +7,16 @@ const host = process.env.HOST ?? '127.0.0.1'
 const coinGecko = { key: process.env.COINGECKO_API_KEY, plan: process.env.COINGECKO_PLAN }
 const getQuotes = createQuoteService(coinGecko)
 const getSolHistory = createSolHistoryService(coinGecko)
+const fingerprints = [...new Set((process.env.KINRILL_APP_CERT_FINGERPRINTS ?? '').split(',')
+  .map((entry) => entry.trim().toUpperCase()).filter(Boolean))]
+if (fingerprints.some((fingerprint) => !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint))) {
+  throw new Error('KINRILL_APP_CERT_FINGERPRINTS must contain colon-separated SHA-256 certificate fingerprints.')
+}
+const walletIcon = await readFile(new URL('../app/src/main/res/mipmap-xhdpi/ic_launcher.webp', import.meta.url))
+if (process.env.KINRILL_APPROVAL_DB || process.env.FAMILYVAULT_APPROVAL_DB) {
+  const { initializeApprovalStorage } = await import('./approval.mjs')
+  initializeApprovalStorage()
+}
 
 async function readJson(request) {
   let body = ''
@@ -23,8 +34,17 @@ function json(response, status, data, cache = 'no-store') {
 
 createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname
-  if (path === '/health' && request.method === 'GET') {
+  if ((path === '/health' || path === '/') && request.method === 'GET') {
     return json(response, 200, { service: 'kinrill', network: 'devnet' })
+  }
+  if (path === '/wallet-icon.webp' && request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=3600' })
+    return response.end(walletIcon)
+  }
+  if (path === '/.well-known/assetlinks.json' && request.method === 'GET' && fingerprints.length) {
+    return json(response, 200, [{ relation: ['delegate_permission/common.handle_all_urls'], target: {
+      namespace: 'android_app', package_name: 'com.uncharted.kinrill', sha256_cert_fingerprints: fingerprints,
+    } }], 'public, max-age=300')
   }
   if (path === '/api/quotes' && request.method === 'GET') {
     try {

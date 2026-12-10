@@ -119,9 +119,12 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   await t.test('deposit and partial and full redemptions reconcile the Savings vault', async () => {
     const deposit = 250_000n
     await execute('supply', deposit)
-    assert.equal(tokens(savingsUsdc), 1_000_000n - deposit)
+    // KLend floors minted shares before converting them back to the liquidity it debits.
+    const deposited = 1_000_000n - tokens(savingsUsdc)
+    assert.ok(deposited >= deposit - 2n && deposited <= deposit, `Unexpected vault debit ${deposited}`)
     const supplied = await positions()
-    assert.ok(BigInt(supplied.supplied) >= deposit - 2n, `Unexpected supplied amount ${supplied.supplied}`)
+    assert.ok(BigInt(supplied.supplied) >= deposited - 1n && BigInt(supplied.supplied) <= deposited,
+      `Unexpected supplied amount ${supplied.supplied} after debiting ${deposited}`)
     assert.equal(supplied.debt, '0')
 
     await execute('redeem', 100_000n)

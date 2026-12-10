@@ -10,11 +10,15 @@ let database
 
 function storage() {
   if (database) return database
-  const path = resolve(process.env.FAMILYVAULT_APPROVAL_DB || 'server/.data/approvals.sqlite')
+  const path = resolve(process.env.KINRILL_APPROVAL_DB || process.env.FAMILYVAULT_APPROVAL_DB || 'server/.data/approvals.sqlite')
   mkdirSync(dirname(path), { recursive: true })
   database = new DatabaseSync(path)
   database.exec('CREATE TABLE IF NOT EXISTS approval (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, transaction_json TEXT NOT NULL)')
   return database
+}
+
+export function initializeApprovalStorage() {
+  storage()
 }
 
 export async function verifyApproval(payload) {

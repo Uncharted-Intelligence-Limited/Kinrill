@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -75,4 +76,30 @@ test('concurrent reviews of a signed request retain a single transaction', async
   assert.equal(refreshed.feePayer, first.feePayer)
   assert.notEqual(refreshed.transaction, first.transaction)
   assert.equal(refreshed.lastValidBlockHeight, 251)
+})
+
+test('a filesystem-backed approval stays tied to its original proposal across process restarts', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'kinrill-approval-restart-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const moduleUrl = new URL('../approval.mjs', import.meta.url).href
+  const source = `
+    import { initializeApprovalStorage, reservePayment } from ${JSON.stringify(moduleUrl)}
+    initializeApprovalStorage()
+    const reserved = await reservePayment({ id: 'persistent-request', expires: Math.floor(Date.now() / 1000) + 3600 }, {
+      wallet: 'administrator', finalizedBlockHeight: async () => 10,
+      build: async () => {
+        if (process.argv[1] === 'reopen') throw new Error('The original reservation was lost.')
+        return { transaction: 'original', proposalIndex: '4', feePayer: 'administrator', lastValidBlockHeight: 100 }
+      },
+      refresh: async () => { throw new Error('The live reservation should be reused.') },
+    })
+    console.log(JSON.stringify(reserved))
+  `
+  const env = { ...process.env, KINRILL_APPROVAL_DB: join(folder, 'approvals.sqlite') }
+  const attempt = (phase) => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source, phase], { env, encoding: 'utf8', timeout: 10_000 })
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  assert.deepEqual(attempt('create'), attempt('reopen'))
 })
