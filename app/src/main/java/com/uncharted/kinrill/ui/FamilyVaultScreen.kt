@@ -124,6 +124,7 @@ fun FamilyVaultScreen(
     var action by rememberSaveable(state.address, state.family) { mutableStateOf<FamilyAction?>(null) }
     var approvalOnly by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var reserveScenario by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
+    var earningsPlan by rememberSaveable(state.address, state.family) { mutableStateOf(false) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var vault by rememberSaveable { mutableStateOf("spending") }
@@ -287,6 +288,7 @@ fun FamilyVaultScreen(
                                 openAction(FamilyAction.ShareYield, amount = formatAmount(available, minimumDecimals = 0).replace(",", ""))
                             }
                         }
+                        if (state.admin) OutlinedButton(onClick = { earningsPlan = true }) { Text("Plan earnings sharing") }
                     }
                     Page.Credit -> {
                         Title("Credit", "SOL-backed USDC borrowing")
@@ -391,6 +393,9 @@ fun FamilyVaultScreen(
     }
 
     if (reserveScenario && state.admin) ReserveScenarioDialog(state) { reserveScenario = false }
+    if (earningsPlan && state.admin) {
+        EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy")) { earningsPlan = false }
+    }
 
     input?.takeUnless { it == Input.Budget && state.family != null && !state.admin }?.let { type ->
         AlertDialog(

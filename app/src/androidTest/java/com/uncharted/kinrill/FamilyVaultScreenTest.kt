@@ -63,6 +63,25 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun earningsPlannerUsesThePositionAndKeepsThePlanOutOfWalletReview() {
+        state.value = state.value.copy(savingsSupplied = BigInteger.valueOf(20_000_000_000L), market = JSONObject().put("supplyApy", 0.05))
+        openScreen()
+        compose.onNodeWithText("Earn", substring = false).performClick()
+        compose.onNodeWithText("Plan earnings sharing").performScrollTo().performClick()
+        compose.onNodeWithText("50.00 USDC").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("600.00 USDC").assertExists()
+        compose.onNodeWithText("400.00 USDC").assertExists()
+        compose.onNodeWithContentDescription("Earnings share").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) {
+            it(25f)
+        }
+        compose.onNodeWithText("20.83 USDC").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("250.00 USDC").assertExists()
+        compose.onNodeWithText("750.00 USDC").assertExists()
+        compose.onNodeWithText("Done").performClick()
+        compose.runOnIdle { assertEquals(null, review) }
+    }
+
+    @Test
     fun memberHomeOffersTheirAllowanceScanAndPaymentRequest() {
         val wallet = "member-a"
         val recipient = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"

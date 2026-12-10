@@ -5,6 +5,7 @@ import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.calculateCoverage
+import com.uncharted.kinrill.domain.estimateEarningsPlan
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.simulateReserve
@@ -72,5 +73,21 @@ class FamilyRulesTest {
         assertNull(missing.projected.netUsd)
         assertNull(missing.projected.months)
         assertEquals(scenario.projected.spendingGap, missing.projected.spendingGap)
+    }
+
+    @Test
+    fun earningsPlanSplitsAnnualYieldAndShowsTheMonthlyAverage() {
+        val principal = parseAmount("20000", 6)
+        val plan = estimateEarningsPlan(principal, "5".toBigDecimal(), 60)
+        assertEquals("1000.00", plan.annualEarnings.toPlainString())
+        assertEquals("600.00", plan.annualShared.toPlainString())
+        assertEquals("400.00", plan.annualRetained.toPlainString())
+        assertEquals("50.00", plan.monthlyShared.toPlainString())
+
+        val allShared = estimateEarningsPlan(principal, "5".toBigDecimal(), 100)
+        val allRetained = estimateEarningsPlan(principal, "5".toBigDecimal(), 0)
+        assertEquals(allShared.annualEarnings, allShared.annualShared)
+        assertEquals(allRetained.annualEarnings, allRetained.annualRetained)
+        assertEquals("83.33", allShared.monthlyShared.toPlainString())
     }
 }
