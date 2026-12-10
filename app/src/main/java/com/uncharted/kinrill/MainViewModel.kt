@@ -310,6 +310,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     index = fields["index"]?.trim()?.toBigInteger(),
                     market = state.market?.optString("market")?.takeIf(String::isNotBlank),
                     threshold = state.approvalThreshold,
+                    withdrawalRate = prepared.optString("withdrawalRate").takeIf { it.length in 1..48 }?.toBigDecimalOrNull(),
                 )
                 val description = buildList {
                     add(action.title)

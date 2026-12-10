@@ -24,7 +24,7 @@ const all = (1n << 64n) - 1n
 const walletFixturePath = process.env.KINRILL_WALLET_REVIEW_FIXTURE
 const walletFixtureColumns = [
   'action', 'wallet', 'family', 'transaction', 'feeLamports', 'minContextSlot', 'lastValidBlockHeight', 'proposalIndex',
-  'amount', 'vault', 'index', 'market', 'member', 'recipient', 'recipients', 'period', 'activeAllowance',
+  'amount', 'vault', 'index', 'market', 'member', 'recipient', 'recipients', 'period', 'activeAllowance', 'withdrawalRate',
 ]
 
 function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), lamports) {
@@ -93,6 +93,11 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
   async function prepareReview(fields, activeAllowance) {
     const input = { ...action, ...fields }
     const prepared = await prepareFamilyAction(input)
+    if (['redeem', 'release'].includes(input.operation) && input.amount !== String(all)) {
+      assert.ok(Number(prepared.withdrawalRate) > 0, 'A partial withdrawal needs a collateral exchange rate for review.')
+    } else {
+      assert.equal(prepared.withdrawalRate, undefined)
+    }
     if (walletFixturePath) {
       const reviewAction = input.operation ?? input.kind
       walletReviews.push({ ...prepared, ...input, action: reviewAction, market: input.operation ? initial.market : undefined, activeAllowance })

@@ -110,5 +110,9 @@ export async function buildKaminoAction(family, operation, rawAmount) {
       keys: (instruction.accounts ?? []).map(({ address, role }) => ({ address, role })),
     }
   })
-  return { market: MARKET, operation, amount: amount.toString(), owner: vaultAddress, instructions }
+  const partialWithdrawal = amount !== MAX_U64 && (operation === 'redeem' || operation === 'release')
+  const withdrawalRate = partialWithdrawal
+    ? payload.reserve.getEstimatedCollateralExchangeRate(instant, market.state.referralFeeBps).toFixed()
+    : undefined
+  return { market: MARKET, operation, amount: amount.toString(), owner: vaultAddress, instructions, withdrawalRate }
 }

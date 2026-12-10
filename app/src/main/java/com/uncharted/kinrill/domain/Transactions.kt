@@ -1,5 +1,6 @@
 package com.uncharted.kinrill.domain
 
+import java.math.BigDecimal
 import java.math.BigInteger
 
 enum class FamilyAction(val code: String, val title: String) {
@@ -50,6 +51,7 @@ data class TransactionIntent(
     val index: BigInteger? = null,
     val market: String? = null,
     val threshold: Int = 1,
+    val withdrawalRate: BigDecimal? = null,
 )
 data class FamilyReceipt(
     val signature: String,

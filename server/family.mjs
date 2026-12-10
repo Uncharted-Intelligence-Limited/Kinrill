@@ -97,6 +97,7 @@ export async function prepareFamilyAction(action) {
   }
   let plan
   let proposalIndex
+  let withdrawalRate
   switch (action.kind) {
     case 'fund': {
       if (!vaultNames.includes(action.vault)) throw new Error('Unknown vault.')
@@ -181,6 +182,7 @@ export async function prepareFamilyAction(action) {
       }
       const built = await buildKaminoAction(multisig.toBase58(), action.operation, amount.toString())
       if (!owner.equals(key(built.owner))) throw new Error('Kamino vault owner mismatch.')
+      withdrawalRate = built.withdrawalRate
       instructions.push(...built.instructions.map(({ program, data, keys }) => new TransactionInstruction({
         programId: key(program), data: Buffer.from(data, 'base64'),
         keys: keys.map(({ address, role }) => ({ pubkey: key(address), isWritable: !!(role & 1), isSigner: !!(role & 2) })),
@@ -194,7 +196,7 @@ export async function prepareFamilyAction(action) {
     default: throw new Error('Unknown Kinrill action.')
   }
   if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
-  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex }
+  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, withdrawalRate }
 }
 
 async function prepareAllowancePayment(action, payer, multisig) {

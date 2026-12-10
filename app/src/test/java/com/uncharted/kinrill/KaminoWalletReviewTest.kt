@@ -43,10 +43,10 @@ class KaminoWalletReviewTest {
     }
 
     @Test
-    fun rejectsChangedTransferAmountsPaymentRecipientsAndFullWithdrawalSelections() = runBlocking {
+    fun rejectsChangedTransferAmountsPaymentRecipientsAndWithdrawalSelections() = runBlocking {
         reviews.filter { it.intent.amount != null }.forEach { reviewed ->
-            val withdraw = reviewed.action in setOf(FamilyAction.Redeem, FamilyAction.Release)
-            val differentAmount = if (withdraw && reviewed.intent.amount != MaxTokenAmount) MaxTokenAmount else BigInteger.ONE
+            val differentAmount = if (reviewed.intent.amount == MaxTokenAmount) BigInteger.ONE
+            else requireNotNull(reviewed.intent.amount) + BigInteger.valueOf(100)
             val changed = reviewed.copy(intent = reviewed.intent.copy(amount = differentAmount))
             assertTrue("Accepted a different ${reviewed.action} amount",
                 runCatching { verifyWalletTransaction(wire(reviewed), changed) }.isFailure)
@@ -57,6 +57,25 @@ class KaminoWalletReviewTest {
             runCatching { verifyWalletTransaction(wire(payment), changed) }.isFailure)
     }
 
+    @Test
+    fun requiresTheQuotedRateAndBindsPartialWithdrawalsToTheirRequestedAmount() = runBlocking {
+        val withdrawals = reviews.filter { it.action in setOf(FamilyAction.Redeem, FamilyAction.Release) && it.intent.amount != MaxTokenAmount }
+        assertEquals(2, withdrawals.size)
+        withdrawals.forEach { reviewed ->
+            val intent = reviewed.intent
+            val rate = requireNotNull(intent.withdrawalRate)
+            listOf(
+                intent.copy(withdrawalRate = null),
+                intent.copy(withdrawalRate = rate.negate()),
+                intent.copy(withdrawalRate = rate.movePointRight(1)),
+                intent.copy(amount = MaxTokenAmount),
+            ).forEach { altered ->
+                assertTrue("Accepted incorrect ${reviewed.action} terms",
+                    runCatching { verifyWalletTransaction(wire(reviewed), reviewed.copy(intent = altered)) }.isFailure)
+            }
+        }
+    }
+
     private fun review(fields: Map<String, String>): TransactionReview {
         fun value(key: String) = fields.getValue(key).takeUnless { it == "-" }
         val action = FamilyAction.entries.single { it.name.equals(fields.getValue("action"), ignoreCase = true) }
@@ -65,6 +84,7 @@ class KaminoWalletReviewTest {
             market = value("market"), member = value("member"), recipient = value("recipient"),
             recipients = value("recipients")?.split(',')?.toSet().orEmpty(), period = value("period")?.let(SpendingPeriod::valueOf),
             activeAllowances = setOfNotNull(value("activeAllowance")),
+            withdrawalRate = value("withdrawalRate")?.toBigDecimal(),
         )
         return TransactionReview(action, fields.getValue("wallet"), fields.getValue("family"), fields.getValue("transaction"),
             fields.getValue("feeLamports").toBigInteger(), action.title, fields.getValue("minContextSlot").toInt(),

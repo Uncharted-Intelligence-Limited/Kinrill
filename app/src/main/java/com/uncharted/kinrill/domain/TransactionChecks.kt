@@ -3,6 +3,8 @@ package com.uncharted.kinrill.domain
 import com.solana.publickey.ProgramDerivedAddress
 import com.solana.publickey.SolanaPublicKey
 import java.math.BigInteger
+import java.math.MathContext
+import java.math.RoundingMode
 import java.security.MessageDigest
 
 private const val SystemProgram = "11111111111111111111111111111111"
@@ -18,6 +20,7 @@ private val vaultSeed = "vault".encodeToByteArray()
 private val squadsSeed = "multisig".encodeToByteArray()
 private val transactionSeed = "transaction".encodeToByteArray()
 private val proposalSeed = "proposal".encodeToByteArray()
+private val kaminoDecimalContext = MathContext(20, RoundingMode.HALF_UP)
 
 suspend fun verifyWalletTransaction(bytes: ByteArray, review: TransactionReview) {
     val tx = decodeWalletTransaction(bytes, permitLookups = review.action == FamilyAction.Execute)
@@ -267,11 +270,19 @@ private suspend fun verifyKaminoAction(instructions: List<WireInstruction>, revi
     }
     val data = operation.anchor(KaminoProgram, instructionName)
     val amount = data.u64()
-    // Partial redemptions are encoded in collateral-share units by the lending SDK.
-    val converted = (action == FamilyAction.Redeem || action == FamilyAction.Release) && review.intent.amount != MaxTokenAmount
-    require(if (converted) amount.signum() > 0 && amount < MaxTokenAmount else amount == review.intent.amount) {
-        "The Kamino action amount does not match."
-    }
+    val requested = requireNotNull(review.intent.amount)
+    val isPartialWithdrawal = (action == FamilyAction.Redeem || action == FamilyAction.Release) && requested != MaxTokenAmount
+    val expected = if (isPartialWithdrawal) {
+        val rate = review.intent.withdrawalRate
+        require(rate != null && rate.signum() > 0 && rate.scale() in 0..48 && rate.precision() <= kaminoDecimalContext.precision) {
+            "The Kamino withdrawal quote is unavailable. Prepare the withdrawal again."
+        }
+        // KLend's SDK multiplies at Decimal's default precision, then rounds shares up.
+        requested.toBigDecimal().multiply(rate, kaminoDecimalContext).setScale(0, RoundingMode.CEILING).toBigIntegerExact().also {
+            require(it.signum() > 0 && it < MaxTokenAmount) { "The partial withdrawal is outside the supported range." }
+        }
+    } else requested
+    require(amount == expected) { "The Kamino action amount does not match." }
     data.requireEnd()
     actions.filterNot { it === operation }.forEach { verifyKaminoSetup(it, owner, market, obligation) }
 }

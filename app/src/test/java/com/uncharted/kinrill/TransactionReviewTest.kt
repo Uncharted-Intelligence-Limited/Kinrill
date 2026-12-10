@@ -91,8 +91,9 @@ class TransactionReviewTest {
             FamilyAction.Pay -> TransactionIntent(amount = amount, recipient = member, activeAllowances = setOf(limit))
             FamilyAction.DirectPay -> TransactionIntent(amount = amount, recipient = recipient)
             FamilyAction.ShareYield -> TransactionIntent(amount = amount)
-            FamilyAction.Supply, FamilyAction.Collateralize, FamilyAction.Redeem, FamilyAction.Borrow, FamilyAction.Repay ->
+            FamilyAction.Supply, FamilyAction.Collateralize, FamilyAction.Borrow, FamilyAction.Repay ->
                 TransactionIntent(amount = amount, market = market)
+            FamilyAction.Redeem -> TransactionIntent(amount = amount, market = market, withdrawalRate = "0.99901".toBigDecimal())
             FamilyAction.Release -> TransactionIntent(amount = MaxTokenAmount, market = market)
             FamilyAction.Limit -> TransactionIntent(amount = amount, member = member, period = SpendingPeriod.Month,
                 recipients = setOf(recipient), allowance = limit.takeIf { name == "ReplaceLimit" })
