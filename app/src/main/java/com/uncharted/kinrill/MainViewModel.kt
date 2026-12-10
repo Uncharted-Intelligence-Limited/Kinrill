@@ -554,7 +554,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val review = TransactionReview(action, wallet, destinationFamily, prepared.getString("transaction"),
                     prepared.getString("feeLamports").toBigInteger(), description, prepared.getInt("minContextSlot"),
                     prepared.optString("proposalIndex").takeIf { it.isNotBlank() }, prepared.getLong("lastValidBlockHeight"), intent,
-                    paymentRequestId = paymentRequest?.id)
+                    paymentRequestId = paymentRequest?.id,
+                    feePayerLamportChange = prepared.optString("feePayerLamportChange").toBigIntegerOrNull())
                 verifyWalletTransaction(Base64.decode(review.transactionBase64, Base64.DEFAULT), review)
                 _uiState.update {
                     if (it.address != wallet || it.family != state.family) it

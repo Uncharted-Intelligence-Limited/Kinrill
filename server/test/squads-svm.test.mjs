@@ -334,10 +334,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.equal(options.sigVerify, false)
       assert.ok(unsigned.signatures.every((signature) => signature.every((byte) => byte === 0)))
       const result = runtime.simulateTransaction(transactionDecoder.decode(unsigned.serialize()))
-      return { value: {
-        err: result instanceof FailedTransactionMetadata ? String(result.err()) : null,
-        logs: result.meta().logs(),
-      } }
+      const logs = result.meta().logs()
+      if (result instanceof FailedTransactionMetadata) return { value: { err: String(result.err()), logs } }
+      const keys = unsigned.message.staticAccountKeys
+      const preBalances = keys.map((key) => Number(runtime.getAccount(address(key.toBase58())).lamports ?? 0n))
+      const postBalances = keys.map((key, index) => Number(post(result, key)?.lamports ?? preBalances[index]))
+      return { value: { err: null, logs, preBalances, postBalances } }
     })
     const request = { kind: 'pay', family: family.toBase58(), wallet: member.toBase58(), recipient: merchant.toBase58() }
     const prepared = await prepareFamilyAction({ ...request, amount: '200000' })
@@ -345,6 +347,10 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     assert.ok(transaction.signatures.every((signature) => signature.every((byte) => byte === 0)))
     assert.equal(prepared.remainingAfter, '300000')
     const paid = succeeds(runtime.simulateTransaction(transactionDecoder.decode(transaction.serialize())))
+    const tokenAccountRent = post(paid, merchantToken).lamports
+    assert.equal(prepared.feeLamports, '5000')
+    assert.equal(tokenAccountRent, runtime.minimumBalanceForRentExemption(BigInt(AccountLayout.span)))
+    assert.equal(prepared.feePayerLamportChange, String(-5_000n - tokenAccountRent))
     const keys = transaction.message.staticAccountKeys
     const parsed = {
       transaction: { message: { accountKeys: keys.map((pubkey) => ({ pubkey })),

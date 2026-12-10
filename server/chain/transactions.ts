@@ -60,9 +60,21 @@ async function simulatePreparedTransaction(
     transaction: Buffer.from(transaction.serialize()).toString('base64'),
     feePayer: transaction.message.staticAccountKeys[0].toBase58(),
     feeLamports: String(fee.value),
+    feePayerLamportChange: simulatedPayerLamportChange(simulation.value),
     blockhash: transaction.message.recentBlockhash,
     lastValidBlockHeight,
     minContextSlot,
     cluster: 'solana:devnet',
   }
+}
+
+function simulatedPayerLamportChange(simulation: object): string | undefined {
+  // Newer Devnet nodes report both balances for the same simulation. The payer is account zero.
+  if (!('preBalances' in simulation) || !Array.isArray(simulation.preBalances) ||
+      !('postBalances' in simulation) || !Array.isArray(simulation.postBalances) ||
+      simulation.preBalances.length !== simulation.postBalances.length) return undefined
+  const [before] = simulation.preBalances
+  const [after] = simulation.postBalances
+  if (!Number.isSafeInteger(before) || !Number.isSafeInteger(after) || before < 0 || after < 0) return undefined
+  return (BigInt(after) - BigInt(before)).toString()
 }

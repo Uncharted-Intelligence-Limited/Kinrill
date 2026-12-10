@@ -42,6 +42,7 @@ data class TransactionReview(
     val lastValidBlockHeight: Long,
     val intent: TransactionIntent = TransactionIntent(),
     val paymentRequestId: String? = null,
+    val feePayerLamportChange: BigInteger? = null,
 )
 
 data class AllowancePaymentFailure(val recipient: String, val amount: String, val message: String)

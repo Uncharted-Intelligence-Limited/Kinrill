@@ -45,6 +45,7 @@ import com.uncharted.kinrill.domain.SolHistory
 import com.uncharted.kinrill.domain.SolPriceSample
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
+import com.uncharted.kinrill.domain.TransactionReview
 import com.uncharted.kinrill.ui.FamilyVaultScreen
 import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
@@ -72,6 +73,25 @@ class FamilyVaultScreenTest {
     private var nextRequestPhase = PaymentRequestPhase.Waiting
     private var sharedRequest: String? = null
     private var inboxActions = 0
+
+    @Test
+    fun transactionReviewShowsTheSimulatedWalletChangeSeparatelyFromTheNetworkFee() {
+        val payment = TransactionReview(FamilyAction.Pay, "member", "family", "", 5_000.toBigInteger(),
+            "Pay 1.00 USDC", 0, null, 1, feePayerLamportChange = (-2_044_280).toBigInteger())
+        state.value = WalletUiState(address = "member", family = "family", review = payment)
+        openScreen()
+
+        compose.onNodeWithText("Network fee 0.000005 SOL").assertIsDisplayed()
+        compose.onNodeWithText("Estimated wallet debit 0.00204428 SOL").assertIsDisplayed()
+        compose.onNodeWithText("Sign with wallet").assertIsEnabled()
+
+        compose.runOnIdle { state.value = state.value.copy(review = payment.copy(feePayerLamportChange = 2_034_280.toBigInteger())) }
+        compose.onNodeWithText("Estimated wallet credit 0.00203428 SOL").assertIsDisplayed()
+
+        compose.runOnIdle { state.value = state.value.copy(review = payment.copy(feePayerLamportChange = null)) }
+        compose.onNodeWithText("Account rent and program fees may also apply.").assertIsDisplayed()
+        compose.onNodeWithText("Sign with wallet").assertIsEnabled()
+    }
 
     @Test
     fun administratorCanReviewAnExactDepositForTheAllowanceShortfall() {

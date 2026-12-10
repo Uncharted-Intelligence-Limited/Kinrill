@@ -814,7 +814,19 @@ fun FamilyVaultScreen(
                     Text("Solana Devnet · simulation passed", color = colors.primary)
                     Text("Family ${review.family}", style = MaterialTheme.typography.bodySmall)
                     Text("Fee payer ${review.wallet}", style = MaterialTheme.typography.bodySmall)
-                    Text("Network fee ${formatAmount(review.fee, 9, 0)} SOL. Account rent and program fees may also apply.", style = MaterialTheme.typography.bodySmall)
+                    Text("Network fee ${formatAmount(review.fee, SolDecimals, 0)} SOL", style = MaterialTheme.typography.bodySmall)
+                    val payerChange = review.feePayerLamportChange
+                    if (payerChange == null) Text("Account rent and program fees may also apply.", style = MaterialTheme.typography.bodySmall)
+                    else if (payerChange != -review.fee) {
+                        val amount = formatAmount(payerChange.abs(), SolDecimals, 0)
+                        val changeLabel = when (payerChange.signum()) {
+                            -1 -> "Estimated wallet debit $amount SOL"
+                            1 -> "Estimated wallet credit $amount SOL"
+                            else -> "Estimated wallet SOL change 0 SOL"
+                        }
+                        Text(changeLabel, style = MaterialTheme.typography.labelLarge)
+                        Text("Includes the SOL transfers, fees and account rent in this simulation.", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (review.proposalIndex != null) Text("The approved proposal will have a separate execution review.")
                 }
             },
