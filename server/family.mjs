@@ -1,13 +1,13 @@
 import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction } from '@solana/web3.js'
 import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, NATIVE_MINT } from '@solana/spl-token'
-import { getTransactionPda } from '@sqds/multisig'
 import { loadActivity } from './chain/activity.ts'
 import { loadMonthlySpending } from './chain/budget.ts'
 import {
   addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, createFamily, declineProposal, fundVault, fundVaultWithSol, getUsdcAccount, getVault, loadSquad, payWithAllowance,
-  proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, revokeLimit, usdcTransfer, executeVaultAction, paymentRequestMemo,
+  proposeVaultAction, readFamily, readLimits, readWalletFunds, removeAdministrator, requireAdministrator, requireUnsubmittedPaymentReservation,
+  revokeLimit, usdcTransfer, executeVaultAction, paymentRequestMemo,
 } from './chain/squads.ts'
-import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
+import { connection, prepareTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
 
 const MAX_U64 = (1n << 64n) - 1n
@@ -111,16 +111,16 @@ async function prepareAction(action, trackedRequestId) {
     if (request.family !== action.family || request.recipient !== action.recipient || request.amount !== action.amount) {
       throw new Error('The payment differs from the signed approval request.')
     }
+    requireAdministrator(await loadSquad(multisig), payer)
+    const build = (track) => prepareAction({ ...action, approval: undefined }, track ? request.id : undefined)
     return reservePayment(request, {
       wallet: action.wallet,
-      build: () => prepareAction({ ...action, approval: undefined }, action.trackApproval === true ? request.id : undefined),
-      finalizedBlockHeight: () => connection.getBlockHeight('finalized'),
-      refresh: async (previous) => {
-        const [proposalTransaction] = getTransactionPda({ multisigPda: multisig, index: units(previous.proposalIndex) })
-        if (await connection.getAccountInfo(proposalTransaction, 'confirmed')) {
-          throw new Error(`Squads proposal #${previous.proposalIndex} already exists. Check the family’s proposals before requesting another payment.`)
-        }
-        return refreshUnsignedTransaction(previous)
+      build: () => build(action.trackApproval === true),
+      finalizedLifetime: () => connection.getEpochInfo('finalized'),
+      renew: async (previous, slot) => {
+        const tracked = previous.trackedRequestId === request.id
+        await requireUnsubmittedPaymentReservation(multisig, units(previous.proposalIndex), tracked ? request.id : undefined, slot)
+        return build(tracked || action.trackApproval === true)
       },
     })
   }

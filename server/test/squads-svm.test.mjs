@@ -307,16 +307,27 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
   })
 
   await t.test('the payment endpoint returns unsigned valid payments and surfaces actual Squads simulation errors', async (caseTest) => {
+    const runtime = new LiteSVM().withSigverify(false)
+    runtime.addProgram(address(program.toBase58()), binary)
+    runtime.setClock(new Clock(0n, 0n, 0n, 0n, BigInt(now)))
     seedFamily(runtime)
     stubChainView(caseTest, runtime)
     const limitDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.spendingLimitDiscriminator))
     const accounts = [limit]
     caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
       config.filters[0].memcmp.bytes === limitDiscriminator ? accounts.map((pubkey) => ({ pubkey, account: accountInfo(runtime, pubkey) })) : [])
-    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) => accountInfo(runtime, key)))
+    let finalizedHeight = 1
+    const finalizedSlot = () => finalizedHeight + 20
+    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys, config) => {
+      if (typeof config === 'object' && config.minContextSlot !== undefined) {
+        assert.deepEqual(config, { commitment: 'finalized', minContextSlot: finalizedSlot() })
+      }
+      return keys.map((key) => accountInfo(runtime, key))
+    })
     caseTest.mock.method(connection, 'getGenesisHash', async () => 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG')
+    let blockhashValidityHeight = 100
     caseTest.mock.method(connection, 'getLatestBlockhashAndContext', async () => ({
-      context: { slot: 0 }, value: { blockhash: runtime.latestBlockhash(), lastValidBlockHeight: 100 },
+      context: { slot: 0 }, value: { blockhash: runtime.latestBlockhash(), lastValidBlockHeight: blockhashValidityHeight },
     }))
     caseTest.mock.method(connection, 'getFeeForMessage', async () => ({ value: 5000 }))
     const rpcSimulate = caseTest.mock.method(connection, 'simulateTransaction', async (unsigned, options) => {
@@ -324,7 +335,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.ok(unsigned.signatures.every((signature) => signature.every((byte) => byte === 0)))
       const result = runtime.simulateTransaction(transactionDecoder.decode(unsigned.serialize()))
       return { value: {
-        err: result instanceof FailedTransactionMetadata ? result.err() : null,
+        err: result instanceof FailedTransactionMetadata ? String(result.err()) : null,
         logs: result.meta().logs(),
       } }
     })
@@ -409,7 +420,10 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
         else process.env.KINRILL_APPROVAL_DB = previousDatabase
         await rm(folder, { recursive: true, force: true })
       })
-      requestTest.mock.method(connection, 'getBlockHeight', async () => 1)
+      requestTest.mock.method(connection, 'getEpochInfo', async (commitment) => {
+        assert.equal(commitment, 'finalized')
+        return { blockHeight: finalizedHeight, absoluteSlot: finalizedSlot() }
+      })
       const { privateKey, publicKey } = generateKeyPairSync('ed25519')
       const holder = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
       const inboxKeys = generateKeyPairSync('ed25519')
@@ -440,6 +454,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const first = signedRequest('Kinrill payment approval v3')
       const second = signedRequest()
       const legacy = signedRequest('Kinrill payment approval v1')
+      const unproven = signedRequest()
       const inboxAccess = signedInbox(inboxAdmin, inboxKeys.privateKey)
       const published = await publishApproval(first)
       assert.deepEqual(await publishApproval(first), published)
@@ -454,6 +469,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
       const older = await prepareFamilyAction({ ...payment, approval: legacy })
+      await prepareFamilyAction({ ...payment, approval: unproven, trackApproval: true })
       assert.deepEqual(findPaymentReceipt(proposed.trackedRequestId, request.family), {
         requester: request.requester, recipient: request.recipient, amount: request.amount, proposalIndex: proposed.proposalIndex,
       })
@@ -463,19 +479,35 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.notEqual(proposed.trackedRequestId, competing.trackedRequestId)
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
       assert.equal((await readApprovalInbox(inboxAccess)).requests.length, 1)
-      const index = BigInt(proposed.proposalIndex)
+      const takeover = { ...payment, wallet: other.toBase58(), approval: first }
+      finalizedHeight = 100
+      await assert.rejects(prepareFamilyAction(takeover), /already prepared/)
+      finalizedHeight = 101
+      blockhashValidityHeight = 200
+      runtime.expireBlockhash()
+      const handedOff = await prepareFamilyAction(takeover)
+      assert.equal(handedOff.feePayer, other.toBase58())
+      assert.equal(handedOff.proposalIndex, proposed.proposalIndex)
+      assert.equal(handedOff.trackedRequestId, proposed.trackedRequestId)
+      assert.notEqual(handedOff.blockhash, proposed.blockhash)
+      assert.equal(handedOff.lastValidBlockHeight, 200)
+      await assert.rejects(prepareFamilyAction({ ...payment, approval: first }), /already prepared/)
+      const index = BigInt(handedOff.proposalIndex)
       const [transactionAddress] = squads.getTransactionPda({ multisigPda: family, index })
       const [proposalAddress] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
-      const transaction = VersionedTransaction.deserialize(Buffer.from(proposed.transaction, 'base64'))
-      const plan = TransactionMessage.decompile(transaction.message)
-      const created = succeeds(simulate(runtime, owner, plan.instructions))
+      const unsigned = (prepared) => transactionDecoder.decode(Buffer.from(prepared.transaction, 'base64'))
+      assert.ok(runtime.simulateTransaction(unsigned(proposed)) instanceof FailedTransactionMetadata)
+      const created = succeeds(runtime.simulateTransaction(unsigned(handedOff)))
       persistFixtureState(runtime, created, family, transactionAddress, proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'voting', proposal: proposalAddress.toBase58() })
       assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [])
       assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
       await assert.rejects(approvalStatus({ ...first, amount: '600001' }), /signature could not be verified/)
-      const vote = await approveProposal(other, family, index)
-      persistFixtureState(runtime, succeeds(simulate(runtime, other, vote.instructions)), proposalAddress)
+      const renewedCompeting = await prepareFamilyAction({ ...payment, approval: second })
+      assert.equal(renewedCompeting.proposalIndex, String(index + 1n))
+      assert.equal(renewedCompeting.trackedRequestId, competing.trackedRequestId)
+      const vote = await approveProposal(owner, family, index)
+      persistFixtureState(runtime, succeeds(simulate(runtime, owner, vote.instructions)), proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'approved', proposal: proposalAddress.toBase58() })
       const execution = await executeVaultAction(owner, family, index, async () => {})
       const result = succeeds(simulate(runtime, owner, execution.instructions))
@@ -485,8 +517,11 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const expected = { status: 'paid', proposal: proposalAddress.toBase58() }
       assert.deepEqual(await approvalStatus(first), expected)
       putAccount(runtime, proposalAddress, program, Buffer.alloc(0), 0n)
+      putAccount(runtime, transactionAddress, program, Buffer.alloc(0), 0n)
       assert.deepEqual(await approvalStatus(first), expected)
-      assert.deepEqual(await approvalStatus(second), { status: 'unavailable' })
+      await assert.rejects(prepareFamilyAction({ ...takeover, approval: unproven }), /Could not rule out an earlier payment/)
+      await assert.rejects(prepareFamilyAction(takeover), /recorded proposal outcome/)
+      assert.deepEqual(await approvalStatus(second), { status: 'waiting' })
     })
   })
 })

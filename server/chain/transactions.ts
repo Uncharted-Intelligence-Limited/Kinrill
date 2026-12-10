@@ -32,27 +32,10 @@ export async function prepareTransaction(plan: TransactionPlan) {
   return simulatePreparedTransaction(new VersionedTransaction(message), context.slot, value.lastValidBlockHeight, plan.signers)
 }
 
-export type PreparedTransaction = Awaited<ReturnType<typeof prepareTransaction>>
-
 export class TransactionSimulationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'TransactionSimulationError'
-  }
-}
-
-export async function refreshUnsignedTransaction<T extends PreparedTransaction>(previous: T): Promise<T> {
-  await verifyDevnet()
-  const transaction = VersionedTransaction.deserialize(Buffer.from(previous.transaction, 'base64'))
-  if (transaction.signatures.length !== 1 || transaction.signatures[0].some((byte) => byte !== 0) ||
-      transaction.message.staticAccountKeys[0].toBase58() !== previous.feePayer) {
-    throw new Error('Only an unsigned transaction with the original fee payer can be refreshed.')
-  }
-  const { context, value } = await connection.getLatestBlockhashAndContext('confirmed')
-  transaction.message.recentBlockhash = value.blockhash
-  return {
-    ...previous,
-    ...await simulatePreparedTransaction(transaction, context.slot, value.lastValidBlockHeight),
   }
 }
 

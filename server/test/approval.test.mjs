@@ -51,8 +51,8 @@ test('concurrent reviews of a signed request retain a single transaction', async
   const request = { id: 'same-approval', expires: Math.floor(Date.now() / 1000) + 3600 }
   const options = {
     wallet: 'administrator',
-    finalizedBlockHeight: async () => 100,
-    refresh: async () => { throw new Error('should reuse the live transaction') },
+    finalizedLifetime: async () => ({ blockHeight: 100, absoluteSlot: 120 }),
+    renew: async () => { throw new Error('should reuse the live transaction') },
   }
   const [first, second] = await Promise.all([
     reservePayment(request, { ...options, build: async () => ({ transaction: 'first', proposalIndex: '1', feePayer: options.wallet, lastValidBlockHeight: 100 }) }),
@@ -67,10 +67,11 @@ test('concurrent reviews of a signed request retain a single transaction', async
   const expiredOptions = {
     ...options,
     build,
-    finalizedBlockHeight: async () => 101,
-    refresh: async (previous) => ({
-      ...previous, transaction: `refreshed-${++attempts}`, lastValidBlockHeight: 251,
-    }),
+    finalizedLifetime: async () => ({ blockHeight: 101, absoluteSlot: 121 }),
+    renew: async (previous, slot) => {
+      assert.equal(slot, 121)
+      return { ...previous, transaction: `refreshed-${++attempts}`, lastValidBlockHeight: 251 }
+    },
   }
   const [refreshed, raced] = await Promise.all([
     reservePayment(request, expiredOptions),
@@ -81,6 +82,20 @@ test('concurrent reviews of a signed request retain a single transaction', async
   assert.equal(refreshed.feePayer, first.feePayer)
   assert.notEqual(refreshed.transaction, first.transaction)
   assert.equal(refreshed.lastValidBlockHeight, 251)
+
+  const administrators = ['other administrator', 'third administrator']
+  const handoffs = await Promise.allSettled(administrators.map((wallet) => reservePayment(request, {
+    wallet, build,
+    finalizedLifetime: async () => ({ blockHeight: 252, absoluteSlot: 275 }),
+    renew: async (previous, slot) => {
+      assert.equal(slot, 275)
+      return { ...previous, transaction: `handoff-${wallet}`, feePayer: wallet, lastValidBlockHeight: 401 }
+    },
+  })))
+  const accepted = handoffs.filter(({ status }) => status === 'fulfilled')
+  assert.equal(accepted.length, 1)
+  assert.ok(administrators.includes(accepted[0].value.feePayer))
+  assert.match(handoffs.find(({ status }) => status === 'rejected').reason.message, /already prepared/)
 })
 
 test('a filesystem-backed approval stays tied to its original proposal across process restarts', async (t) => {
@@ -91,12 +106,12 @@ test('a filesystem-backed approval stays tied to its original proposal across pr
     import { initializeApprovalStorage, reservePayment } from ${JSON.stringify(moduleUrl)}
     initializeApprovalStorage()
     const reserved = await reservePayment({ id: 'persistent-request', expires: Math.floor(Date.now() / 1000) + 3600 }, {
-      wallet: 'administrator', finalizedBlockHeight: async () => 10,
+      wallet: 'administrator', finalizedLifetime: async () => ({ blockHeight: 10, absoluteSlot: 12 }),
       build: async () => {
         if (process.argv[1] === 'reopen') throw new Error('The original reservation was lost.')
         return { transaction: 'original', proposalIndex: '4', feePayer: 'administrator', lastValidBlockHeight: 100 }
       },
-      refresh: async () => { throw new Error('The live reservation should be reused.') },
+      renew: async () => { throw new Error('The live reservation should be reused.') },
     })
     console.log(JSON.stringify(reserved))
   `

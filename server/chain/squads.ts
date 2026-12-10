@@ -3,7 +3,7 @@ import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInst
 import * as squads from '@sqds/multisig'
 import BN from 'bn.js'
 import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, TransactionMessage } from '@solana/web3.js'
-import type { TransactionInstruction } from '@solana/web3.js'
+import type { AccountInfo, TransactionInstruction } from '@solana/web3.js'
 import type { SpendingLimit, SpendingPeriod } from './types.ts'
 import { MEMO_PROGRAM, USDC_MINT, USDC_DECIMALS, YIELD_SHARE_MEMO } from './types.ts'
 import { connection, type TransactionPlan } from './transactions.ts'
@@ -36,7 +36,10 @@ export async function readWalletFunds(owner: PublicKey) {
 }
 
 export async function loadSquad(multisigPda: PublicKey, commitment: 'confirmed' | 'finalized' = 'confirmed') {
-  const info = await connection.getAccountInfo(multisigPda, commitment)
+  return decodeSquad(multisigPda, await connection.getAccountInfo(multisigPda, commitment))
+}
+
+function decodeSquad(multisigPda: PublicKey, info: AccountInfo<Buffer> | null) {
   if (!info || info.data.length < 8 || !info.owner.equals(squads.PROGRAM_ID) ||
     !info.data.subarray(0, 8).every((byte, index) => byte === squads.generated.multisigDiscriminator[index])) {
     throw new Error('This address is not a Devnet Squads account.')
@@ -310,6 +313,32 @@ export function paymentRequestMemo(owner: PublicKey, requestId: string) {
     keys: [{ pubkey: owner, isSigner: true, isWritable: false }],
     data: Buffer.from(`Kinrill request ${requestId}`),
   }
+}
+
+export async function requireUnsubmittedPaymentReservation(family: PublicKey, index: bigint, marker: string | undefined, minContextSlot: number) {
+  const [proposalAddress] = squads.getProposalPda({ multisigPda: family, transactionIndex: index })
+  const [transactionAddress] = squads.getTransactionPda({ multisigPda: family, index })
+  const [familyInfo, proposal, transaction] = await connection.getMultipleAccountsInfo(
+    [family, proposalAddress, transactionAddress], { commitment: 'finalized', minContextSlot },
+  )
+  const current = BigInt(decodeSquad(family, familyInfo).transactionIndex.toString())
+  if (current < index && !proposal && !transaction) return
+
+  // A still-readable transaction at the original index can prove that another operation took that index.
+  // Missing accounts after the index was consumed give no proof about what executed and was later closed.
+  if (current >= index && transaction?.owner.equals(squads.PROGRAM_ID)) {
+    if (hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
+      const [config] = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)
+      if (config.multisig.equals(family) && BigInt(config.index.toString()) === index) return
+    } else if (marker && hasDiscriminator(transaction.data, squads.generated.vaultTransactionDiscriminator)) {
+      const [vault] = squads.accounts.VaultTransaction.fromAccountInfo(transaction)
+      const memo = paymentRequestMemo(getVault(family, 'spending'), marker).data
+      if (vault.multisig.equals(family) && BigInt(vault.index.toString()) === index && vault.message.addressTableLookups.length === 0 &&
+          !vault.message.instructions.some((ix) => vault.message.accountKeys[ix.programIdIndex]?.equals(MEMO_PROGRAM) &&
+            Buffer.from(ix.data).equals(memo))) return
+    }
+  }
+  throw new Error(`Could not rule out an earlier payment proposal at #${index}. Check the family’s proposals or Activity before trying again.`)
 }
 
 export async function readRequestedPayment(family: PublicKey, index: bigint, payer: PublicKey, recipient: PublicKey,

@@ -178,7 +178,7 @@ test('attributes an executed request only when the stored consent and exact CPI 
         family: request.family, trackedRequestId: approval.id, proposalIndex: index.toString(),
         feePayer: admin.toBase58(), lastValidBlockHeight: 10,
       }),
-      finalizedBlockHeight: async () => 1,
+      finalizedLifetime: async () => ({ blockHeight: 1, absoluteSlot: 2 }),
     })
   }
   await reserve(request)

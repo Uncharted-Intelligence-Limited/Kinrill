@@ -34,7 +34,7 @@ function verifySignedApproval(payload) {
   if (!receiptAttribution && !verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
-  // Both signature formats use the original request identifier.
+  // All supported signature formats use the original request identifier.
   return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex'),
     ...(receiptAttribution ? { receiptAttribution } : {}), ...(sharedWithAdmins ? { sharedWithAdmins } : {}) }
 }
@@ -123,31 +123,36 @@ export function findPaymentReceipt(requestId, family) {
   return { requester, recipient, amount, proposalIndex: prepared.proposalIndex }
 }
 
-export async function reservePayment(approval, { wallet, build, finalizedBlockHeight, refresh }) {
+export async function reservePayment(approval, { wallet, build, finalizedLifetime, renew }) {
   const db = storage()
   const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
   const insert = db.prepare('INSERT OR IGNORE INTO approval (id, expires, transaction_json) VALUES (?, ?, ?)')
   const replace = db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
   db.prepare('DELETE FROM approval WHERE expires <= ?').run(Math.floor(Date.now() / 1000) - resultRetention)
+  const withReceipt = (transaction, previous) => {
+    if (transaction.trackedRequestId !== approval.id) return transaction
+    const paymentReceipt = approval.receiptAttribution
+      ? { requester: approval.requester, recipient: approval.recipient, amount: approval.amount } : previous?.paymentReceipt
+    return paymentReceipt ? { ...transaction, paymentReceipt } : transaction
+  }
   let prior = select.get(approval.id)
   if (!prior) {
     const transaction = await build()
     requireUnexpired(approval)
-    const paymentReceipt = approval.receiptAttribution && transaction.trackedRequestId === approval.id
-      ? { requester: approval.requester, recipient: approval.recipient, amount: approval.amount } : undefined
-    insert.run(approval.id, approval.expires, JSON.stringify({ ...transaction, paymentReceipt }))
+    insert.run(approval.id, approval.expires, JSON.stringify(withReceipt(transaction)))
     prior = select.get(approval.id)
   }
   while (prior) {
     requireUnexpired(approval)
     const previous = JSON.parse(prior.transaction_json)
-    if (previous.feePayer !== wallet) throw new Error('Another family administrator already prepared this request.')
-    if (await finalizedBlockHeight() <= previous.lastValidBlockHeight) {
+    if (terminalStatuses.has(previous.outcome?.status)) throw new Error('This request already has a recorded proposal outcome.')
+    const finalized = await finalizedLifetime()
+    if (finalized.blockHeight <= previous.lastValidBlockHeight) {
+      if (previous.feePayer !== wallet) throw new Error('Another family administrator already prepared this request. Try again after that transaction expires.')
       requireUnexpired(approval)
       return previous
     }
-    // A signed request stays tied to the same Squads creation instruction and proposal index.
-    const transaction = await refresh(previous)
+    const transaction = withReceipt(await renew(previous, finalized.absoluteSlot), previous)
     requireUnexpired(approval)
     if (replace.run(JSON.stringify(transaction), approval.id, prior.transaction_json).changes) return transaction
     prior = select.get(approval.id)
