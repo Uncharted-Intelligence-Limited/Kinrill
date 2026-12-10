@@ -21,10 +21,13 @@ fun endpoint(value: String, property: String, httpsOnly: Boolean): URI {
     return uri
 }
 
-fun configString(uri: URI) = "\"${uri.toASCIIString().trimEnd('/')}\""
+fun endpointString(uri: URI) = uri.toASCIIString().trimEnd('/')
+fun configString(uri: URI) = "\"${endpointString(uri)}\""
 
 val defaultIdentity = kinrillIdentity.orElse("https://kinrill.local")
     .map { endpoint(it, "kinrillIdentity", true) }
+val defaultApi = kinrillApi.orElse("http://10.0.2.2:47918")
+    .map { endpoint(it, "kinrillApi", false) }
 
 android {
     namespace = "com.uncharted.kinrill"
@@ -36,9 +39,11 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "API_URL", configString(endpoint(kinrillApi.orElse("http://10.0.2.2:47918").get(), "kinrillApi", false)))
+        buildConfigField("String", "API_URL", configString(defaultApi.get()))
         buildConfigField("String", "IDENTITY_URL", configString(defaultIdentity.get()))
         manifestPlaceholders["kinrillLinkHost"] = defaultIdentity.get().host.lowercase()
+        manifestPlaceholders["kinrillApiUrl"] = endpointString(defaultApi.get())
+        manifestPlaceholders["kinrillIdentityUrl"] = endpointString(defaultIdentity.get())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -77,6 +82,8 @@ androidComponents {
         fields.put("API_URL", api.map { BuildConfigField("String", configString(it), null) })
         fields.put("IDENTITY_URL", identity.map { BuildConfigField("String", configString(it), null) })
         variant.manifestPlaceholders.put("kinrillLinkHost", identity.map { it.host.lowercase() })
+        variant.manifestPlaceholders.put("kinrillApiUrl", api.map { endpointString(it) })
+        variant.manifestPlaceholders.put("kinrillIdentityUrl", identity.map { endpointString(it) })
     }
 }
 

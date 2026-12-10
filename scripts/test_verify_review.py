@@ -1,0 +1,92 @@
+import unittest
+from urllib.parse import urlencode
+
+from verify_review import (
+    PACKAGE, PATHS, PROBE_WALLET, VerificationError, check_services, inspect_manifest, public_host,
+)
+
+
+API = "https://api.kinrill.example"
+IDENTITY = "https://wallet.kinrill.example"
+SIGNER = ":".join(["AB"] * 32)
+NOW = 1_800_000_000_000
+
+
+def manifest(link_host="wallet.kinrill.example", application_flags=""):
+    data = "".join(f'<data android:path="{path}"/>' for path in PATHS)
+    return f"""
+    <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+      package="{PACKAGE}" android:versionName="0.1.0">
+      <application {application_flags}>
+        <meta-data android:name="{PACKAGE}.API_URL" android:value="{API}"/>
+        <meta-data android:name="{PACKAGE}.IDENTITY_URL" android:value="{IDENTITY}"/>
+        <activity>
+          <intent-filter android:autoVerify="true">
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/><data android:host="{link_host}"/>{data}
+          </intent-filter>
+        </activity>
+      </application>
+    </manifest>"""
+
+
+class ReviewChecksTest(unittest.TestCase):
+    def services(self):
+        peak = {"at": NOW - 120_000, "usd": 110}
+        trough = {"at": NOW - 60_000, "usd": 100}
+        return {
+            API + "/health": {"service": "kinrill", "network": "devnet"},
+            API + "/api/wallet?" + urlencode({"address": PROBE_WALLET}): {
+                "cluster": "solana:devnet", "address": PROBE_WALLET, "solLamports": "1", "usdc": "0", "usdcFrozen": False,
+            },
+            API + "/api/quotes": {
+                "source": "CoinGecko", "stale": False,
+                "quotes": [{"asset": asset, "usd": 1, "updatedAt": NOW} for asset in ("SOL", "SKR", "USDC")],
+            },
+            API + "/api/market/sol-history": {
+                "source": "CoinGecko", "stale": False, "days": 30, "samples": [peak, trough], "asOf": trough["at"],
+                "drawdown": {"peak": peak, "trough": trough, "fraction": 0.091},
+            },
+            API + "/api/market/reserve-liquidity": {"markets": [
+                {"asset": asset, "source": "GeckoTerminal", "fetchedAt": NOW, "stale": False, "pool": None}
+                for asset in ("SOL", "SKR")
+            ]},
+            IDENTITY + "/.well-known/assetlinks.json": [{
+                "relation": ["delegate_permission/common.handle_all_urls"],
+                "target": {"namespace": "android_app", "package_name": PACKAGE, "sha256_cert_fingerprints": [SIGNER.lower()]},
+            }],
+            IDENTITY + "/wallet-icon.webp": b"RIFF0000WEBP",
+            **{IDENTITY + path: b'<a id="open-app">Open Kinrill</a>' for path in PATHS},
+        }
+
+    def check(self, sources):
+        apk = {**inspect_manifest(manifest()), "signers": [SIGNER]}
+        return check_services(apk, read=lambda url, _: sources[url], now=NOW)
+
+    def test_reads_apk_hosts_and_rejects_a_wrong_link_host_or_debug_build(self):
+        self.assertEqual(inspect_manifest(manifest())["identity"], IDENTITY)
+        with self.assertRaisesRegex(VerificationError, "App Links filter"):
+            inspect_manifest(manifest(link_host="other.kinrill.example"))
+        with self.assertRaisesRegex(VerificationError, "non-debuggable"):
+            inspect_manifest(manifest(application_flags='android:debuggable="true"'))
+        for url in (API, IDENTITY, "https://127.0.0.1", "https://review.kinrill.test."):
+            self.assertFalse(public_host(url))
+
+    def test_checks_api_and_identity_on_the_hosts_packaged_in_the_apk(self):
+        result = self.check(self.services())
+        self.assertEqual(result["asset_links"], "verified")
+        self.assertEqual(result["quotes"], ["SKR", "SOL", "USDC"])
+
+    def test_rejects_a_wrong_certificate_or_stale_market_data(self):
+        sources = self.services()
+        sources[IDENTITY + "/.well-known/assetlinks.json"][0]["target"]["sha256_cert_fingerprints"] = [":".join(["CD"] * 32)]
+        with self.assertRaisesRegex(VerificationError, "exact APK signer"):
+            self.check(sources)
+        sources = self.services()
+        sources[API + "/api/quotes"]["quotes"][0]["updatedAt"] = NOW - 300_001
+        with self.assertRaisesRegex(VerificationError, "current SOL, SKR and USDC"):
+            self.check(sources)
+
+
+if __name__ == "__main__":
+    unittest.main()

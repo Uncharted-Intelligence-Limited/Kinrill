@@ -51,7 +51,15 @@ docker run -d --name kinrill-api --env-file .env -e HOST=0.0.0.0 -e PORT=47918 \
   -p 127.0.0.1:47918:47918 -v kinrill-approvals:/var/lib/kinrill kinrill-api
 ```
 
-After HTTPS is configured, check `/health`, `/api/quotes`, and `/.well-known/assetlinks.json` on the public origin. The Digital Asset Links statement should identify `com.uncharted.kinrill` and the certificate fingerprint printed by `apksigner`. Preserve the `kinrill-approvals` volume across updates so an existing payment request retains its original proposal reservation.
+After configuring HTTPS, run the release check against the exact APK you intend to share. It uses Python 3 and the Android SDK's Command-line Tools and Build-Tools.
+
+```sh
+python3 scripts/verify_review.py app/build/outputs/apk/review/app-review.apk --sdk-dir "$ANDROID_HOME"
+```
+
+The check reads the APK's package, signature, API URL and wallet identity from the built artifact. It verifies Devnet wallet reads, CoinGecko market data, the identity icon, all four browser fallback routes and the published Digital Asset Links certificate. Use `--apk-only` for a build with a placeholder host. After deployment, pass `--wallet ADDRESS` twice to include the two demo wallets' confirmed SOL and Circle test USDC balances. Preserve the `kinrill-approvals` volume across updates so an existing payment request retains its original proposal reservation.
+
+Device acceptance uses the same APK. Check that Android reports the identity domain as verified, then open a family link, connect both wallets and complete the review and signing flow. Record the confirmed Devnet transaction signatures for the allowance payment and any savings and credit operations shown in the demo. Save the simulation result for the rejected over-limit payment.
 
 ## How Solana Mobile is used
 
