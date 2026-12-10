@@ -6,7 +6,7 @@ import {
   addAdministrator, approveProposal, buildLimitChange, createFamily, declineProposal, fundVault, fundVaultWithSol, getVault, payWithAllowance,
   proposeVaultAction, readFamily, readLimits, revokeLimit, usdcTransfer, executeVaultAction,
 } from './chain/squads.ts'
-import { connection, prepareTransaction, refreshUnsignedTransaction } from './chain/transactions.ts'
+import { connection, prepareTransaction, refreshUnsignedTransaction, TransactionSimulationError } from './chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './chain/types.ts'
 
 const MAX_U64 = (1n << 64n) - 1n
@@ -75,6 +75,7 @@ export async function prepareFamilyAction(action) {
   }
 
   const multisig = key(action.family)
+  if (action.kind === 'pay') return prepareAllowancePayment(action, payer, multisig)
   if (action.kind === 'directPay' && action.approval) {
     const { reservePayment, verifyApproval } = await import('./approval.mjs')
     const request = await verifyApproval(action.approval)
@@ -96,7 +97,6 @@ export async function prepareFamilyAction(action) {
   }
   let plan
   let proposalIndex
-  let remainingAfter
   switch (action.kind) {
     case 'fund': {
       if (!vaultNames.includes(action.vault)) throw new Error('Unknown vault.')
@@ -138,23 +138,6 @@ export async function prepareFamilyAction(action) {
     case 'reject':
     case 'cancel': {
       plan = await declineProposal(payer, multisig, units(action.index), action.kind)
-      break
-    }
-    case 'pay': {
-      const amount = units(action.amount)
-      const recipient = key(action.recipient)
-      const snapshot = await readFamily(multisig)
-      const ours = snapshot.limits.filter(({ member }) => member === payer.toBase58())
-      const limit = ours.find(({ destinations }) => destinations.includes(recipient.toBase58()))
-      if (!ours.length) throw new Error('No active allowance for this wallet.')
-      if (!limit) throw new Error('This wallet is outside the approved recipients.')
-      if (snapshot.chainTime === null) throw new Error('The Solana clock is unavailable.')
-      const seconds = periods[limit.period]
-      const available = seconds !== null && snapshot.chainTime - limit.lastReset > seconds ? limit.amount : limit.remaining
-      if (amount > available) throw new Error('This exceeds the remaining allowance.')
-      if (amount > snapshot.spending) throw new Error('The spending vault needs more USDC.')
-      plan = payWithAllowance(payer, multisig, key(limit.address), recipient, amount)
-      remainingAfter = String(available - amount)
       break
     }
     case 'shareYield':
@@ -211,5 +194,33 @@ export async function prepareFamilyAction(action) {
     default: throw new Error('Unknown Kinrill action.')
   }
   if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
-  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, remainingAfter }
+  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex }
+}
+
+async function prepareAllowancePayment(action, payer, multisig) {
+  const amount = units(action.amount)
+  const recipient = key(action.recipient)
+  const snapshot = await readFamily(multisig)
+  const allowances = snapshot.limits.filter(({ member }) => member === payer.toBase58())
+  if (!allowances.length) throw new Error('No active allowance for this wallet.')
+  const approved = allowances.find(({ destinations }) => destinations.includes(recipient.toBase58()))
+  const limit = approved ?? allowances.find(({ destinations }) => destinations.length > 0)
+  if (!limit) throw new Error('This wallet is outside the approved recipients.')
+
+  let prepared
+  try {
+    prepared = await prepareTransaction(payWithAllowance(payer, multisig, key(limit.address), recipient, amount))
+  } catch (error) {
+    if (error instanceof TransactionSimulationError) {
+      throw new Error(`Devnet rejected this payment in simulation. ${error.message}`, { cause: error })
+    }
+    throw error
+  }
+  // Only a matching explicit allowance may be returned, even if the index changed during simulation.
+  if (!approved) throw new Error('The approved recipients changed. Refresh the family and try again.')
+  const seconds = periods[limit.period]
+  const reset = snapshot.chainTime !== null && seconds !== null && snapshot.chainTime - limit.lastReset > seconds
+  const available = reset ? limit.amount : limit.remaining
+  const remainingAfter = snapshot.chainTime !== null && available >= amount ? String(available - amount) : undefined
+  return { ...prepared, family: multisig.toBase58(), action: action.kind, remainingAfter }
 }

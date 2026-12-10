@@ -34,6 +34,9 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -120,6 +124,7 @@ fun FamilyVaultScreen(
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var vault by rememberSaveable { mutableStateOf("spending") }
     var qr by rememberSaveable { mutableStateOf<String?>(null) }
+    val snackbar = remember { SnackbarHostState() }
     fun openAction(kind: FamilyAction, target: String = "spending", address: String = "", amount: String = "") {
         action = kind
         seedAddress = address
@@ -141,9 +146,16 @@ fun FamilyVaultScreen(
     }
     LaunchedEffect(tab) { if (tab == Page.Credit) onMarketHistory() }
     LaunchedEffect(state.paymentApproval) { if (state.paymentApproval != null) tab = Page.Family }
+    LaunchedEffect(state.message) {
+        state.message?.let { message ->
+            snackbar.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
+            onDismissMessage()
+        }
+    }
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.surface,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
@@ -365,14 +377,6 @@ fun FamilyVaultScreen(
                                     if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                 }
                             }
-                        }
-                    }
-                }
-                state.message?.let { message ->
-                    Surface(color = colors.errorContainer, contentColor = colors.onErrorContainer, shape = RoundedCornerShape(21.dp)) {
-                        Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = onDismissMessage) { Text("Dismiss") }
                         }
                     }
                 }

@@ -34,6 +34,13 @@ export async function prepareTransaction(plan: TransactionPlan) {
 
 export type PreparedTransaction = Awaited<ReturnType<typeof prepareTransaction>>
 
+export class TransactionSimulationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TransactionSimulationError'
+  }
+}
+
 export async function refreshUnsignedTransaction<T extends PreparedTransaction>(previous: T): Promise<T> {
   await verifyDevnet()
   const transaction = VersionedTransaction.deserialize(Buffer.from(previous.transaction, 'base64'))
@@ -60,7 +67,9 @@ async function simulatePreparedTransaction(
   if (simulation.value.err) {
     const explanation = simulation.value.logs?.findLast((entry) => entry.includes('Error Message:'))
       ?.split('Error Message:').at(-1)?.trim()
-    throw new Error(explanation || `Devnet simulation rejected this transaction (${JSON.stringify(simulation.value.err)}).`)
+      || simulation.value.logs?.findLast((entry) => entry.startsWith('Program log: Error: '))
+        ?.slice('Program log: Error: '.length).trim()
+    throw new TransactionSimulationError(explanation || `Solana rejected the transaction (${JSON.stringify(simulation.value.err)}).`)
   }
   if (fee.value === null) throw new Error('The network fee could not be determined. Refresh and try again.')
   if (signers?.length) transaction.sign(signers)

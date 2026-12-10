@@ -2,6 +2,7 @@ package com.uncharted.familyvault
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -93,6 +94,14 @@ class FamilyVaultScreenTest {
         compose.runOnIdle {
             assertEquals(FamilyAction.DirectPay to mapOf("recipient" to recipient, "amount" to "1.25"), review)
         }
+    }
+
+    @Test
+    fun devnetPaymentRejectionIsVisibleWithoutScrolling() {
+        val rejection = "Devnet rejected this payment in simulation. Spending limit exceeded."
+        openScreen()
+        compose.runOnIdle { state.value = state.value.copy(message = rejection) }
+        compose.onNodeWithText(rejection).assertIsDisplayed()
     }
 
     @Test

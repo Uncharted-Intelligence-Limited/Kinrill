@@ -12,5 +12,8 @@
     "@sqds/multisig": "2.1.4",
     "bn.js": "5.2.3",
     "decimal.js": "10.6.0"
+  },
+  "devDependencies": {
+    "litesvm": "1.6.4"
   }
 }

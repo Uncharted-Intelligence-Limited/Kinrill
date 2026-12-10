@@ -52,6 +52,14 @@ Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsign
 
 The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance. If a signed payment request is reopened after its prepared transaction expires, the API re-simulates it with a fresh blockhash under the original Squads proposal index.
 
+The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
+
+```sh
+kinrill_fixture_dir=$(mktemp -d)
+NO_DNA=1 solana --url devnet program dump SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf "$kinrill_fixture_dir/squads-v4.so"
+KINRILL_SQUADS_PROGRAM="$kinrill_fixture_dir/squads-v4.so" node --test server/test/squads-svm.test.mjs
+```
+
 After a wallet returns a transaction signature, Android saves the pending receipt and checks it again after reconnecting or refreshing Activity. A missing receipt is treated as expired only after the transaction's validity height has finalized.
 
 Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Allowance receipts identify the member wallet. Members see receipts related to their connected wallet, and administrators see the family ledger.

@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { address, getBase58Decoder, getTransactionDecoder } from '@solana/kit'
+import { AccountLayout, AccountState, MintLayout, TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
+import * as squads from '@sqds/multisig'
+import {
+  addAdministrator, approveProposal, buildLimitChange, executeVaultAction, getUsdcAccount, getVault,
+  payWithAllowance, proposeVaultAction, revokeLimit, usdcTransfer,
+} from '../chain/squads.ts'
+import { connection } from '../chain/transactions.ts'
+import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
+import { prepareFamilyAction } from '../family.mjs'
+
+const programPath = process.env.KINRILL_SQUADS_PROGRAM
+const program = squads.PROGRAM_ID
+const usdc = new PublicKey(USDC_MINT)
+const initialBalance = 1_500_000n
+const periodAmount = 500_000n
+const day = 86_400
+const now = 1_800_000_000
+const transactionDecoder = getTransactionDecoder()
+
+// Public, on-curve test addresses. There are no wallet keys or generated signatures.
+const fixtureKey = (...seeds) => {
+  for (const seed of seeds) {
+    const bytes = new Uint8Array(32).fill(seed)
+    if (PublicKey.isOnCurve(bytes)) return new PublicKey(bytes)
+  }
+  throw new Error('No on-curve fixture address for these seeds.')
+}
+
+const owner = fixtureKey(1, 2, 3, 4, 5, 6, 7, 8, 9)
+const member = fixtureKey(10, 11, 12, 13, 14, 15, 16, 17, 18)
+const merchant = fixtureKey(20, 21, 22, 23, 24, 25, 26, 27, 28)
+const other = fixtureKey(30, 31, 32, 33, 34, 35, 36, 37, 38)
+const familyKey = new PublicKey(new Uint8Array(32).fill(55))
+const limitKey = new PublicKey(new Uint8Array(32).fill(66))
+const [family, familyBump] = squads.getMultisigPda({ createKey: familyKey })
+const [limit, limitBump] = squads.getSpendingLimitPda({ multisigPda: family, createKey: limitKey })
+const vault = getVault(family, 'spending')
+const vaultToken = getUsdcAccount(vault)
+const merchantToken = getUsdcAccount(merchant)
+
+function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), funding) {
+  runtime.setAccount({
+    address: address(key.toBase58()), programAddress: address(ownerProgram.toBase58()), data,
+    executable: false, space: BigInt(data.length),
+    lamports: funding ?? runtime.minimumBalanceForRentExemption(BigInt(data.length)),
+  })
+}
+
+function seedAllowance(runtime, { remainingAmount = periodAmount, lastReset = now, period = squads.generated.Period.Day } = {}) {
+  const [data] = squads.accounts.SpendingLimit.fromArgs({
+    multisig: family, createKey: limitKey, vaultIndex: 0, mint: usdc, amount: periodAmount,
+    remainingAmount, lastReset, period, bump: limitBump, members: [member], destinations: [merchant],
+  }).serialize()
+  putAccount(runtime, limit, program, data)
+}
+
+function seedFamily(runtime) {
+  const [familyData] = squads.accounts.Multisig.fromArgs({
+    createKey: familyKey, configAuthority: PublicKey.default, threshold: 1, timeLock: 0, transactionIndex: 0,
+    staleTransactionIndex: 0, rentCollector: owner, bump: familyBump, members: [{ key: owner, permissions: squads.types.Permissions.all() }],
+  }).serialize()
+  putAccount(runtime, family, program, familyData)
+  for (const wallet of [owner, member, merchant, other, vault]) putAccount(runtime, wallet, SystemProgram.programId, undefined, 250_000_000n)
+
+  const mintData = Buffer.alloc(MintLayout.span)
+  MintLayout.encode({
+    mintAuthorityOption: 0, mintAuthority: PublicKey.default, supply: initialBalance,
+    decimals: USDC_DECIMALS, isInitialized: true, freezeAuthorityOption: 0, freezeAuthority: PublicKey.default,
+  }, mintData)
+  putAccount(runtime, usdc, TOKEN_PROGRAM_ID, mintData)
+
+  const source = Buffer.alloc(AccountLayout.span)
+  AccountLayout.encode({
+    mint: usdc, owner: vault, amount: initialBalance, delegateOption: 0, delegate: PublicKey.default,
+    state: AccountState.Initialized, isNativeOption: 0, isNative: 0n, delegatedAmount: 0n,
+    closeAuthorityOption: 0, closeAuthority: PublicKey.default,
+  }, source)
+  putAccount(runtime, vaultToken, TOKEN_PROGRAM_ID, source)
+  seedAllowance(runtime)
+}
+
+function simulate(runtime, payer, instructions) {
+  const compiled = new TransactionMessage({ payerKey: payer, recentBlockhash: runtime.latestBlockhash(), instructions }).compileToV0Message()
+  const unsigned = new VersionedTransaction(compiled)
+  assert.ok(unsigned.signatures.every((signature) => signature.every((byte) => byte === 0)))
+  return runtime.simulateTransaction(transactionDecoder.decode(unsigned.serialize()))
+}
+
+function tokenAmount(account) {
+  return AccountLayout.decode(Buffer.from(account.data)).amount
+}
+
+function remaining(account) {
+  return BigInt(squads.accounts.SpendingLimit.deserialize(Buffer.from(account.data))[0].remainingAmount.toString())
+}
+
+function post(result, key) {
+  return result.postAccounts().find(({ address: account }) => account === key.toBase58())
+}
+
+function persistFixtureState(runtime, result, ...accounts) {
+  for (const key of accounts) {
+    const next = post(result, key)
+    assert.ok(next, `Simulation did not return fixture account ${key.toBase58()}`)
+    runtime.setAccount(next)
+  }
+}
+
+function accountInfo(runtime, key) {
+  const current = runtime.getAccount(address(key.toBase58()))
+  if (!current.exists) return null
+  return { owner: new PublicKey(current.programAddress), data: Buffer.from(current.data),
+    lamports: Number(current.lamports), executable: current.executable, rentEpoch: 0 }
+}
+
+function stubChainView(t, runtime) {
+  t.mock.method(connection, 'getAccountInfo', async (key) => accountInfo(runtime, key))
+  t.mock.method(connection, 'getLatestBlockhash', async () => ({ blockhash: runtime.latestBlockhash(), lastValidBlockHeight: 100 }))
+}
+
+test('deployed Squads V4 enforces family allowance rules in unsigned local simulations', {
+  skip: programPath ? false : 'Set KINRILL_SQUADS_PROGRAM to a Devnet Squads V4 program dump.',
+}, async (t) => {
+  const { Clock, LiteSVM, FailedTransactionMetadata } = await import('litesvm')
+  const binary = readFileSync(programPath)
+  t.diagnostic(`Squads V4 SHA-256 ${createHash('sha256').update(binary).digest('hex')}`)
+  const runtime = new LiteSVM().withSigverify(false)
+  runtime.addProgram(address(program.toBase58()), binary)
+  runtime.setClock(new Clock(0n, 0n, 0n, 0n, BigInt(now)))
+  seedFamily(runtime)
+
+  const payment = (amount, recipient = merchant, payer = member) =>
+    payWithAllowance(payer, family, limit, recipient, amount).instructions
+  const succeeds = (result) => {
+    assert.ok(!(result instanceof FailedTransactionMetadata), result.meta().logs().join('\n'))
+    return result
+  }
+  const fails = (result, error) => {
+    assert.ok(result instanceof FailedTransactionMetadata, 'Expected Squads to reject the transaction')
+    assert.match(result.meta().logs().join('\n'), error)
+  }
+
+  await t.test('an allowance holder pays without the administrator and the exact token and allowance debits reconcile', () => {
+    const result = succeeds(simulate(runtime, member, payment(200_000n)))
+    assert.equal(tokenAmount(post(result, vaultToken)), initialBalance - 200_000n)
+    assert.equal(tokenAmount(post(result, merchantToken)), 200_000n)
+    assert.equal(remaining(post(result, limit)), periodAmount - 200_000n)
+    assert.equal(tokenAmount(runtime.getAccount(address(vaultToken.toBase58()))), initialBalance)
+    assert.equal(runtime.getAccount(address(merchantToken.toBase58())).exists, false)
+  })
+
+  await t.test('one USDC base unit above the allowance is rejected by the deployed program', () => {
+    fails(simulate(runtime, member, payment(periodAmount + 1n)), /SpendingLimitExceeded/)
+  })
+
+  await t.test('a wrong recipient and a wallet outside the allowance are rejected', () => {
+    fails(simulate(runtime, member, payment(1n, other)), /InvalidDestination/)
+    fails(simulate(runtime, other, payment(1n, merchant, other)), /Unauthorized/)
+  })
+
+  await t.test('the day limit resets strictly after its boundary, and one-time limits stay exhausted', () => {
+    seedAllowance(runtime, { lastReset: now - day, remainingAmount: 0n })
+    fails(simulate(runtime, member, payment(1n)), /SpendingLimitExceeded/)
+    seedAllowance(runtime, { lastReset: now - day - 1, remainingAmount: 0n })
+    const result = succeeds(simulate(runtime, member, payment(200_000n)))
+    const [updated] = squads.accounts.SpendingLimit.deserialize(Buffer.from(post(result, limit).data))
+    assert.equal(BigInt(updated.remainingAmount.toString()), 300_000n)
+    assert.equal(Number(updated.lastReset.toString()), now - 1)
+    seedAllowance(runtime, { lastReset: now - 2 * day, remainingAmount: 0n, period: squads.generated.Period.OneTime })
+    fails(simulate(runtime, member, payment(1n)), /SpendingLimitExceeded/)
+  })
+
+  await t.test('the administrator revokes the allowance and the next payment instruction is rejected', async (caseTest) => {
+    seedAllowance(runtime)
+    stubChainView(caseTest, runtime)
+    const revoke = await revokeLimit(owner, family, limit)
+    const result = succeeds(simulate(runtime, owner, revoke.instructions))
+    const revoked = post(result, limit)
+    assert.ok(!revoked || revoked.lamports === 0n, 'A successful revocation closes the allowance account')
+    fails(simulate(runtime, owner, [...revoke.instructions, ...payment(1n)]), /AccountNotInitialized/)
+    assert.equal(runtime.getAccount(address(limit.toBase58())).exists, true, 'Simulation leaves its original input unchanged')
+  })
+
+  await t.test('Kinrill can create a new allowance the member can immediately use', async (caseTest) => {
+    stubChainView(caseTest, runtime)
+    const plan = await buildLimitChange({
+      payer: owner, multisigPda: family, member, destinations: [merchant], amount: 300_000n, period: 'Week',
+    })
+    const [config] = squads.generated.configTransactionCreateStruct.deserialize(plan.instructions[0].data)
+    const [newLimit] = squads.getSpendingLimitPda({ multisigPda: family, createKey: config.args.actions[0].createKey })
+    const result = succeeds(simulate(runtime, owner, plan.instructions))
+    persistFixtureState(runtime, result, newLimit)
+    const next = succeeds(simulate(runtime, member, payWithAllowance(member, family, newLimit, merchant, 100_000n).instructions))
+    assert.equal(tokenAmount(post(next, merchantToken)), 100_000n)
+    assert.equal(remaining(post(next, newLimit)), 200_000n)
+  })
+
+  await t.test('a newly added co-administrator must approve before Squads will execute the payment', async (caseTest) => {
+    stubChainView(caseTest, runtime)
+    const add = await addAdministrator(owner, family, other)
+    const added = succeeds(simulate(runtime, owner, add.instructions))
+    persistFixtureState(runtime, added, family)
+    const [updated] = squads.accounts.Multisig.deserialize(Buffer.from(post(added, family).data))
+    assert.equal(updated.threshold, 2)
+
+    const proposed = await proposeVaultAction(owner, family, 'spending', usdcTransfer(vault, vault, merchant, 200_000n), 'Co-admin payment')
+    const transactionIndex = proposed.transactionIndex
+    const [proposal] = squads.getProposalPda({ multisigPda: family, transactionIndex })
+    const [transaction] = squads.getTransactionPda({ multisigPda: family, index: transactionIndex })
+    const created = succeeds(simulate(runtime, owner, proposed.plan.instructions))
+    persistFixtureState(runtime, created, proposal, transaction, family)
+    const args = { connection, multisigPda: family, transactionIndex, member: owner }
+    const premature = await squads.instructions.vaultTransactionExecute(args)
+    fails(simulate(runtime, owner, [premature.instruction]), /InvalidProposalStatus/)
+
+    const second = await approveProposal(other, family, transactionIndex)
+    const approved = succeeds(simulate(runtime, other, second.instructions))
+    persistFixtureState(runtime, approved, proposal)
+    const execute = await executeVaultAction(owner, family, transactionIndex, async () => {})
+    const paid = succeeds(simulate(runtime, owner, execute.instructions))
+    assert.equal(tokenAmount(post(paid, merchantToken)), 200_000n)
+    assert.equal(tokenAmount(post(paid, vaultToken)), initialBalance - 200_000n)
+  })
+
+  await t.test('the payment endpoint returns unsigned valid payments and surfaces actual Squads simulation errors', async (caseTest) => {
+    seedFamily(runtime)
+    stubChainView(caseTest, runtime)
+    const limitDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.spendingLimitDiscriminator))
+    caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
+      config.filters[0].memcmp.bytes === limitDiscriminator ? [{ pubkey: limit, account: accountInfo(runtime, limit) }] : [])
+    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) => accountInfo(runtime, key)))
+    caseTest.mock.method(connection, 'getGenesisHash', async () => 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG')
+    caseTest.mock.method(connection, 'getLatestBlockhashAndContext', async () => ({
+      context: { slot: 0 }, value: { blockhash: runtime.latestBlockhash(), lastValidBlockHeight: 100 },
+    }))
+    caseTest.mock.method(connection, 'getFeeForMessage', async () => ({ value: 5000 }))
+    const rpcSimulate = caseTest.mock.method(connection, 'simulateTransaction', async (unsigned, options) => {
+      assert.equal(options.sigVerify, false)
+      assert.ok(unsigned.signatures.every((signature) => signature.every((byte) => byte === 0)))
+      const result = runtime.simulateTransaction(transactionDecoder.decode(unsigned.serialize()))
+      return { value: {
+        err: result instanceof FailedTransactionMetadata ? result.err() : null,
+        logs: result.meta().logs(),
+      } }
+    })
+    const request = { kind: 'pay', family: family.toBase58(), wallet: member.toBase58(), recipient: merchant.toBase58() }
+    const prepared = await prepareFamilyAction({ ...request, amount: '200000' })
+    const transaction = VersionedTransaction.deserialize(Buffer.from(prepared.transaction, 'base64'))
+    assert.ok(transaction.signatures.every((signature) => signature.every((byte) => byte === 0)))
+    assert.equal(prepared.remainingAfter, '300000')
+    await assert.rejects(prepareFamilyAction({ ...request, amount: '500001' }), /Devnet rejected.*spending limit/i)
+    await assert.rejects(prepareFamilyAction({ ...request, recipient: other.toBase58(), amount: '1' }),
+      /Devnet rejected.*destination/i)
+    assert.equal(rpcSimulate.mock.callCount(), 3)
+  })
+})
