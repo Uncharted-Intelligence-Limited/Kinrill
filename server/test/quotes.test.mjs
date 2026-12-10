@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createQuoteService, createSolHistoryService } from '../quotes.mjs'
+import { createQuoteService, createReserveLiquidityService, createSolHistoryService } from '../quotes.mjs'
 
 test('CoinGecko requests coalesce and stale estimates are labeled', async () => {
   let calls = 0
@@ -76,4 +76,55 @@ test('SOL history rejects a feed with a missing segment despite recent timestamp
     prices: [[end - 30 * 24 * 3_600_000, 100], [end, 120]],
   }) })
   await assert.rejects(history, /incomplete SOL price history/)
+})
+
+test('reserve liquidity verifies exact USDC pairs and keeps each asset’s cache independent', async () => {
+  const sol = 'So11111111111111111111111111111111111111112'
+  const skr = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3'
+  const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+  const bestSol = 'A'.repeat(44)
+  let time = 1_800_000_000_000
+  let skrOffline = false
+  let calls = 0
+  const row = (base, quote, address, reserve, volume = null) => ({
+    attributes: { name: 'SOL / USDC', address, reserve_in_usd: reserve, volume_usd: { h24: volume } },
+    relationships: { base_token: { data: { id: `solana_${base}` } }, quote_token: { data: { id: `solana_${quote}` } },
+      dex: { data: { id: 'orca' } } },
+  })
+  const liquidity = createReserveLiquidityService({ key: 'demo-key', plan: 'demo', now: () => time, fetcher: async (url, options) => {
+    calls++
+    assert.equal(url.hostname, 'api.geckoterminal.com')
+    assert.equal(options.headers['x-cg-demo-api-key'], undefined)
+    assert.equal(url.searchParams.get('include'), 'dex')
+    const isSol = url.pathname === `/api/v2/networks/solana/tokens/${sol}/pools`
+    assert.ok(isSol || url.pathname === `/api/v2/networks/solana/tokens/${skr}/pools`)
+    if (!isSol && skrOffline) return Response.json({}, { status: 429 })
+    return Response.json({ data: isSol ? [
+      row(sol, 'lookalike', 'B'.repeat(44), '1000000000'),
+      row(sol, usdc, 'C'.repeat(44), '65000'),
+      row(usdc, sol, bestSol, '600000.25', '30000'),
+      row(sol, usdc, '/invalid', '8000000'),
+    ] : [], included: [{ type: 'dex', id: 'orca', attributes: { name: 'Orca' } }] })
+  } })
+  const [first, duplicate] = await Promise.all([liquidity(), liquidity()])
+  assert.deepEqual(first, duplicate)
+  assert.equal(calls, 2)
+  assert.deepEqual(first.markets[0].pool, { address: bestSol, liquidityUsd: 600000.25, volumeUsd: 30000, dexName: 'Orca' })
+  assert.equal(first.markets[1].pool, null)
+  assert.equal(first.markets[1].source, 'GeckoTerminal')
+  time += 6 * 60_000
+  skrOffline = true
+  assert.deepEqual((await liquidity()).markets.map(({ asset, stale }) => [asset, stale]), [['SOL', false], ['SKR', true]])
+  time += 25 * 60_000
+  assert.deepEqual((await liquidity()).markets.map(({ asset }) => asset), ['SOL'])
+})
+
+test('a configured paid CoinGecko plan provides authenticated reserve liquidity', async () => {
+  const liquidity = createReserveLiquidityService({ key: 'pro-key', plan: 'pro', fetcher: async (url, options) => {
+    assert.equal(url.hostname, 'pro-api.coingecko.com')
+    assert.match(url.pathname, /^\/api\/v3\/onchain\/networks\/solana\/tokens\/\w+\/pools$/)
+    assert.equal(options.headers['x-cg-pro-api-key'], 'pro-key')
+    return Response.json({ data: [] })
+  } })
+  assert.deepEqual((await liquidity()).markets.map(({ source }) => source), ['CoinGecko', 'CoinGecko'])
 })

@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -24,11 +25,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
+import com.uncharted.kinrill.data.DefaultReferenceCurrency
+import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.referenceMoneyFormatter
 import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SolDecimals
@@ -38,6 +42,8 @@ import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.simulateReserve
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
 internal fun WalletUiState.reserveHoldings(): Map<String, BigDecimal> = mapOf(
@@ -48,7 +54,7 @@ internal fun WalletUiState.reserveHoldings(): Map<String, BigDecimal> = mapOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) {
+internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () -> Unit, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val code = state.referenceCurrency
     val quote = state.priceSnapshot
@@ -142,11 +148,57 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onDismiss: () -> Unit) 
                 }
                 Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 Text("Scenario only. Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                ReserveLiquidityPanel(state.reserveLiquidity, state.liquidityLoading, onRefreshLiquidity)
             }
         },
         dismissButton = { CoinGeckoAttribution() },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+}
+
+@Composable
+private fun ReserveLiquidityPanel(markets: Map<String, ReserveLiquidity>, loading: Boolean, onRefresh: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val muted = colors.onSurfaceVariant
+    val uri = LocalUriHandler.current
+    val dollars = remember { referenceMoneyFormatter(DefaultReferenceCurrency) }
+    val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    Panel {
+        Text("Mainnet USDC pools", style = MaterialTheme.typography.titleMedium)
+        Text("Largest direct USDC pool by liquidity in each asset’s top pool results.",
+            style = MaterialTheme.typography.bodySmall, color = muted)
+        listOf("SOL", "SKR").forEachIndexed { index, asset ->
+            if (index != 0) HorizontalDivider()
+            Text("$asset / USDC", style = MaterialTheme.typography.titleSmall)
+            val market = markets[asset]
+            val pool = market?.pool
+            if (pool != null) {
+                pool.dexName?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+                Metric("Pool liquidity · USD", dollars.format(pool.liquidityUsd))
+                pool.volumeUsd?.let { Text("${dollars.format(it)} traded in 24 hours", style = MaterialTheme.typography.bodySmall, color = muted) }
+                TextButton(onClick = { uri.openUri("https://www.geckoterminal.com/solana/pools/${pool.address}") }) { Text("View $asset pool") }
+            } else {
+                val message = when {
+                    market != null -> "No direct USDC pool in these results."
+                    loading -> "Checking pool liquidity…"
+                    else -> "Pool data unavailable."
+                }
+                Text(message, style = MaterialTheme.typography.bodyMedium, color = muted)
+            }
+            if (market != null) {
+                val status = if (market.stale) "Saved pool data" else "Fetched"
+                Text("$status · ${date.format(Date(market.fetchedAt))}", style = MaterialTheme.typography.labelSmall, color = muted)
+            }
+        }
+        Text("Liquidity values include both assets in a pool. Swap prices and fees depend on the trade.",
+            style = MaterialTheme.typography.bodySmall, color = muted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            markets.values.map { it.source }.distinct().forEach { source ->
+                TextButton(onClick = { uri.openUri(source.website) }) { Text("Pool data by ${source.title}") }
+            }
+            TextButton(onClick = onRefresh, enabled = !loading) { Text("Refresh pools") }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

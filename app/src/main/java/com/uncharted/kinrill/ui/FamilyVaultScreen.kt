@@ -122,6 +122,7 @@ fun FamilyVaultScreen(
     onDismissApprovals: () -> Unit,
     onAlerts: (Boolean) -> Unit,
     onMarketHistory: () -> Unit = {},
+    onReserveLiquidity: () -> Unit = {},
     onRetryLink: () -> Unit = {},
     onDismissLink: () -> Unit = {},
     onSwitchFamily: (String) -> Unit = {},
@@ -474,7 +475,10 @@ fun FamilyVaultScreen(
         }
     }
 
-    if (reserveScenario && state.admin) ReserveScenarioDialog(state) { reserveScenario = false }
+    if (reserveScenario && state.admin) {
+        LaunchedEffect(Unit) { onReserveLiquidity() }
+        ReserveScenarioDialog(state, onRefreshLiquidity = onReserveLiquidity) { reserveScenario = false }
+    }
     if (earningsPlan && state.admin) {
         EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy")) { earningsPlan = false }
     }

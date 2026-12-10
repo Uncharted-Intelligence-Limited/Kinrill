@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
                     onPrepare = model::prepare,
                     onApprove = { model.approve(this) },
                     onMarketHistory = model::refreshSolHistory,
+                    onReserveLiquidity = model::refreshReserveLiquidity,
                     onCancelReview = model::dismissReview,
                     onClearIncoming = model::clearIncoming,
                     onRequestApproval = { model.requestApproval(this, it) },

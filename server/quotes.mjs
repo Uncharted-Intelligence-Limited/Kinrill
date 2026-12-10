@@ -12,15 +12,19 @@ const CACHE_STALE_MS = 15 * 60_000
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
 const HISTORY_DAYS = 30
+const RESERVE_MINTS = {
+  SOL: 'So11111111111111111111111111111111111111112',
+  SKR: 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3',
+}
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 
-function coinGeckoClient({ key, plan = 'demo', fetcher = fetch }) {
-  const origin = plan === 'pro' ? 'https://pro-api.coingecko.com' : 'https://api.coingecko.com'
-  const header = plan === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'
+function marketClient({ origin, fetcher = fetch, headers = {} }) {
   return async (path, parameters) => {
     const url = new URL(path, origin)
     url.search = new URLSearchParams(parameters)
     const result = await fetcher(url, {
-      headers: key ? { [header]: key, Accept: 'application/json' } : { Accept: 'application/json' },
+      headers: { ...headers, Accept: 'application/json' },
       signal: AbortSignal.timeout(8_000),
     })
     if (!result.ok) throw new Error('CoinGecko is temporarily unavailable.')
@@ -28,13 +32,19 @@ function coinGeckoClient({ key, plan = 'demo', fetcher = fetch }) {
   }
 }
 
-function cachedMarketData(load, now, freshMs, staleMs) {
+function coinGeckoClient({ key, plan = 'demo', fetcher }) {
+  const origin = plan === 'pro' ? 'https://pro-api.coingecko.com' : 'https://api.coingecko.com'
+  const header = plan === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key'
+  return marketClient({ origin, fetcher, headers: key ? { [header]: key } : {} })
+}
+
+function cachedMarketData(load, now, freshMs, staleMs, source = 'CoinGecko') {
   let snapshot
   let pending
   return async () => {
     if (snapshot && now() - snapshot.fetchedAt < freshMs) return { ...snapshot, stale: false }
     pending ??= load().then((data) => {
-      snapshot = { ...data, fetchedAt: now(), source: 'CoinGecko' }
+      snapshot = { ...data, fetchedAt: now(), source }
       return snapshot
     }).finally(() => { pending = undefined })
     try {
@@ -44,6 +54,47 @@ function cachedMarketData(load, now, freshMs, staleMs) {
       throw error
     }
   }
+}
+
+export function createReserveLiquidityService({ now = Date.now, ...options } = {}) {
+  const paid = Boolean(options.key && options.plan === 'pro')
+  const get = paid ? coinGeckoClient(options)
+    : marketClient({ origin: 'https://api.geckoterminal.com', fetcher: options.fetcher })
+  const prefix = paid ? '/api/v3/onchain' : '/api/v2'
+  const services = Object.entries(RESERVE_MINTS).map(([asset, mint]) => cachedMarketData(async () => {
+    const data = await get(`${prefix}/networks/solana/tokens/${mint}/pools`, { include: 'dex' })
+    if (!Array.isArray(data?.data)) throw new Error('Unexpected liquidity response.')
+    const pool = largestUsdcPool(data, mint)
+    return { asset, pool }
+  }, now, 5 * CACHE_FRESH_MS, 30 * CACHE_FRESH_MS, paid ? 'CoinGecko' : 'GeckoTerminal'))
+  return async () => {
+    const results = await Promise.allSettled(services.map((load) => load()))
+    const markets = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+    if (!markets.length) throw new Error('Reserve liquidity is temporarily unavailable.')
+    return { markets }
+  }
+}
+
+function largestUsdcPool(data, mint) {
+  const expected = new Set([`solana_${mint}`, `solana_${USDC_MINT}`])
+  let selected = null
+  for (const row of data.data) {
+    const { attributes, relationships } = row ?? {}
+    const base = relationships?.base_token?.data?.id
+    const quote = relationships?.quote_token?.data?.id
+    const address = attributes?.address
+    const liquidityUsd = Number(attributes?.reserve_in_usd)
+    if (base === quote || !expected.has(base) || !expected.has(quote) ||
+        typeof address !== 'string' || !SOLANA_ADDRESS.test(address) ||
+        !Number.isFinite(liquidityUsd) || liquidityUsd <= (selected?.liquidityUsd ?? 0)) continue
+    const dexId = relationships?.dex?.data?.id
+    const dexName = Array.isArray(data.included) ? data.included.find((item) => item?.type === 'dex' && item.id === dexId)?.attributes?.name : null
+    const h24 = attributes?.volume_usd?.h24
+    const volumeUsd = h24 == null || h24 === '' ? NaN : Number(h24)
+    selected = { address, liquidityUsd, volumeUsd: Number.isFinite(volumeUsd) && volumeUsd >= 0 ? volumeUsd : null,
+      dexName: typeof dexName === 'string' ? dexName : null }
+  }
+  return selected
 }
 
 export function createQuoteService({ now = Date.now, ...options } = {}) {

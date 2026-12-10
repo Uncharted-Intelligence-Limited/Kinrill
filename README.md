@@ -79,6 +79,8 @@ Mainnet reference prices from CoinGecko drive the test portfolio estimate, month
 
 The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets and budget coverage. Spendable USDC and its funding gap stay tied to the entered cash balance and plan. SKR entered here represents a hypothetical reserve.
 
+The simulator also shows the largest direct USDC pool by liquidity among the top Solana pools returned for wrapped SOL and SKR. It displays each pool's total liquidity and 24-hour volume in USD, with a link to its mainnet pool. The backend caches each pool lookup separately. A configured CoinGecko Analyst or higher plan supplies the pool data. Local builds also work with the public GeckoTerminal feed. Pool liquidity values include both assets, and swaps depend on trade size, pricing and fees.
+
 Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance.
 
 ## Devnet verification

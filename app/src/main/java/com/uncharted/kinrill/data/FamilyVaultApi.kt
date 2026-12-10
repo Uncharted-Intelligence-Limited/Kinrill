@@ -12,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
+private val poolAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
+
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 
 class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
@@ -39,6 +41,29 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
         require(usd.isNotEmpty()) { "Market prices are unavailable." }
         val asOf = oldestQuote?.takeIf { it > 0 }
         return MarketPrices(usd, asOf, response.optBoolean("stale") || asOf == null || System.currentTimeMillis() - asOf > 300_000, fiat)
+    }
+
+    suspend fun reserveLiquidity(): Map<String, ReserveLiquidity> {
+        val markets = request("/api/market/reserve-liquidity").getJSONArray("markets")
+        val now = System.currentTimeMillis()
+        return buildMap {
+            for (index in 0 until markets.length()) {
+                val market = markets.optJSONObject(index) ?: continue
+                val asset = market.optString("asset")
+                if (asset != "SOL" && asset != "SKR") continue
+                val fetchedAt = market.optLong("fetchedAt").takeIf { it > 0 && now - it <= ReserveLiquidityMaxAgeMillis } ?: continue
+                val source = LiquiditySource.entries.find { it.name == market.optString("source") } ?: continue
+                val pool = market.optJSONObject("pool")?.let {
+                    val address = it.optString("address").takeIf(poolAddress::matches) ?: return@let null
+                    val liquidity = it.optString("liquidityUsd").toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: return@let null
+                    val volume = it.optString("volumeUsd").toBigDecimalOrNull()?.takeIf { it.signum() >= 0 }
+                    val dexName = it.optString("dexName", "").takeIf { name -> name.isNotBlank() && name != "null" }
+                    ReservePool(address, liquidity, volume, dexName)
+                }
+                if (!market.has("pool") || (!market.isNull("pool") && pool == null)) continue
+                put(asset, ReserveLiquidity(pool, fetchedAt, market.optBoolean("stale") || now - fetchedAt > 5 * 60_000, source))
+            }
+        }
     }
 
     suspend fun positions(family: String): JSONObject = request("/api/kamino/positions?family=${encode(family)}")

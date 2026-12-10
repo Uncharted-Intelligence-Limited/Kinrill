@@ -21,7 +21,10 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.uncharted.kinrill.data.MarketPrices
+import com.uncharted.kinrill.data.LiquiditySource
 import com.uncharted.kinrill.data.MonthlySpending
+import com.uncharted.kinrill.data.ReserveLiquidity
+import com.uncharted.kinrill.data.ReservePool
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAction
@@ -56,6 +59,7 @@ class FamilyVaultScreenTest {
     private var familySelection: String? = null
     private var familyRename: String? = null
     private var archiveRequested = false
+    private var liquidityRefreshes = 0
 
     @Test
     fun jointAdministratorsReviewRemovalAndThresholdChangesSeparately() {
@@ -203,6 +207,30 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("1.67 months of reserve coverage").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("200.00 USDC funding gap").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("100.00 USDC ready to spend").assertExists()
+    }
+
+    @Test
+    fun reserveLiquidityKeepsMissingAndSavedPoolsSeparateFromTheFundingGap() {
+        val now = System.currentTimeMillis()
+        state.value = state.value.copy(priceSnapshot = MarketPrices(mapOf("SOL" to "100".toBigDecimal(),
+            "SKR" to "0.02".toBigDecimal(), "USDC" to "1".toBigDecimal()), now, false), reserveLiquidity = mapOf(
+            "SOL" to ReserveLiquidity(ReservePool("A".repeat(44), "1000000".toBigDecimal(), "42000".toBigDecimal(), "Orca"),
+                now, false, LiquiditySource.GeckoTerminal),
+            "SKR" to ReserveLiquidity(null, now, true, LiquiditySource.GeckoTerminal),
+        ))
+        openScreen()
+        compose.onNodeWithText("Test reserve coverage").performScrollTo().performClick()
+        compose.onNodeWithText("Use example amounts").performScrollTo().performClick()
+        compose.onNodeWithText("Mainnet USDC pools").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("$1,000,000.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("$42,000.00 traded in 24 hours").assertExists()
+        compose.onNodeWithText("SKR / USDC").assertExists()
+        compose.onNodeWithText("No direct USDC pool in these results.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Saved pool data", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Pool data by GeckoTerminal").assertExists()
+        compose.onNodeWithText("Refresh pools").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(2, liquidityRefreshes) }
+        compose.onNodeWithText("200.00 USDC funding gap").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -478,6 +506,7 @@ class FamilyVaultScreenTest {
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
+                    onReserveLiquidity = { liquidityRefreshes++ },
                 )
             }
         }

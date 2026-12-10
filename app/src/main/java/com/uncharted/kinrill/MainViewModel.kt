@@ -24,6 +24,8 @@ import com.uncharted.kinrill.data.DefaultMonthlyBudget
 import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
+import com.uncharted.kinrill.data.ReserveLiquidity
+import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
 import com.uncharted.kinrill.data.referenceCurrency
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
@@ -82,6 +84,8 @@ data class WalletUiState(
     val referenceCurrency: String = DefaultReferenceCurrency,
     val solHistory: SolHistory? = null,
     val historyLoading: Boolean = false,
+    val reserveLiquidity: Map<String, ReserveLiquidity> = emptyMap(),
+    val liquidityLoading: Boolean = false,
     val spending: BigInteger? = null,
     val savings: BigInteger? = null,
     val collateral: BigInteger? = null,
@@ -301,6 +305,26 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 _uiState.update { it.copy(solHistory = it.solHistory?.copy(stale = true)) }
             } finally {
                 _uiState.update { it.copy(historyLoading = false) }
+            }
+        }
+    }
+
+    fun refreshReserveLiquidity() {
+        if (_uiState.value.liquidityLoading) return
+        _uiState.update { it.copy(liquidityLoading = true) }
+        viewModelScope.launch {
+            val fresh = try {
+                api.reserveLiquidity()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val now = System.currentTimeMillis()
+            _uiState.update { state ->
+                val saved = state.reserveLiquidity.filterValues { now - it.fetchedAt <= ReserveLiquidityMaxAgeMillis }
+                    .mapValues { (_, market) -> market.copy(stale = true) }
+                state.copy(reserveLiquidity = saved + fresh, liquidityLoading = false)
             }
         }
     }

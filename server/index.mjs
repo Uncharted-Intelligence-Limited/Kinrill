@@ -1,12 +1,13 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { createQuoteService, createSolHistoryService } from './quotes.mjs'
+import { createQuoteService, createReserveLiquidityService, createSolHistoryService } from './quotes.mjs'
 
 const port = Number(process.env.PORT ?? 47918)
 const host = process.env.HOST ?? '127.0.0.1'
 const coinGecko = { key: process.env.COINGECKO_API_KEY, plan: process.env.COINGECKO_PLAN }
 const getQuotes = createQuoteService(coinGecko)
 const getSolHistory = createSolHistoryService(coinGecko)
+const getReserveLiquidity = createReserveLiquidityService(coinGecko)
 const fingerprints = [...new Set((process.env.KINRILL_APP_CERT_FINGERPRINTS ?? '').split(',')
   .map((entry) => entry.trim().toUpperCase()).filter(Boolean))]
 if (fingerprints.some((fingerprint) => !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint))) {
@@ -60,6 +61,15 @@ createServer(async (request, response) => {
       return json(response, 200, history, history.stale ? 'no-store' : 'public, max-age=300')
     } catch {
       return json(response, 503, { message: 'SOL price history is temporarily unavailable.' })
+    }
+  }
+  if (path === '/api/market/reserve-liquidity' && request.method === 'GET') {
+    try {
+      const liquidity = await getReserveLiquidity()
+      const fresh = liquidity.markets.length === 2 && liquidity.markets.every((market) => !market.stale)
+      return json(response, 200, liquidity, fresh ? 'public, max-age=60' : 'no-store')
+    } catch {
+      return json(response, 503, { message: 'Reserve liquidity is temporarily unavailable.' })
     }
   }
   if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt'].includes(path)) {
