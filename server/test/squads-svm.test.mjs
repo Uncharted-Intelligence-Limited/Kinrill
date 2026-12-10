@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { address, getBase58Decoder, getTransactionDecoder } from '@solana/kit'
-import { AccountLayout, AccountState, MintLayout, TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import { AccountLayout, AccountState, createTransferCheckedInstruction, MintLayout, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import * as squads from '@sqds/multisig'
 import {
@@ -263,6 +263,16 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
 
     const openPayment = await proposeVaultAction(owner, family, 'spending', usdcTransfer(vault, vault, merchant, 10_000n), 'Open payment')
     registerProposal(openPayment.plan, openPayment.transactionIndex)
+    const verifiedPayment = (await readFamily(family)).proposals.find(({ index }) => index === String(openPayment.transactionIndex))
+    assert.ok(verifiedPayment.description.includes(`Transfer 0.01 USDC to ${merchant.toBase58()}`))
+    assert.equal(accountInfo(joint, merchantToken), null)
+
+    const missingDestination = getUsdcAccount(other)
+    const plainTransfer = createTransferCheckedInstruction(vaultToken, usdc, missingDestination, vault, 17n, USDC_DECIMALS)
+    const unverified = await proposeVaultAction(owner, family, 'spending', [plainTransfer], 'Transfer without recipient proof')
+    registerProposal(unverified.plan, unverified.transactionIndex)
+    const unresolvedPayment = (await readFamily(family)).proposals.find(({ index }) => index === String(unverified.transactionIndex))
+    assert.ok(unresolvedPayment.description.includes(`Transfer 0.000017 USDC to token account ${missingDestination.toBase58()}`))
     const approvedPayment = await proposeVaultAction(owner, family, 'spending', usdcTransfer(vault, vault, merchant, 20_000n), 'Approved payment')
     await approveAsOther(registerProposal(approvedPayment.plan, approvedPayment.transactionIndex), approvedPayment.transactionIndex)
 
@@ -280,6 +290,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     assert.equal(updated.threshold, 1)
     assert.deepEqual(updated.administrators, [owner.toBase58()])
     assert.deepEqual(updated.proposals.map(({ index }) => index), [String(approvedPayment.transactionIndex)])
+    assert.ok(updated.proposals[0].description.includes(`Transfer 0.02 USDC to ${merchant.toBase58()}`))
     await assert.rejects(approveProposal(other, family, openPayment.transactionIndex), /requires a Kinrill administrator/)
     const stillExecutable = await executeVaultAction(owner, family, approvedPayment.transactionIndex, async () => {})
     const paid = succeeds(simulate(joint, owner, stillExecutable.instructions))

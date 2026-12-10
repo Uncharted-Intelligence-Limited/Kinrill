@@ -263,6 +263,13 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.equal(proposed.proposalIndex, String(++index))
     sim.adoptSimulation()
     assert.equal(tokens(getUsdcAccount(spending)), balanceBefore)
+    const pendingSettlement = (await getFamily(action.family)).proposals.find(({ index }) => index === proposed.proposalIndex)
+    assert.deepEqual(pendingSettlement.description.split('\n').slice(1, 4), [
+      `Transfer 0.001234 USDC to ${owner.toBase58()}`,
+      `Transfer 0.002345 USDC to ${member.toBase58()}`,
+      `Transfer 0.003456 USDC to ${merchant.toBase58()}`,
+    ])
+    assert.equal(pendingSettlement.description.split('\n').filter((line) => line.startsWith('Transfer ')).length, 4)
     const ataBalances = recipients.map((wallet) => tokens(getUsdcAccount(wallet)))
     await prepareFamilyAction({ ...action, kind: 'execute', index: proposed.proposalIndex })
     sim.adoptSimulation()
@@ -275,6 +282,9 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
       recipient: fourth.toBase58(), amount: String(rentSol) })
     assert.equal(withdrawal.proposalIndex, String(++index))
     sim.adoptSimulation()
+    const pendingWithdrawal = (await getFamily(action.family)).proposals.find(({ index }) => index === withdrawal.proposalIndex)
+    const expectedSol = `${rentSol / 1_000_000_000n}.${(rentSol % 1_000_000_000n).toString().padStart(9, '0')}`.replace(/\.?0+$/, '')
+    assert.ok(pendingWithdrawal.description.includes(`Transfer ${expectedSol} SOL to ${fourth.toBase58()}`))
     await prepareFamilyAction({ ...action, kind: 'execute', index: withdrawal.proposalIndex })
     sim.adoptSimulation()
     assert.ok(!account(spending).exists || account(spending).lamports === 0n)
