@@ -644,6 +644,24 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun walletWithoutAFamilyCanExploreSavingsAndCreditBeforeCreatingOne() {
+        state.value = WalletUiState(address = "new-wallet")
+        openScreen()
+        compose.onNodeWithText("Kamino Lend", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("Create a family to supply USDC to Kamino Lend.").assertIsDisplayed()
+        compose.onNodeWithText("Create family").assertIsEnabled()
+        compose.onNodeWithText("Supply", substring = false).assertDoesNotExist()
+
+        compose.onNodeWithText("Home", substring = false).performClick()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("SOL price stress test").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("USDC debt").assertDoesNotExist()
+        compose.onNodeWithText("Test planned borrowing").performScrollTo().performClick()
+        compose.onNodeWithText("Example market inputs").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, review) }
+    }
+
+    @Test
     fun householdBudgetUsesConfirmedMonthlySpendAndTheRemainingFundingNeed() {
         val month = MonthlySpending(1_796_083_200, BigInteger.valueOf(386_500_000))
         val livePrices = MarketPrices(mapOf("SOL" to "120".toBigDecimal(), "USDC" to "1".toBigDecimal()), 1, false)

@@ -201,7 +201,8 @@ fun FamilyVaultScreen(
     var moveDestination by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var qr by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
-    val pages = if (state.admin) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
+    val canViewSavingsAndCredit = state.admin || state.family == null
+    val pages = if (canViewSavingsAndCredit) Page.entries else listOf(Page.Home, Page.Family, Page.Activity)
     val activeTab = tab.takeIf { it in pages } ?: Page.Home
     val pageScroll = rememberScrollState()
     val budgetSection = remember { BringIntoViewRequester() }
@@ -437,7 +438,13 @@ fun FamilyVaultScreen(
                     }
                     Page.Earn -> {
                         Title("Earn", "USDC savings for the household")
-                        Panel {
+                        if (state.family == null) Panel {
+                            Text("Create a family to supply USDC to Kamino Lend.", color = colors.onSurfaceVariant)
+                            if (state.address == null) Button(onClick = onConnect) { Text("Connect wallet") }
+                            else Button(onClick = { onPrepare(FamilyAction.Create, emptyMap()) }, enabled = !state.isLoading) {
+                                Text("Create family")
+                            }
+                        } else Panel {
                             Metric("Supplied to Kamino Lend", state.savingsSupplied?.let(::usdc) ?: "—")
                             Metric("Ready to supply", state.savings?.let(::usdc) ?: "—")
                             Metric("SOL for account setup", state.savingsSol?.let { "${formatAmount(it, 9)} SOL" } ?: "—")
@@ -690,7 +697,7 @@ fun FamilyVaultScreen(
         LaunchedEffect(Unit) { onReserveLiquidity() }
         ReserveScenarioDialog(state, onRefreshLiquidity = onReserveLiquidity) { reserveScenario = false }
     }
-    if (creditPlan && state.admin) CreditPlanDialog(state) { creditPlan = false }
+    if (creditPlan && canViewSavingsAndCredit) CreditPlanDialog(state) { creditPlan = false }
     if (earningsPlan && state.admin) {
         EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy"), state.earningsSharePercent,
             state.earningsShareRevision, state.isLoading, state.message, onRefresh,
