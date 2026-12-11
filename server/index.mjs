@@ -82,7 +82,9 @@ createServer(async (request, response) => {
       const query = new URL(request.url, 'http://localhost').searchParams
       if (path === '/api/wallet' && request.method === 'GET') return json(response, 200, await getWalletFunds(query.get('address')))
       if (path === '/api/family' && request.method === 'GET') return json(response, 200, await getFamily(query.get('address')))
-      if (path === '/api/activity' && request.method === 'GET') return json(response, 200, await getActivity(query.get('address'), query.get('wallet')))
+      if (path === '/api/activity' && request.method === 'GET') {
+        return json(response, 200, await getActivity(query.get('address'), query.get('wallet'), query.get('cursor')))
+      }
       if (path === '/api/budget' && request.method === 'GET') {
         const { getBudgetPlan } = await import('./budget-plan.mjs')
         const address = query.get('address')

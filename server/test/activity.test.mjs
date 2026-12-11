@@ -226,7 +226,7 @@ test('labels moves between any family vaults using the exact SPL transfer and ba
 })
 
 test('keeps confirmed signatures when the RPC cannot return every parsed transaction', async (t) => {
-  const signatures = Array.from({ length: 5 }, (_, slot) => ({ signature: String(slot), slot, blockTime: 100 + slot }))
+  const signatures = Array.from({ length: 5 }, (_, slot) => ({ signature: String(slot), slot, blockTime: 100 + slot })).reverse()
   t.mock.method(connection, 'getSignaturesForAddress', async () => signatures)
   t.mock.method(connection, 'getParsedTransactions', async (batch) => {
     if (batch.length === 1) throw new Error('RPC rate limit')
@@ -238,6 +238,53 @@ test('keeps confirmed signatures when the RPC cannot return every parsed transac
   assert.equal(activity[4].detailsAvailable, false)
   assert.equal(activity[4].timestamp, 100)
   assert.equal(detailsIncomplete, true)
+})
+
+test('pages across overlapping vault histories without skipping older signatures', async (t) => {
+  const newest = Array.from({ length: 35 }, (_, index) => ({
+    signature: encode.decode(new Uint8Array(64).fill(100 + index)), slot: 100 - index, blockTime: 100 - index,
+  }))
+  const byAddress = new Map([
+    [family.toBase58(), newest.filter((_, index) => index % 2 === 0)],
+    [spending.toBase58(), newest.filter((_, index) => index % 2 === 1 || index % 6 === 0)],
+  ])
+  t.mock.method(connection, 'getSignaturesForAddress', async (address, { limit, before }) => {
+    const entries = byAddress.get(address.toBase58()) ?? []
+    const start = before ? entries.findIndex(({ signature }) => signature === before) + 1 : 0
+    if (before) assert.ok(start > 0)
+    return entries.slice(start, start + limit)
+  })
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) =>
+    signatures.map(() => transaction({ accounts: [family], before: [], after: [] })))
+  const first = await loadActivity(family)
+  assert.equal(first.activity.length, 16)
+  assert.ok(first.nextCursor)
+  await assert.rejects(loadActivity(publicKey(15), undefined, first.nextCursor), /no longer valid/)
+  const second = await loadActivity(family, undefined, first.nextCursor)
+  const last = await loadActivity(family, undefined, second.nextCursor)
+  assert.equal(second.activity.length, 16)
+  assert.equal(last.nextCursor, null)
+  assert.deepEqual([...first.activity, ...second.activity, ...last.activity].map(({ signature }) => signature), newest.map(({ signature }) => signature))
+})
+
+test('resumes a member page at the last classified receipt and preserves the wallet filter', async (t) => {
+  const member = publicKey(2)
+  const recent = Array.from({ length: 39 }, (_, index) => ({
+    signature: encode.decode(new Uint8Array(64).fill(100 + index)), slot: 300 - index, blockTime: 300 - index,
+  }))
+  const accepted = new Set(recent.filter((_, index) => index % 2 === 0).map(({ signature }) => signature))
+  t.mock.method(connection, 'getSignaturesForAddress', async (address, { before }) => {
+    if (!address.equals(member)) return []
+    return recent.slice(before ? recent.findIndex(({ signature }) => signature === before) + 1 : 0)
+  })
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => transaction({
+    accounts: accepted.has(signature) ? [member, family] : [member, publicKey(3)], before: [], after: [],
+  })))
+  const first = await loadActivity(family, member)
+  assert.equal(first.activity.length, 16)
+  const last = await loadActivity(family, member, first.nextCursor)
+  assert.equal(last.nextCursor, null)
+  assert.deepEqual([...first.activity, ...last.activity].map(({ signature }) => signature), [...accepted])
 })
 
 test('finds a member receipt in their wallet history and excludes unrelated wallet transactions', async (t) => {
@@ -325,7 +372,7 @@ test('attributes an executed request only when the stored consent and exact CPI 
   t.mock.method(connection, 'getParsedTransactions', async () => [confirmed])
   const memberActivity = await loadActivity(family, member)
   assert.deepEqual(memberActivity.activity, [{
-    ...attributed, signature: 'approved-request', timestamp: 104, failed: false, feePayer: admin.toBase58(), detailsAvailable: true,
+    ...attributed, signature: 'approved-request', slot: 104, timestamp: 104, failed: false, feePayer: admin.toBase58(), detailsAvailable: true,
   }])
   assert.deepEqual((await loadActivity(family, publicKey(6))).activity, [])
 })

@@ -132,6 +132,7 @@ fun FamilyVaultScreen(
     onDisconnect: () -> Unit,
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
+    onLoadOlderActivity: () -> Unit = {},
     onRefreshWalletFunds: () -> Unit = {},
     onDismissWalletSetup: () -> Unit = {},
     onBudget: (String, Long) -> Unit,
@@ -214,7 +215,8 @@ fun FamilyVaultScreen(
     }.orEmpty()
     val activityReceipts = (activity + state.submittedReceipts).distinctBy(FamilyReceipt::id).sortedWith(
         compareByDescending<FamilyReceipt> { it.status in setOf("Awaiting confirmation", "Checking wallet submission") }
-            .thenByDescending { it.timestampSeconds ?: it.submittedAtSeconds ?: 0L },
+            .thenByDescending { it.timestampSeconds ?: it.submittedAtSeconds ?: 0L }
+            .thenByDescending { it.slot ?: 0L },
     )
     val selectedReceipt = selectedReceiptId?.let { selected ->
         val resolved = state.submittedReceipts.firstOrNull { it.localId == selected }?.id ?: selected
@@ -605,18 +607,27 @@ fun FamilyVaultScreen(
                                     }
                                 }
                             }
-                            if (state.activityDetailsIncomplete) {
+                            if (state.activityError) Text("Activity could not be loaded. Try again.", color = colors.error)
+                            else if (state.activityDetailsIncomplete) {
                                 Text("Some transaction details are temporarily unavailable.")
                             } else if (receipts.isEmpty()) {
                                 Text(when {
-                                    memberFilter != null -> "No recent payments for this wallet."
+                                    state.activityLoading -> "Loading activity…"
+                                    memberFilter != null -> "No loaded payments for this wallet."
                                     state.family == null -> "Join a family to see its transactions."
                                     else -> "No confirmed family transactions yet."
                                 })
                             }
-                            if (state.family != null || state.submittedReceipts.isNotEmpty()) OutlinedButton(onClick = onRefresh) { Text("Refresh") }
+                            if (state.family != null || state.submittedReceipts.isNotEmpty()) {
+                                OutlinedButton(onClick = onRefresh, enabled = !state.activityLoading) { Text("Refresh") }
+                            }
                         }
                         receipts.forEach { receipt -> ReceiptRow(receipt, state.address) { selectedReceiptId = receipt.id } }
+                        if (state.activityCursor != null) {
+                            FilledTonalButton(onClick = onLoadOlderActivity, enabled = !state.activityLoading && !state.familyAccessLoading) {
+                                Text(if (state.activityLoading) "Loading activity…" else "Load older activity")
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.size(2.dp))

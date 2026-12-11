@@ -147,8 +147,9 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun family(family: String): JSONObject = request("/api/family?address=${encode(family)}")
 
-    suspend fun activity(family: String, wallet: String? = null): JSONObject =
-        request("/api/activity?address=${encode(family)}" + (wallet?.let { "&wallet=${encode(it)}" } ?: ""))
+    suspend fun activity(family: String, wallet: String? = null, cursor: String? = null): JSONObject =
+        request("/api/activity?address=${encode(family)}" + (wallet?.let { "&wallet=${encode(it)}" } ?: "") +
+            (cursor?.let { "&cursor=${encode(it)}" } ?: ""))
 
     suspend fun prepare(action: JSONObject): JSONObject = request("/api/prepare", action)
 

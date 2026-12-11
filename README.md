@@ -168,6 +168,8 @@ With a saved handoff that had no wallet signature, the emulator blocked a second
 
 Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter recent receipts by member or open **View payments** from a member’s allowance. Former members remain selectable when a recent receipt identifies them.
 
+Choose **Load older activity** to continue through the selected family's available Devnet history. The API tracks each relevant account's position separately. Android adds receipts by transaction signature and keeps the current member filter. Available history depends on the RPC provider's retention.
+
 Activity also records confirmed Squads executions that grant, update or revoke a spending allowance. Open the receipt to see the allowance account and transaction signature. A proposed change appears in the proposals list until it executes. If the original Squads configuration account has been closed or the RPC cannot read it, Activity shows a general settings update and retains the transaction link.
 
 SOL receipts show vault funding, withdrawals and collateral movements in SOL. For Kamino collateral, Activity uses the wrapped SOL transfer executed by the reserve, so the amount on a release receipt is the received SOL. If the RPC cannot establish that transfer, the receipt retains its transaction link and leaves the amount blank.

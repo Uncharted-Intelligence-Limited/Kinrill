@@ -95,6 +95,7 @@ data class FamilyReceipt(
     val localId: String? = null,
     val allowances: List<String> = emptyList(),
     val asset: ReceiptAsset = ReceiptAsset.USDC,
+    val slot: Long? = null,
 ) {
     val id: String get() = signature ?: requireNotNull(localId)
     fun amountText(): String? = amount?.let { "${formatAmount(it, asset.decimals)} ${asset.name}" }

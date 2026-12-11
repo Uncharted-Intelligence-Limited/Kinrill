@@ -4,7 +4,7 @@ import { getBase58Encoder } from '@solana/kit'
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { generated, getProposalPda, getSpendingLimitPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
 import { PublicKey, SystemProgram } from '@solana/web3.js'
-import type { ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
+import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
 import { getUsdcAccount, getVault, vaultIndexes } from './squads.ts'
 import { connection } from './transactions.ts'
@@ -12,6 +12,7 @@ import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './type
 
 export type ActivityItem = {
   signature: string
+  slot: number
   timestamp: number | null
   amount?: bigint
   asset?: 'SOL'
@@ -50,21 +51,64 @@ function vaultAccounts(multisig: PublicKey) {
   }
 }
 
-export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): Promise<{ activity: ActivityItem[]; detailsIncomplete: boolean }> {
+type ActivityPosition = string | null
+const endOfHistory = 'end'
+const activityPageSize = 16
+
+function readActivityCursor(cursor: string | null, scope: string, count: number): ActivityPosition[] {
+  if (cursor === null) return Array<ActivityPosition>(count).fill(null)
+  try {
+    if (!/^[A-Za-z0-9_-]{1,1200}$/.test(cursor)) throw new Error()
+    const { scope: savedScope, positions } = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    if (savedScope === scope && Array.isArray(positions) && positions.length === count && positions.every((entry) =>
+      entry === null || entry === endOfHistory || typeof entry === 'string' && /^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(entry))) return positions
+  } catch {
+    // Reject invalid or mismatched history cursors before calling the RPC.
+  }
+  throw new Error('This activity page is no longer valid. Refresh the family history.')
+}
+
+export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey, cursor: string | null = null): Promise<{
+  activity: ActivityItem[]; detailsIncomplete: boolean; nextCursor: string | null;
+}> {
   const vaults = vaultAccounts(multisigPda)
   const addresses = [multisigPda, ...Object.values(vaults)]
-  const historyAddresses = wallet ? [wallet] : addresses
-  const recent = historyAddresses.map((address) =>
-    connection.getSignaturesForAddress(address, { limit: wallet ? 48 : 12 }, 'confirmed'))
-  let familyHistoryUnavailable = false
-  if (wallet) recent.push(connection.getSignaturesForAddress(vaults.spendingUsdc, { limit: 12 }, 'confirmed').catch(() => {
-    familyHistoryUnavailable = true
-    return []
+  const historyAddresses = wallet && !wallet.equals(vaults.spendingUsdc) ? [wallet, vaults.spendingUsdc] : wallet ? [wallet] : addresses
+  const personalWallet = wallet?.toBase58()
+  const scope = `${multisigPda.toBase58()}:${personalWallet ?? ''}`
+  const positions = readActivityCursor(cursor, scope, historyAddresses.length)
+  const limit = wallet ? 60 : activityPageSize
+  const groups = await Promise.all(historyAddresses.map(async (address, index) => {
+    const before = positions[index]
+    if (before === endOfHistory) return { entries: [], next: 0, before, unavailable: false }
+    try {
+      const entries = await connection.getSignaturesForAddress(address, { limit, before: before ?? undefined }, 'confirmed')
+      return { entries, next: 0, before, unavailable: false }
+    } catch (error) {
+      if (!wallet || index === 0) throw error
+      return { entries: [], next: 0, before, unavailable: true }
+    }
   }))
-  const groups = await Promise.all(recent)
-  const entries = [...new Map(groups.flat().map((entry) => [entry.signature, entry])).values()]
-    .sort((a, b) => b.slot - a.slot).slice(0, wallet ? 60 : 16)
-  if (!entries.length) return { activity: [], detailsIncomplete: familyHistoryUnavailable }
+  const checkpoint = () => groups.map(({ entries, next, before, unavailable }) => {
+    if (unavailable) return before
+    if (next === entries.length && entries.length < limit) return endOfHistory
+    return next ? entries[next - 1].signature : before
+  })
+  const entries: ConfirmedSignatureInfo[] = []
+  const checkpoints = [checkpoint()]
+  const selected = new Set<string>()
+  while (entries.length < limit) {
+    const heads = groups.map(({ entries, next }) => entries[next])
+    const newest = heads.filter(Boolean).sort((a, b) => b.slot - a.slot)[0]
+    if (!newest) break
+    for (const [index, head] of heads.entries()) {
+      if (head?.signature === newest.signature) groups[index].next++
+    }
+    if (selected.has(newest.signature)) continue
+    selected.add(newest.signature)
+    entries.push(newest)
+    checkpoints.push(checkpoint())
+  }
   const transactions: (ParsedTransactionWithMeta | null)[] = []
   for (let offset = 0; offset < entries.length; offset += 4) {
     try {
@@ -78,19 +122,25 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey): 
     }
   }
   const familyAddresses = new Set(addresses.map((address) => address.toBase58()))
-  const personalWallet = wallet?.toBase58()
   const configurations = await loadActivityConfigurations(transactions, multisigPda)
-  const activity = entries.flatMap((entry, index) => {
+  const activity: ActivityItem[] = []
+  let consumed = 0
+  for (const [index, entry] of entries.entries()) {
+    if (personalWallet && index >= transactions.length) break
+    consumed++
     const transaction = transactions[index]
     const accounts = transaction?.transaction.message.accountKeys
     const feePayer = accounts?.[0]?.pubkey.toBase58()
-    if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) return []
+    if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) continue
     const details = describeActivity(transaction ?? null, multisigPda, vaults, configurations)
-    if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) return []
-    return [{ signature: entry.signature, timestamp: entry.blockTime ?? null, failed: !!(entry.err ?? transaction?.meta?.err),
-      feePayer, detailsAvailable: !!transaction, ...details }]
-  }).slice(0, 16)
-  return { activity, detailsIncomplete: familyHistoryUnavailable || entries.some((_entry, index) => !transactions[index]) }
+    if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) continue
+    activity.push({ signature: entry.signature, slot: entry.slot, timestamp: entry.blockTime ?? null, failed: !!(entry.err ?? transaction?.meta?.err),
+      feePayer, detailsAvailable: !!transaction, ...details })
+    if (activity.length === activityPageSize) break
+  }
+  const next = consumed === entries.length ? checkpoint() : checkpoints[consumed]
+  const nextCursor = next.some((position) => position !== endOfHistory) ? Buffer.from(JSON.stringify({ scope, positions: next })).toString('base64url') : null
+  return { activity, nextCursor, detailsIncomplete: groups.some(({ unavailable }) => unavailable) || entries.some((_entry, index) => !transactions[index]) }
 }
 
 export function describeActivity(

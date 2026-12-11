@@ -136,6 +136,10 @@ data class WalletUiState(
     val chainTime: Long = 0,
     val receipts: List<FamilyReceipt> = emptyList(),
     val activityDetailsIncomplete: Boolean = false,
+    val activityCursor: String? = null,
+    val activityLoading: Boolean = false,
+    val activityError: Boolean = false,
+    val browsedOlderActivity: Boolean = false,
     val submittedReceipts: List<FamilyReceipt> = emptyList(),
     val review: TransactionReview? = null,
     val allowancePaymentFailure: AllowancePaymentFailure? = null,
@@ -170,6 +174,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
     private val api = FamilyVaultApi()
     private var familyRefreshRequest: Job? = null
+    private var olderActivityRequest: Job? = null
     private var walletFundsRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val families = SavedFamilies(preferences)
@@ -245,6 +250,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         boundWallet = true
         walletFundsRequest?.cancel()
         sentPaymentLookup?.cancel()
+        olderActivityRequest?.cancel()
         val family = address?.let(families::current)
         val sharedBudget = preferences.cachedSharedBudget(family)
         val savedFamilies = address?.let(families::list).orEmpty()
@@ -256,6 +262,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 message = null,
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
+                activityCursor = null, activityLoading = false, activityError = false, browsedOlderActivity = false,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
                 paymentRequestAlertsEnabled = false,
@@ -280,10 +287,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
             _uiState.update { it.copy(priceSnapshot = snapshot ?: it.priceSnapshot?.copy(stale = true)) }
         }
         familyRefreshRequest?.cancel()
+        olderActivityRequest?.cancel()
         val state = _uiState.value
         val family = state.family ?: return
         val wallet = state.address ?: return
-        _uiState.update { it.copy(familyAccessLoading = true, monthlySpending = null, monthlySpendingLoading = it.admin) }
+        _uiState.update { it.copy(familyAccessLoading = true, monthlySpending = null, monthlySpendingLoading = it.admin,
+            activityLoading = true, activityError = false) }
         familyRefreshRequest = viewModelScope.launch {
             fun updateFamily(change: (WalletUiState) -> WalletUiState) {
                 _uiState.update { if (isActive && it.family == family && it.address == wallet) change(it) else it }
@@ -293,7 +302,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                updateFamily { it.copy(familyAccessLoading = false, monthlySpendingLoading = false, message = error.message) }
+                updateFamily { it.copy(familyAccessLoading = false, monthlySpendingLoading = false, activityLoading = false, message = error.message) }
                 return@launch
             }
             val administrators = data.getJSONArray("administrators").strings()
@@ -306,6 +315,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
             updateFamily { current ->
                 current.copy(
                     familyAccessLoading = false, admin = admin, administrators = if (admin) administrators else emptyList(),
+                    receipts = if (current.admin == admin) current.receipts else emptyList(),
+                    activityCursor = current.activityCursor.takeIf { current.admin == admin },
+                    browsedOlderActivity = current.browsedOlderActivity && current.admin == admin,
                     alertsEnabled = admin && alertsEnabled, alertPage = current.alertPage.takeIf { admin },
                     chainTime = data.optLong("chainTime"),
                     paymentRequests = if (admin) current.paymentRequests else emptyList(),
@@ -369,30 +381,69 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 }
             }
             launch {
-                runCatching { api.activity(family, wallet.takeUnless { admin }) }.onSuccess { response ->
-                    val entries = response.getJSONArray("activity").objects()
-                    val receipts = entries.map { entry ->
-                        FamilyReceipt(entry.getString("signature"), entry.getString("title"),
-                            if (entry.getBoolean("failed")) "Failed" else "Confirmed",
-                            entry.optString("amount").toBigIntegerOrNull(),
-                            entry.optString("member").takeIf { it.isNotEmpty() },
-                            entry.optLong("timestamp").takeIf { it > 0 },
-                            entry.optString("feePayer").takeIf { it.isNotEmpty() },
-                            entry.optString("recipient").takeIf { it.isNotEmpty() },
-                            entry.optString("allowance").takeIf { it.isNotEmpty() },
-                            allowances = entry.optJSONArray("allowances")?.let { addresses ->
-                                List(addresses.length()) { addresses.getString(it) }
-                            }.orEmpty(),
-                            asset = if (entry.optString("asset") == "SOL") ReceiptAsset.SOL else ReceiptAsset.USDC)
-                    }
+                try {
+                    val page = readActivityPage(family, wallet.takeUnless { admin })
                     updateFamily {
-                        it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },
-                            activityDetailsIncomplete = response.optBoolean("detailsIncomplete") ||
-                                entries.any { entry -> !entry.optBoolean("detailsAvailable", true) })
+                        val known = it.receipts.map(FamilyReceipt::id).toSet()
+                        val keepOlder = it.browsedOlderActivity && page.receipts.any { receipt -> receipt.id in known }
+                        it.copy(receipts = if (keepOlder) (page.receipts + it.receipts).distinctBy(FamilyReceipt::id) else page.receipts,
+                            activityCursor = if (keepOlder) it.activityCursor else page.nextCursor,
+                            browsedOlderActivity = keepOlder,
+                            activityDetailsIncomplete = page.incomplete || keepOlder && it.activityDetailsIncomplete,
+                            activityLoading = false)
                     }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    updateFamily { it.copy(activityLoading = false, activityError = true) }
                 }
             }
         }
+    }
+
+    fun loadOlderActivity() {
+        val state = _uiState.value
+        val family = state.family ?: return
+        val wallet = state.address ?: return
+        val cursor = state.activityCursor ?: return
+        if (state.activityLoading || state.familyAccessLoading) return
+        _uiState.update { it.copy(activityLoading = true, activityError = false) }
+        olderActivityRequest = viewModelScope.launch {
+            fun updatePage(change: (WalletUiState) -> WalletUiState) = _uiState.update {
+                if (isActive && it.family == family && it.address == wallet && it.admin == state.admin && it.activityCursor == cursor) change(it) else it
+            }
+            try {
+                val page = readActivityPage(family, wallet.takeUnless { state.admin }, cursor)
+                updatePage { it.copy(receipts = (it.receipts + page.receipts).distinctBy(FamilyReceipt::id),
+                    activityCursor = page.nextCursor, browsedOlderActivity = true, activityLoading = false,
+                    activityDetailsIncomplete = it.activityDetailsIncomplete || page.incomplete, activityError = page.nextCursor == cursor) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                updatePage { it.copy(activityLoading = false, activityError = true) }
+            }
+        }
+    }
+
+    private data class ActivityPage(val receipts: List<FamilyReceipt>, val nextCursor: String?, val incomplete: Boolean)
+
+    private suspend fun readActivityPage(family: String, member: String?, cursor: String? = null): ActivityPage {
+        val response = api.activity(family, member, cursor)
+        val entries = response.getJSONArray("activity").objects()
+        val receipts = entries.map { entry ->
+            FamilyReceipt(entry.getString("signature"), entry.getString("title"),
+                if (entry.getBoolean("failed")) "Failed" else "Confirmed",
+                entry.optString("amount").toBigIntegerOrNull(),
+                entry.optString("member").takeIf(String::isNotEmpty), entry.optLong("timestamp").takeIf { it > 0 },
+                entry.optString("feePayer").takeIf(String::isNotEmpty), entry.optString("recipient").takeIf(String::isNotEmpty),
+                entry.optString("allowance").takeIf(String::isNotEmpty),
+                allowances = entry.optJSONArray("allowances")?.let { addresses -> List(addresses.length()) { addresses.getString(it) } }.orEmpty(),
+                asset = if (entry.optString("asset") == "SOL") ReceiptAsset.SOL else ReceiptAsset.USDC,
+                slot = entry.optLong("slot").takeIf { it > 0 })
+        }.filter { member == null || it.member == member || it.feePayer == member }
+        return ActivityPage(receipts,
+            response.optString("nextCursor").takeIf { !response.isNull("nextCursor") && Regex("[A-Za-z0-9_-]{1,1200}").matches(it) },
+            response.optBoolean("detailsIncomplete") || entries.any { !it.optBoolean("detailsAvailable", true) })
     }
 
     fun refreshWalletFunds() {
@@ -1003,6 +1054,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val list = families.list(wallet)
         val sharedBudget = preferences.cachedSharedBudget(address)
         sentPaymentLookup?.cancel()
+        olderActivityRequest?.cancel()
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
@@ -1017,6 +1069,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 earningsSharePercent = preferences.earningsSharePercent(address), earningsShareRevision = null,
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
+                activityCursor = null, activityLoading = false, activityError = false, browsedOlderActivity = false,
                 alertsEnabled = false, alertPage = null)
         }
         resolvePendingLink()

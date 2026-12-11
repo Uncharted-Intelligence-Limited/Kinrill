@@ -8,6 +8,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -71,6 +73,7 @@ class FamilyVaultScreenTest {
 
     private val state = mutableStateOf(WalletUiState(admin = true, family = "family"))
     private var review: Pair<FamilyAction, Map<String, String>>? = null
+    private var olderActivityLoads = 0
     private var paymentRequest: Map<String, String>? = null
     private var scanRequested = false
     private var familySelection: String? = null
@@ -147,6 +150,20 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("0.015001234 SOL").assertIsDisplayed()
         compose.onNodeWithText(signature).assertExists()
         compose.onNodeWithText("Share receipt").assertDoesNotExist()
+    }
+
+    @Test
+    fun loadsOlderReceiptsAndShowsOverlappingSignaturesOnce() {
+        state.value = state.value.copy(activityCursor = "next", receipts = listOf(
+            FamilyReceipt("latest", "Recent payment", "Confirmed", null, timestampSeconds = 2),
+        ))
+        openScreen()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Load older activity").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, olderActivityLoads) }
+        compose.onNodeWithText("Older payment").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Recent payment").assertCountEquals(1)
+        compose.onNodeWithText("Load older activity").assertDoesNotExist()
     }
 
     @Test
@@ -1115,7 +1132,11 @@ class FamilyVaultScreenTest {
                     onDismissWalletSetup = { state.value = state.value.copy(walletSetupRequired = false) },
                     onSwitchFamily = { familySelection = it }, onRenameFamily = { familyRename = it },
                     onArchiveFamily = { archiveRequested = true },
-                    onRefresh = {}, onDismissMessage = {}, onBudget = { amount, revision -> budgetRequest = amount to revision },
+                    onRefresh = {}, onLoadOlderActivity = {
+                        olderActivityLoads++
+                        state.value = state.value.copy(activityCursor = null, receipts = state.value.receipts + state.value.receipts +
+                            FamilyReceipt("older", "Older payment", "Confirmed", null, timestampSeconds = 1))
+                    }, onDismissMessage = {}, onBudget = { amount, revision -> budgetRequest = amount to revision },
                     onScanCode = { scanRequested = true }, onOpenCode = {},
                     onSaveEarningsShare = { percent, revision ->
                         earningsSplitRequest = percent to revision
