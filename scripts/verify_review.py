@@ -2,6 +2,7 @@
 """Check the exact Kinrill review APK and its read-only Devnet dependencies."""
 
 import argparse
+from functools import partial
 import hashlib
 import ipaddress
 import json
@@ -9,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -190,23 +192,56 @@ def check_services(apk, wallets=(), read=read_https, now=None):
             "reserve_liquidity": sorted(reserve_assets), "wallets": balances}
 
 
+def adb_shell(sdk, serial, *command):
+    adb = sdk / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
+    require(adb.is_file(), "Install Android SDK Platform-Tools to check a connected device.")
+    return subprocess.check_output([str(adb), "-s", serial, "shell", shlex.join(command)], text=True, timeout=15)
+
+
+def check_device(apk, shell):
+    package = apk["package"]
+    installed = shell("pm", "path", "--user", "current", package).strip().splitlines()
+    require(len(installed) == 1 and installed[0].startswith("package:") and installed[0].endswith("/base.apk"),
+            "Install the standalone review APK on the selected Android device.")
+    digest = shell("sha256sum", installed[0].removeprefix("package:")).split()
+    require(digest and digest[0] == apk["apk_sha256"], "The selected device is running a different APK.")
+
+    identity = urlsplit(apk["identity"])
+    status = shell("pm", "get-app-links", package)
+    require(any(line.strip() == f"{identity.hostname}: verified" for line in status.splitlines()),
+            f"Android has not verified {identity.hostname}. Check pm get-app-links after domain verification.")
+    for path in PATHS:
+        url = f"{identity.scheme}://{identity.netloc}{path}"
+        # Match Android's normal VIEW dispatch, which only considers default handlers.
+        resolution = shell("cmd", "package", "resolve-activity", "--brief", "--user", "current", "--query-flags", "65536",
+                           "-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", url)
+        require(any(line.strip().startswith(package + "/") for line in resolution.splitlines()),
+                f"Android does not open {path} directly in Kinrill for the current device user.")
+    return {"installed_apk": "verified", "app_links": list(PATHS)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--sdk-dir", type=Path, default=os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
     parser.add_argument("--apk-only", action="store_true", help="Inspect the signed APK without checking its deployment.")
     parser.add_argument("--wallet", action="append", default=[], help="Also read this wallet's balances through the deployed API.")
+    parser.add_argument("--adb-serial", help="Check the exact APK and its App Links on this connected Android 12+ device.")
     args = parser.parse_args()
     try:
         require(args.sdk_dir is not None, "Set ANDROID_HOME or supply --sdk-dir.")
         require(all(WALLET.fullmatch(address) for address in args.wallet), "Use valid Solana wallet addresses.")
-        require(not (args.apk_only and args.wallet), "--wallet requires deployment checks.")
+        require(not (args.apk_only and (args.wallet or args.adb_serial)), "--wallet and --adb-serial require deployment checks.")
         apk = inspect_apk(args.apk, args.sdk_dir)
         if not args.apk_only:
             require(public_host(apk["api"]) and public_host(apk["identity"]), "The APK still points to a local or placeholder host.")
             require(urlsplit(apk["identity"]).port in (None, 443), "Android App Links needs the HTTPS identity on port 443.")
         services = {"status": "skipped; APK inspection only"} if args.apk_only else check_services(apk, args.wallet)
-        print(json.dumps({"apk": apk, "deployment": services, "device_acceptance": "separate wallet connect and sign test"}, indent=2))
+        report = {"apk": apk, "deployment": services}
+        if args.adb_serial:
+            report["device_app_links"] = check_device(apk, partial(adb_shell, args.sdk_dir, args.adb_serial))
+        report["device_acceptance"] = "separate wallet connect and sign test"
+        print(json.dumps(report, indent=2))
         return 0
     except (VerificationError, ValueError, OSError, ET.ParseError, ArithmeticError, subprocess.SubprocessError) as error:
         print(f"Review verification failed: {error}", file=sys.stderr)

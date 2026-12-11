@@ -2,7 +2,7 @@ import unittest
 from urllib.parse import urlencode
 
 from verify_review import (
-    PACKAGE, PATHS, PROBE_WALLET, VerificationError, check_services, inspect_manifest, public_host,
+    PACKAGE, PATHS, PROBE_WALLET, VerificationError, check_device, check_services, inspect_manifest, public_host,
 )
 
 
@@ -86,6 +86,34 @@ class ReviewChecksTest(unittest.TestCase):
         sources[API + "/api/quotes"]["quotes"][0]["updatedAt"] = NOW - 300_001
         with self.assertRaisesRegex(VerificationError, "current SOL, SKR and USDC"):
             self.check(sources)
+
+    def test_device_requires_the_exact_installed_apk_and_all_verified_routes(self):
+        apk = {**inspect_manifest(manifest()), "apk_sha256": "a1" * 32}
+        installed = "/data/app/kinrill/base.apk"
+        resolve = ("cmd", "package", "resolve-activity", "--brief", "--user", "current", "--query-flags", "65536",
+                   "-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d")
+        status = ("pm", "get-app-links", PACKAGE)
+        checksum = ("sha256sum", installed)
+        outputs = {
+            ("pm", "path", "--user", "current", PACKAGE): f"package:{installed}\n",
+            status: "    Domain verification state:\n      wallet.kinrill.example: verified\n",
+            checksum: f"{apk['apk_sha256']}  {installed}\n",
+            **{(*resolve, IDENTITY + path): f"priority=0 isDefault=true\n{PACKAGE}/.MainActivity\n" for path in PATHS},
+        }
+
+        def shell(*command):
+            return outputs[command]
+
+        self.assertEqual(check_device(apk, shell)["app_links"], list(PATHS))
+        outputs[(*resolve, IDENTITY + "/link/pay")] = "android/com.android.internal.app.ResolverActivity\n"
+        with self.assertRaisesRegex(VerificationError, "/link/pay directly"):
+            check_device(apk, shell)
+        outputs[status] = "    Domain verification state:\n      wallet.kinrill.example: approved\n"
+        with self.assertRaisesRegex(VerificationError, "has not verified"):
+            check_device(apk, shell)
+        outputs[checksum] = f"{'b2' * 32}  {installed}\n"
+        with self.assertRaisesRegex(VerificationError, "different APK"):
+            check_device(apk, shell)
 
 
 if __name__ == "__main__":
