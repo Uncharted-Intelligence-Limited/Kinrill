@@ -1,0 +1,83 @@
+name: Build and verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install the Android build SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0"'
+      - name: Build the signed review APK and run Kotlin unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleReview -PkinrillApi=https://review.kinrill.test
+      - name: Verify the APK manifest and signature
+        run: |
+          python3 -m unittest discover -s scripts -p test_verify_review.py
+          python3 scripts/verify_review.py app/build/outputs/apk/review/app-review.apk --apk-only
+
+  backend:
+    name: Backend and container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Run backend tests
+        run: |
+          npm ci --prefix server --no-audit --no-fund
+          node --test server/test/*.test.mjs
+      - name: Build the review API image
+        run: docker build --tag kinrill-api:ci .
+      - name: Check the packaged API and its SQLite database
+        shell: bash
+        run: |
+          fingerprint=$(printf '00:%.0s' {1..31})00
+          container=$(docker run --detach --publish 127.0.0.1::47918 \
+            --env KINRILL_APP_CERT_FINGERPRINTS="$fingerprint" kinrill-api:ci)
+          cleanup() {
+            if [ "$?" -ne 0 ]; then
+              docker logs "$container" >&2 || true
+            fi
+            docker rm --force --volumes "$container" >/dev/null
+          }
+          trap cleanup EXIT
+          endpoint="http://$(docker port "$container" 47918/tcp)"
+          curl --fail --silent --show-error --max-time 5 --retry 6 --retry-all-errors --retry-delay 1 "$endpoint/health" |
+            jq -e '. == {service: "kinrill", network: "devnet"}'
+          curl --fail --silent --show-error "$endpoint/wallet-icon.webp" --output "$RUNNER_TEMP/wallet-icon.webp"
+          cmp server/wallet-icon.webp "$RUNNER_TEMP/wallet-icon.webp"
+          curl --fail --silent --show-error "$endpoint/.well-known/assetlinks.json" |
+            jq -e --arg fingerprint "$fingerprint" \
+              '.[0].target | .package_name == "com.uncharted.kinrill" and .sha256_cert_fingerprints == [$fingerprint]'
+          docker exec "$container" node --input-type=module -e '
+            import { DatabaseSync } from "node:sqlite"
+            const db = new DatabaseSync(process.env.KINRILL_APPROVAL_DB, { readOnly: true })
+            if (process.getuid() === 0 || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type=? AND name=?").get("table", "approval")) {
+              process.exitCode = 1
+            }
+            db.close()
+          '
