@@ -50,4 +50,15 @@ test('explains Devnet fee payer failures before the wallet receives a transactio
   await assert.rejects(prepareTransaction(plan), { name: TransactionSimulationError.name, message: /check its Devnet SOL balance/ })
   failure = 'InsufficientFundsForFee'
   await assert.rejects(prepareTransaction(plan), { name: TransactionSimulationError.name, message: /Open Wallet for the test SOL faucet/ })
+
+  failure = 'AccountNotFound'
+  let feeAccount = null
+  t.mock.method(connection, 'getAccountInfo', async (key, options) => {
+    assert.ok(key.equals(payer))
+    assert.deepEqual(options, { commitment: 'confirmed', minContextSlot: 100 })
+    return feeAccount
+  })
+  await assert.rejects(prepareTransaction(plan), /check its Devnet SOL balance/)
+  feeAccount = { lamports: 10_000 }
+  await assert.rejects(prepareTransaction(plan), /AccountNotFound/)
 })

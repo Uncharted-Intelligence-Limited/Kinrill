@@ -48,7 +48,10 @@ async function simulatePreparedTransaction(
     connection.getFeeForMessage(transaction.message, 'confirmed'),
   ])
   const simulationError = simulation.value.err
-  if (simulationError === 'InvalidAccountForFee') {
+  const emptyFeePayer = simulationError === 'AccountNotFound' && await connection
+    .getAccountInfo(transaction.message.staticAccountKeys[0], { commitment: 'confirmed', minContextSlot })
+    .then((account) => !account || account.lamports === 0, () => false)
+  if (simulationError === 'InvalidAccountForFee' || emptyFeePayer) {
     throw new TransactionSimulationError('Solana could not use this wallet to pay fees. Open Wallet and check its Devnet SOL balance.')
   }
   if (simulationError === 'InsufficientFundsForFee') {
