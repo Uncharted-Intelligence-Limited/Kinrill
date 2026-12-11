@@ -2,6 +2,7 @@ package com.uncharted.kinrill.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -72,6 +74,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -1517,6 +1520,7 @@ private fun ActionDialog(
     var recipients by rememberSaveable(action, initialRecipients) { mutableStateOf(initialRecipients) }
     var period by rememberSaveable(action, initialPeriod) { mutableStateOf(initialPeriod) }
     var sourceVault by rememberSaveable(action, vault) { mutableStateOf(vault) }
+    var creditRequested by rememberSaveable(action, initialAddress, initialAmount) { mutableStateOf(false) }
     val payment = action in setOf(FamilyAction.Pay, FamilyAction.DirectPay, FamilyAction.WithdrawSol)
     val isLimit = action == FamilyAction.Limit
     val isAdministrator = action == FamilyAction.AddAdministrator
@@ -1576,8 +1580,25 @@ private fun ActionDialog(
                     Text("Your request goes to family administrators. If they pay it, your wallet address appears in Kinrill’s public Devnet activity.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (approvalOnly || onRequestApproval != null && currentFailure != null) {
+                    Row(Modifier.fillMaxWidth().toggleable(creditRequested, enabled = !checkingAllowance, role = Role.Checkbox,
+                        onValueChange = { creditRequested = it }), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = creditRequested, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                        Column {
+                            Text("Ask to use family credit", style = MaterialTheme.typography.bodyMedium)
+                            Text("Administrators decide whether to borrow USDC.", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
                 if (onRequestApproval != null) OutlinedButton(enabled = !checkingAllowance && address.isNotBlank() && amount.isNotBlank(),
-                    onClick = { onRequestApproval(mapOf("amount" to amount, "recipient" to address)) }) { Text("Request administrator payment") }
+                    onClick = {
+                        onRequestApproval(buildMap {
+                            put("amount", amount)
+                            put("recipient", address)
+                            if (creditRequested && currentFailure != null) put("creditRequested", "true")
+                        })
+                    }) { Text("Request administrator payment") }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !checkingAllowance) { Text("Cancel") } },
@@ -1587,6 +1608,7 @@ private fun ActionDialog(
                 onClick = { onSubmit(buildMap {
                     if (!isAdministrator) put("amount", amount)
                     if (payment) put("recipient", address)
+                    if (approvalOnly && creditRequested) put("creditRequested", "true")
                     if (isAdministrator) put("member", address)
                     if (isLimit) {
                         put("member", address)

@@ -757,7 +757,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 val recipient = fields.getValue("recipient").trim()
                 FamilyLink(FamilyLink.Kind.Member, recipient).encode()
                 val amount = parseAmount(fields.getValue("amount"), UsdcDecimals)
-                val request = PaymentApproval(family, wallet, recipient, amount, sharedWithAdmins = true)
+                val request = PaymentApproval(family, wallet, recipient, amount, sharedWithAdmins = true,
+                    creditRequested = fields["creditRequested"] == "true")
                 val message = request.message()
                 val signedPayload = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
                 val signature = walletMessageSignature(message, signedPayload)

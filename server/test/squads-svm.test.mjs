@@ -496,9 +496,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       }
       function signedRequest(label = 'Kinrill payment approval v2') {
         const terms = { ...request, nonce: randomUUID() }
-        const consent = label.endsWith('v3') ? ['Share this request with current family administrators.'] : []
+        const creditRequested = label.endsWith('v4')
+        const consent = creditRequested ? ['Share this request with current family administrators.',
+          'Ask the family to consider borrowing USDC to fund this payment.'] : []
         const message = [label, 'solana:devnet', ...Object.values(terms), ...consent].join('\n')
-        return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
+        return { ...terms, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)),
+          ...(creditRequested ? { creditRequested: true } : {}) }
       }
       function signedInbox(wallet, key, expiry = Math.floor(Date.now() / 1000) + 3_600, notificationsOnly = false) {
         const access = { family: request.family, wallet: wallet.toBase58(), expires: String(expiry) }
@@ -508,7 +511,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
         return { ...access, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), key)) }
       }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
-      const first = signedRequest('Kinrill payment approval v3')
+      const first = signedRequest('Kinrill payment approval v4')
       const second = signedRequest()
       const legacy = signedRequest('Kinrill payment approval v1')
       const unproven = signedRequest()

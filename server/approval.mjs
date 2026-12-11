@@ -29,14 +29,20 @@ function verifySignedApproval(payload) {
   const kinrillMessage = `Kinrill payment approval v1\n${paymentFields}`
   const receiptMessage = `Kinrill payment approval v2\n${paymentFields}`
   const sharedMessage = `Kinrill payment approval v3\n${paymentFields}\nShare this request with current family administrators.`
-  const sharedWithAdmins = verifyWalletSignature(owners[1], [sharedMessage], signature)
+  const creditRequested = payload.creditRequested === true
+  const delivery = creditRequested
+    ? `Kinrill payment approval v4\n${paymentFields}\nShare this request with current family administrators.\nAsk the family to consider borrowing USDC to fund this payment.`
+    : sharedMessage
+  const sharedWithAdmins = verifyWalletSignature(owners[1], [delivery], signature)
+  if (creditRequested && !sharedWithAdmins) throw new Error('The request wallet signature could not be verified.')
   const receiptAttribution = sharedWithAdmins || verifyWalletSignature(owners[1], [receiptMessage], signature)
   if (!receiptAttribution && !verifyWalletSignature(owners[1], [kinrillMessage, legacyMessage], signature)) {
     throw new Error('The request wallet signature could not be verified.')
   }
-  // All supported signature formats use the original request identifier.
+  // Funding preferences do not change the payment used by duplicate protection.
   return { family, requester, recipient, amount, expires: Number(expires), id: createHash('sha256').update(legacyMessage).digest('hex'),
-    ...(receiptAttribution ? { receiptAttribution } : {}), ...(sharedWithAdmins ? { sharedWithAdmins } : {}) }
+    ...(receiptAttribution ? { receiptAttribution } : {}), ...(sharedWithAdmins ? { sharedWithAdmins } : {}),
+    ...(creditRequested ? { creditRequested } : {}) }
 }
 
 export async function verifyApproval(payload) {
@@ -53,7 +59,7 @@ export async function publishApproval(payload) {
   requireUnexpired(request)
   const { family, requester, recipient, amount, expires } = request
   const signed = { family, requester, recipient, amount, expires: String(expires), nonce: payload.nonce, signature: payload.signature,
-    receiptAttribution: true, sharedWithAdmins: true }
+    receiptAttribution: true, sharedWithAdmins: true, ...(request.creditRequested ? { creditRequested: true } : {}) }
   const db = storage()
   db.prepare('DELETE FROM approval_inbox WHERE expires <= ?').run(Math.floor(Date.now() / 1000))
   db.prepare('INSERT OR IGNORE INTO approval_inbox (id, family, requester, expires, signed_json) VALUES (?, ?, ?, ?, ?)')

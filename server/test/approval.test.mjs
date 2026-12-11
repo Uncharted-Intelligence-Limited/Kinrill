@@ -43,6 +43,16 @@ test('old and new approval signatures reserve the same payment and bind its amou
   assert.deepEqual(await verifyApproval({
     ...request, signature: getBase58Decoder().decode(sign(null, Buffer.from(v1Message), privateKey)), receiptAttribution: true,
   }), verified[0])
+  const consent = 'Share this request with current family administrators.'
+  const shared = ['Kinrill payment approval v3', 'solana:devnet', ...Object.values(request), consent].join('\n')
+  const credit = ['Kinrill payment approval v4', 'solana:devnet', ...Object.values(request), consent,
+    'Ask the family to consider borrowing USDC to fund this payment.'].join('\n')
+  const sharedSignature = getBase58Decoder().decode(sign(null, Buffer.from(shared), privateKey))
+  const creditSignature = getBase58Decoder().decode(sign(null, Buffer.from(credit), privateKey))
+  assert.deepEqual(await verifyApproval({ ...request, signature: creditSignature, creditRequested: true }),
+    { ...verified[2], sharedWithAdmins: true, creditRequested: true })
+  await assert.rejects(verifyApproval({ ...request, signature: sharedSignature, creditRequested: true }), /signature could not be verified/)
+  await assert.rejects(verifyApproval({ ...request, signature: creditSignature }), /signature could not be verified/)
 })
 
 test('concurrent reviews of a signed request retain a single transaction', async () => {

@@ -77,6 +77,8 @@ Squads allocates separate spending, savings and credit vaults. A member allowanc
 
 **Sign and send** delivers the member’s signed request to the family inbox. In Family, a current administrator signs a one-hour read permission to open the shared inbox. Kinrill refreshes it when opening the Family tab and checks the wallet’s current Squads role for each read. Expired requests and requests with an established proposal leave the shared inbox. The original QR and share link remain available. Members can retry a failed delivery from their sent requests without signing again.
 
+A member can select **Ask to use family credit** when requesting a payment. The wallet signature covers the preference and amount. If Spending is short, the administrator can review borrowing for the amount that Spending and existing Credit USDC cannot cover, or choose another funding source. Borrowing still requires a separate Squads proposal and administrator approval. The original payment request remains open until the family proposes its payment.
+
 Editing an allowance starts from its current amount, period and recipients. Kinrill checks the original allowance address before preparing the replacement. When approved and executed, the replacement starts with the full configured amount.
 
 When a wallet has several USDC allowances, **Revoke all for this wallet** reviews the current allowance accounts and removes them in one Squads proposal. If the reviewed set changes before preparation, refresh the family and review it again. Use the individual **Revoke** action for a shared allowance. Its review shows the wallets that lose access when the proposal executes.

@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -42,6 +44,7 @@ internal fun PaymentRequestList(state: WalletUiState, onOpen: (String) -> Unit, 
                 Column(Modifier.fillMaxWidth()) {
                     Text("${usdc(request.amount)} · $status")
                     Text("To ${shorten(request.recipient)}", style = MaterialTheme.typography.bodySmall)
+                    if (request.creditRequested) Text("Credit requested", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -103,9 +106,10 @@ internal fun SentPaymentRequestDialog(
         onDismissRequest = onClose,
         title = { Text("Your payment request") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Metric("Amount requested", usdc(approval.amount))
                 Text("Recipient ${approval.recipient}", style = MaterialTheme.typography.bodySmall)
+                if (approval.creditRequested) Text("Credit requested", style = MaterialTheme.typography.labelMedium)
                 Text(status?.phase?.label ?: "Checking request status…", style = MaterialTheme.typography.titleSmall)
                 if (approval.sharedWithAdmins) {
                     Text(if (entry.inboxDelivered) "Delivered to the family inbox" else "Inbox delivery pending",
@@ -159,7 +163,9 @@ internal fun PaymentRequestPanel(
     val availableLiquidity = state.market?.optString("vaultLiquidity")?.toBigIntegerOrNull()
     val suggestedRedeem = state.savingsSupplied?.let { supplied -> availableLiquidity?.min(supplied) }
         ?.let { available -> funding.gapAfterLiquidFunds?.min(available) }?.takeIf { it.signum() > 0 }
-    val suggestedBorrow = availableBorrow?.let { funding.gapAfterLiquidFunds?.min(it) }?.takeIf { it.signum() > 0 }
+    val borrowGap = if (request.creditRequested) funding.moveFromCredit?.let { funding.gap?.minus(it) }
+        else funding.gapAfterLiquidFunds
+    val suggestedBorrow = availableBorrow?.let { borrowGap?.min(it) }?.takeIf { it.signum() > 0 }
     val moveFromSavings = funding.moveFromSavings?.takeIf { it.signum() > 0 }
     val moveFromCredit = funding.moveFromCredit?.takeIf { it.signum() > 0 }
     val canReview = !state.isLoading && !state.familyAccessLoading
@@ -168,6 +174,9 @@ internal fun PaymentRequestPanel(
         Metric("Amount requested", usdc(request.amount))
         Text("From ${shorten(request.requester)}")
         Text("Recipient ${request.recipient}", style = MaterialTheme.typography.bodySmall)
+        if (request.creditRequested) {
+            Text("The member asked to use family credit.", style = MaterialTheme.typography.labelLarge)
+        }
         when {
             pending -> Text("Awaiting proposal confirmation")
             expired -> Text("Request expired")

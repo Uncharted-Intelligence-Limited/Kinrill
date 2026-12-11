@@ -807,8 +807,27 @@ class FamilyVaultScreenTest {
         }
         compose.onNodeWithText(error).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Corner Store", substring = true).assertExists()
+        compose.onNodeWithText("Ask to use family credit").performScrollTo().performClick()
         compose.onNodeWithText("Request administrator payment").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(mapOf("amount" to amount, "recipient" to recipient), paymentRequest) }
+        compose.runOnIdle { assertEquals(mapOf("amount" to amount, "recipient" to recipient, "creditRequested" to "true"), paymentRequest) }
+    }
+
+    @Test
+    fun administratorCanReviewRequestedCreditWithoutMovingSavingsFirst() {
+        val request = PaymentApproval("family", "member", "recipient", 100_000_000.toBigInteger(),
+            sharedWithAdmins = true, creditRequested = true)
+        state.value = state.value.copy(spending = 40_000_000.toBigInteger(), creditUsdc = 20_000_000.toBigInteger(),
+            savings = 60_000_000.toBigInteger(), paymentRequests = listOf(ReceivedPaymentRequest(request.id(), request)),
+            market = JSONObject().put("oraclePrices", JSONObject().put("SOL", 60).put("USDC", 1)).put("maxBorrow", "80000000"))
+        openScreen()
+        compose.onNodeWithText("Payment requests · 1").performScrollTo().performClick()
+        compose.onNodeWithText("Credit requested").performScrollTo().performClick()
+        compose.onNodeWithText("The member asked to use family credit.").assertIsDisplayed()
+        compose.onNodeWithText("Plan funding").performScrollTo().performClick()
+        compose.onNodeWithText("40.00 USDC available to borrow for this request").assertExists()
+        compose.onNodeWithText("Review borrowing").performScrollTo().performClick()
+        compose.onNodeWithText("Review", substring = false).performClick()
+        compose.runOnIdle { assertEquals(FamilyAction.Borrow to mapOf("amount" to "40"), review) }
     }
 
     @Test

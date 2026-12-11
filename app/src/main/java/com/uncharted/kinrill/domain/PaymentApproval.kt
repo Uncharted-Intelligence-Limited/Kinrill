@@ -17,19 +17,26 @@ data class PaymentApproval(
     val signature: String = "",
     val receiptAttribution: Boolean = true,
     val sharedWithAdmins: Boolean = false,
+    val creditRequested: Boolean = false,
 ) {
+    init {
+        require(!creditRequested || sharedWithAdmins && receiptAttribution) { "Credit requests must be shared with family administrators." }
+    }
+
     private fun terms() = listOf(
         Devnet, family, requester, recipient, amount.toString(), expires.toString(), nonce,
     )
 
     fun message(): ByteArray {
         val label = when {
+            creditRequested -> "Kinrill payment approval v4"
             sharedWithAdmins -> "Kinrill payment approval v3"
             receiptAttribution -> "Kinrill payment approval v2"
             else -> "Kinrill payment approval v1"
         }
         val consent = if (sharedWithAdmins) listOf("Share this request with current family administrators.") else emptyList()
-        return (listOf(label) + terms() + consent).joinToString("\n").encodeToByteArray()
+        val credit = if (creditRequested) listOf("Ask the family to consider borrowing USDC to fund this payment.") else emptyList()
+        return (listOf(label) + terms() + consent + credit).joinToString("\n").encodeToByteArray()
     }
 
     fun id(): String = MessageDigest.getInstance("SHA-256")
@@ -42,6 +49,7 @@ data class PaymentApproval(
         .apply {
             if (receiptAttribution) put("receiptAttribution", true)
             if (sharedWithAdmins) put("sharedWithAdmins", true)
+            if (creditRequested) put("creditRequested", true)
         }
 
     fun link(): String = "$KinrillLinkScheme://approval?payload=" + Base64.encodeToString(toJson().toString().encodeToByteArray(), flags)
@@ -62,7 +70,7 @@ data class PaymentApproval(
 
         internal fun fromJson(value: JSONObject) = PaymentApproval(value.getString("family"), value.getString("requester"), value.getString("recipient"),
             value.getString("amount").toBigInteger(), value.getString("expires").toLong(), value.getString("nonce"), value.getString("signature"),
-            value.optBoolean("receiptAttribution"), value.optBoolean("sharedWithAdmins"))
+            value.optBoolean("receiptAttribution"), value.optBoolean("sharedWithAdmins"), value.opt("creditRequested") == true)
     }
 }
 

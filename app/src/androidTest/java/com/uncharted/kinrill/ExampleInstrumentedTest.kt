@@ -30,10 +30,15 @@ class ExampleInstrumentedTest {
         val identity = "https://review.kinrill.test"
         val wallet = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
         val request = PaymentApproval(wallet, wallet, wallet, 12_500_001.toBigInteger(), signature = "fake-signature")
-        val shared = KinrillAppLinks.forSharing(request.link(), identity)
-        assertTrue(shared.startsWith("$identity/link/approval#payload="))
-        val decoded = IncomingLink.parse(shared, identity) as IncomingLink.Approval
-        assertEquals(request, decoded.request)
-        assertArrayEquals(request.message(), decoded.request.message())
+        val credit = request.copy(sharedWithAdmins = true, creditRequested = true)
+        assertEquals(request.id(), credit.id())
+        assertTrue(credit.message().decodeToString().endsWith("Ask the family to consider borrowing USDC to fund this payment."))
+        for (original in listOf(request, credit)) {
+            val shared = KinrillAppLinks.forSharing(original.link(), identity)
+            assertTrue(shared.startsWith("$identity/link/approval#payload="))
+            val decoded = IncomingLink.parse(shared, identity) as IncomingLink.Approval
+            assertEquals(original, decoded.request)
+            assertArrayEquals(original.message(), decoded.request.message())
+        }
     }
 }

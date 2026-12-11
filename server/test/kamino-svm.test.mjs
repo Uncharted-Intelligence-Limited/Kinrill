@@ -178,6 +178,8 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.ok(secured.oraclePrices && BigInt(secured.maxBorrow ?? 0) >= borrow, 'Devnet market needs fresh prices and available borrowing capacity.')
     assert.ok(account(credit).lamports <= startingSol - collateral)
 
+    await assert.rejects(prepareFamilyAction({ ...action, wallet: member.toBase58(), kind: 'kamino', operation: 'borrow',
+      amount: String(borrow) }), /administrator/)
     await execute('borrow', borrow, 'Borrow 0.05 USDC from Kamino into Credit')
     const borrowed = await positions()
     const proceeds = tokens(creditUsdc)
