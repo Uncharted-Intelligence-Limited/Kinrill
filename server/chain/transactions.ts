@@ -1,36 +1,8 @@
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
-import type { AddressLookupTableAccount, ConfirmedSignatureInfo, FetchFn, ParsedTransactionWithMeta, Signer, TransactionInstruction } from '@solana/web3.js'
+import type { AddressLookupTableAccount, ConfirmedSignatureInfo, ParsedTransactionWithMeta, Signer, TransactionInstruction } from '@solana/web3.js'
+import { fetchRpc, rpcEndpoint } from './rpc-transport.ts'
 
-const rpc = process.env.SOLANA_RPC_URL?.trim() || 'https://api.devnet.solana.com'
-const readMethods = new Set([
-  'getAccountInfo', 'getBalance', 'getBlockHeight', 'getEpochInfo', 'getFeeForMessage', 'getGenesisHash', 'getLatestBlockhash',
-  'getMultipleAccounts', 'getProgramAccounts', 'getSignatureStatuses', 'getSignaturesForAddress', 'getTransaction', 'isBlockhashValid',
-])
-const lostSocket = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'])
-
-function isReadRequest(body: BodyInit | null | undefined) {
-  if (typeof body !== 'string') return false
-  try {
-    const payload = JSON.parse(body)
-    const requests = Array.isArray(payload) ? payload : [payload]
-    return requests.length > 0 && requests.every((request) => readMethods.has(request?.method))
-  } catch {
-    return false
-  }
-}
-
-const fetchRpc: FetchFn = async (input, init) => {
-  try {
-    return await fetch(input, init)
-  } catch (error) {
-    const code = (error as { cause?: { code?: string } } | null)?.cause?.code
-    if (!code || !lostSocket.has(code) || init?.signal?.aborted || !isReadRequest(init?.body)) throw error
-    // A fresh connection can recover a read interrupted by a closed upstream socket.
-    return fetch(input, init)
-  }
-}
-
-export const connection = new Connection(rpc, { commitment: 'confirmed', fetch: fetchRpc })
+export const connection = new Connection(rpcEndpoint, { commitment: 'confirmed', fetch: fetchRpc })
 const devnetGenesis = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG'
 let checkedGenesis: Promise<void> | undefined
 

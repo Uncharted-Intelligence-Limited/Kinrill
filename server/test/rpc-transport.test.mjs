@@ -6,7 +6,14 @@ import { PublicKey } from '@solana/web3.js'
 
 test('retries an interrupted Devnet read once and preserves RPC decisions', async (t) => {
   const calls = []
-  const interrupted = new Set(['getProgramAccounts', 'getSignaturesForAddress', 'getTransaction'])
+  const interrupted = new Set(['getProgramAccounts', 'getSignaturesForAddress', 'getTransaction', 'getMultipleAccounts', 'getBlock'])
+  const results = {
+    getProgramAccounts: [],
+    getSignaturesForAddress: [],
+    getTransaction: null,
+    getMultipleAccounts: { context: { slot: 100 }, value: [null] },
+    getBlock: null,
+  }
   const server = createServer(async (request, response) => {
     let body = ''
     for await (const chunk of request) body += chunk
@@ -20,7 +27,7 @@ test('retries an interrupted Devnet read once and preserves RPC decisions', asyn
     }
     const replies = entries.map(({ id }) => method === 'getEpochInfo'
       ? { id, jsonrpc: '2.0', error: { code: -32601, message: 'Method unavailable' } }
-      : { id, jsonrpc: '2.0', result: method === 'getTransaction' ? null : [] })
+      : { id, jsonrpc: '2.0', result: results[method] })
     response.setHeader('Content-Type', 'application/json')
     response.end(JSON.stringify(Array.isArray(payload) ? replies : replies[0]))
   })
@@ -39,6 +46,7 @@ test('retries an interrupted Devnet read once and preserves RPC decisions', asyn
     else process.env.SOLANA_RPC_URL = formerEndpoint
   })
   const { connection } = await import('../chain/transactions.ts')
+  const { readRpc } = await import('../chain/rpc-transport.ts')
   assert.equal(connection.rpcEndpoint, endpoint)
 
   const wallet = PublicKey.default
@@ -48,10 +56,18 @@ test('retries an interrupted Devnet read once and preserves RPC decisions', asyn
   await assert.rejects(connection.getBalance(wallet), /fetch failed/)
   await assert.rejects(connection.getEpochInfo(), /Method unavailable/)
   await assert.rejects(connection._rpcRequest('sendTransaction', ['loopback-fixture']), /fetch failed/)
+
+  const account = wallet.toBase58()
+  const multiple = await readRpc.getMultipleAccounts([account], { encoding: 'base64' }).send()
+  assert.deepEqual(multiple.value, [null])
+  assert.equal(await readRpc.getBlock(100n, { transactionDetails: 'signatures' }).send(), null)
+  const abortSignal = AbortSignal.abort(new Error('Read cancelled'))
+  await assert.rejects(readRpc.getAccountInfo(account).send({ abortSignal }), /Read cancelled/)
   assert.deepEqual(calls, [
     ['getProgramAccounts'], ['getProgramAccounts'],
     ['getSignaturesForAddress'], ['getSignaturesForAddress'],
     ['getTransaction', 'getTransaction'], ['getTransaction', 'getTransaction'],
     ['getBalance'], ['getBalance'], ['getEpochInfo'], ['sendTransaction'],
+    ['getMultipleAccounts'], ['getMultipleAccounts'], ['getBlock'], ['getBlock'],
   ])
 })

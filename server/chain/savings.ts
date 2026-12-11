@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto'
 import kamino from '@kamino-finance/klend-sdk'
-import { createSolanaRpc, getBase58Encoder } from '@solana/kit'
+import { getBase58Encoder } from '@solana/kit'
 import { TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
 import { PublicKey } from '@solana/web3.js'
 import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta } from '@solana/web3.js'
+import { readRpc } from './rpc-transport.ts'
 import { getUsdcAccount, getVault } from './squads.ts'
 import { connection, matchParsedTransactions } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 const base58 = getBase58Encoder()
-const rpc = createSolanaRpc(connection.rpcEndpoint)
 const kaminoProgram = new PublicKey(kamino.PROGRAM_ID)
 const obligationType = new kamino.VanillaObligation(kamino.PROGRAM_ID)
 
@@ -216,7 +216,7 @@ export async function loadSavingsEarnings(multisig: PublicKey, market: string, r
         continue
       }
       // The address indexes can return different orders for transactions in the same block.
-      const block = await rpc.getBlock(BigInt(slot), { commitment: 'confirmed', transactionDetails: 'signatures', rewards: false }).send()
+      const block = await readRpc.getBlock(BigInt(slot), { commitment: 'confirmed', transactionDetails: 'signatures', rewards: false }).send()
       if (!block) return unavailable
       const unmatched = new Map(events.map((event) => [event.signature, event]))
       for (const signature of block.signatures) {

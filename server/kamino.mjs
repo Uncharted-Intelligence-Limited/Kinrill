@@ -1,6 +1,7 @@
 import kamino from '@kamino-finance/klend-sdk'
-import { address, createNoopSigner, createSolanaRpc, fetchEncodedAccounts, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit'
+import { address, createNoopSigner, fetchEncodedAccounts, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit'
 import { applyUsableOraclePrices } from './kamino-oracles.mjs'
+import { readRpc as rpc } from './chain/rpc-transport.ts'
 import { loadSavingsEarnings } from './chain/savings.ts'
 
 const { KaminoAction, KaminoMarket, KaminoObligation, LendingMarket, Reserve, VanillaObligation, getAllOracleAccounts,
@@ -13,7 +14,6 @@ const SOL_RESERVE = address(process.env.KAMINO_SOL_RESERVE || '5jKCbPgqtJXbWfwi5
 const USDC_RESERVE = address(process.env.KAMINO_USDC_RESERVE || '6DndsViDZXLSsQoq9JxCFijdr91Q3uAXoRsHRqjvxFE6')
 const CLOCK_SYSVAR = address('SysvarC1ock11111111111111111111111111111111')
 const SYSVAR_OWNER = address('Sysvar1111111111111111111111111111111111111')
-const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com')
 const obligationType = new VanillaObligation(PROGRAM_ID)
 const textEncoder = new TextEncoder()
 const addressEncoder = getAddressEncoder()

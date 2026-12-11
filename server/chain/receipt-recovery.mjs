@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { createSolanaRpc, getTransactionDecoder } from '@solana/kit'
+import { getTransactionDecoder } from '@solana/kit'
 import { PublicKey } from '@solana/web3.js'
+import { readRpc } from './rpc-transport.ts'
 import { connection } from './transactions.ts'
 
-const rpc = createSolanaRpc(connection.rpcEndpoint)
 const decoder = getTransactionDecoder()
 const signaturePattern = /^[1-9A-HJ-NP-Za-km-z]{80,90}$/
 const walletPattern = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
@@ -18,7 +18,7 @@ function positiveInteger(value) {
 }
 
 function readTransaction(signature, commitment) {
-  return rpc.getTransaction(signature, { encoding: 'base64', commitment, maxSupportedTransactionVersion: 1 }).send()
+  return readRpc.getTransaction(signature, { encoding: 'base64', commitment, maxSupportedTransactionVersion: 1 }).send()
 }
 
 export async function recoverReceipt({ wallet, messageHash, minimumSlot, lastValidBlockHeight }, read = readTransaction) {
