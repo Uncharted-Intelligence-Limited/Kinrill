@@ -207,7 +207,7 @@ class FamilyVaultScreenTest {
     }
 
     @Test
-    fun administratorCanFilterPaymentsByCurrentOrPastMember() {
+    fun administratorCanFilterActivityIncludingAContributionByWallet() {
         val owner = "owner"
         val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
         val former = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
@@ -216,18 +216,24 @@ class FamilyVaultScreenTest {
         state.value = state.value.copy(address = owner, limits = listOf(limit), receipts = listOf(
             FamilyReceipt("request-signature", "Approved payment request", "Confirmed", -5_000_000.toBigInteger(), member),
             FamilyReceipt("allowance-signature", "Allowance payment", "Confirmed", -2_000_000.toBigInteger(), former),
+            FamilyReceipt("contribution", "Credit vault funded", "Confirmed", 3_000_000.toBigInteger(), member),
             FamilyReceipt("fund-signature", "Spending vault funded", "Confirmed", 20_000_000.toBigInteger(), feePayer = owner),
         ))
         openScreen()
         compose.onNodeWithText("Family", substring = false).performClick()
-        compose.onNodeWithText("View payments").performScrollTo().performClick()
+        compose.onNodeWithText("View activity").performScrollTo().performClick()
         compose.onNodeWithText("Approved payment request").assertIsDisplayed()
         compose.onNodeWithText("Allowance payment").assertDoesNotExist()
         compose.onNodeWithText("Spending vault funded").assertDoesNotExist()
+        compose.onNodeWithText("Credit vault funded").performScrollTo().performClick()
+        compose.onNodeWithText("Contributing wallet").assertIsDisplayed()
+        compose.onNodeWithText(member).assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
 
         compose.onNodeWithText("${former.take(5)}…${former.takeLast(4)}").performClick()
         compose.onNodeWithText("Allowance payment").assertIsDisplayed()
         compose.onNodeWithText("Approved payment request").assertDoesNotExist()
+        compose.onNodeWithText("Credit vault funded").assertDoesNotExist()
         compose.onNodeWithText("All activity").performClick()
         compose.onNodeWithText("Spending vault funded").performScrollTo().assertIsDisplayed()
     }
@@ -825,11 +831,13 @@ class FamilyVaultScreenTest {
             receipts = listOf(
                 FamilyReceipt("one", "Your payment", "Confirmed", null, member = "wallet-a"),
                 FamilyReceipt("two", "Another member's payment", "Confirmed", null, member = "wallet-b"),
-                FamilyReceipt("three", "Your vault deposit", "Confirmed", null, feePayer = "wallet-a"),
+                FamilyReceipt("three", "Your vault deposit", "Confirmed", 1_000_000.toBigInteger(), member = "wallet-a", feePayer = "sponsor"),
             ),
             submittedReceipts = listOf(FamilyReceipt("four", "Submitted payment", "Awaiting confirmation", null)),
         )
         openScreen()
+        compose.onNodeWithText("Your payment").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Your vault deposit").assertDoesNotExist()
         compose.onNodeWithText("Activity", substring = false).performClick()
         compose.onNodeWithText("Your payment").assertExists()
         compose.onNodeWithText("Your vault deposit").assertExists()

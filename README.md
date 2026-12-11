@@ -202,7 +202,7 @@ An emulator check with a local receipt fixture confirmed that a delayed receipt 
 
 With a saved handoff that had no wallet signature, the emulator blocked a second handoff for the same payment. Activity replaced it with a single confirmed receipt when the local fixture returned the matching signature. The recovery route also checked an expired synthetic message against public Devnet.
 
-Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter recent receipts by member or open **View payments** from a member’s allowance. Former members remain selectable when a recent receipt identifies them.
+Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter receipts by wallet or open **View activity** from a member's allowance. Confirmed direct USDC deposits appear under the contributing wallet when its signed transfers match the exact vault credit. Older receipts can identify former members and other contributing wallets.
 
 Choose **Load older activity** to continue through the selected family's available Devnet history. The API tracks each relevant account's position separately. Android adds receipts by transaction signature and keeps the current member filter. Available history depends on the RPC provider's retention.
 

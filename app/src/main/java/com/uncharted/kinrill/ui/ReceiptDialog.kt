@@ -42,10 +42,11 @@ internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
                     allowances.forEach { allowance ->
                         SelectionContainer { Text(allowance, style = MaterialTheme.typography.bodyMedium) }
                     }
-                    receipt.member?.let { member ->
-                        Text("Member wallet", style = MaterialTheme.typography.labelLarge)
-                        SelectionContainer { Text(member, style = MaterialTheme.typography.bodyMedium) }
-                    }
+                }
+                receipt.member?.let { member ->
+                    val label = if (receipt.amount?.signum() == 1) "Contributing wallet" else "Member wallet"
+                    Text(label, style = MaterialTheme.typography.labelLarge)
+                    SelectionContainer { Text(member, style = MaterialTheme.typography.bodyMedium) }
                 }
                 receipt.recipient?.let { recipient ->
                     Text("Recipient wallet", style = MaterialTheme.typography.labelLarge)

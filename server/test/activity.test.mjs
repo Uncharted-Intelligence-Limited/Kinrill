@@ -11,7 +11,7 @@ import { describeActivity, loadActivity } from '../chain/activity.ts'
 import { reservePayment } from '../approval.mjs'
 import { getUsdcAccount, getVault, payWithAllowance } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
-import { MEMO_PROGRAM, USDC_MINT } from '../chain/types.ts'
+import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 
 const publicKey = (byte) => new PublicKey(new Uint8Array(32).fill(byte))
 const family = publicKey(1)
@@ -22,12 +22,12 @@ const creditVault = getVault(family, 'credit')
 const credit = getUsdcAccount(creditVault)
 const encode = getBase58Decoder()
 
-function transaction({ instructions = [], inner = [], accounts, before, after, owners = {}, error = null }) {
+function transaction({ instructions = [], inner = [], accounts, before, after, owners = {}, error = null, signers = [] }) {
   const balances = (amounts) => amounts.map((amount, accountIndex) => ({
     accountIndex, mint: USDC_MINT, uiTokenAmount: { amount: String(amount) }, owner: owners[accountIndex]?.toBase58(),
   }))
   return {
-    transaction: { message: { instructions, accountKeys: accounts.map((pubkey) => ({ pubkey })) } },
+    transaction: { message: { instructions, accountKeys: accounts.map((pubkey) => ({ pubkey, signer: signers.includes(pubkey) })) } },
     meta: { err: error, preTokenBalances: balances(before), postTokenBalances: balances(after), innerInstructions: [{ index: 0, instructions: inner }] },
   }
 }
@@ -36,6 +36,13 @@ function fromSpending(recipient, amount) {
   return { programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
     source: spending.toBase58(), authority: spendingVault.toBase58(), mint: USDC_MINT,
     destination: getUsdcAccount(recipient).toBase58(), tokenAmount: { amount: String(amount) },
+  } } }
+}
+
+function deposit(wallet, target, amount) {
+  return { programId: TOKEN_PROGRAM_ID, parsed: { type: 'transferChecked', info: {
+    source: getUsdcAccount(wallet).toBase58(), authority: wallet.toBase58(), mint: USDC_MINT,
+    destination: target.toBase58(), tokenAmount: { amount: String(amount), decimals: USDC_DECIMALS },
   } } }
 }
 
@@ -225,6 +232,29 @@ test('labels moves between any family vaults using the exact SPL transfer and ba
   }
 })
 
+test('only attributes a vault credit to a single signer with matching direct USDC contributions', () => {
+  const payer = publicKey(8)
+  const member = publicKey(2)
+  for (const [target, title] of [[spending, 'Spending'], [savings, 'Savings'], [credit, 'Credit']]) {
+    const input = {
+      accounts: [payer, member, target], signers: [payer, member], before: [0, 0, 2_000_000], after: [0, 0, 2_500_000],
+      instructions: [deposit(member, target, 200_000), deposit(member, target, 300_000)],
+    }
+    const details = { title: `${title} vault funded`, amount: 500_000n }
+    assert.deepEqual(describeActivity(transaction(input), family), { ...details, member: member.toBase58() })
+
+    for (const overrides of [
+      { signers: [payer] },
+      { error: {} },
+      { instructions: [deposit(member, target, 499_999)] },
+      { instructions: [deposit(member, target, 200_000), deposit(payer, target, 300_000)] },
+      { instructions: [], inner: [deposit(member, target, 500_000)] },
+    ]) {
+      assert.deepEqual(describeActivity(transaction({ ...input, ...overrides }), family), details)
+    }
+  }
+})
+
 test('keeps confirmed signatures when the RPC cannot return every parsed transaction', async (t) => {
   const signatures = Array.from({ length: 5 }, (_, slot) => ({ signature: String(slot), slot, blockTime: 100 + slot })).reverse()
   t.mock.method(connection, 'getSignaturesForAddress', async () => signatures)
@@ -298,19 +328,21 @@ test('finds a member receipt in their wallet history and excludes unrelated wall
   })
   const unrelated = transaction({ accounts: [member, merchant], before: [], after: [] })
   const paidByAnotherWallet = transaction({ accounts: [other, spending, member], before: [], after: [] })
-  const signatures = [entry('unrelated', 500), entry('someone-else', 499), entry('member-receipt', 250)]
+  const contribution = transaction({ accounts: [other, member, credit], signers: [other, member],
+    instructions: [deposit(member, credit, 100_000)], before: [0, 0, 0], after: [0, 0, 100_000] })
+  const signatures = [entry('unrelated', 500), entry('someone-else', 499), entry('member-receipt', 250), entry('member-funding', 249)]
   function entry(signature, slot) { return { signature, slot, blockTime: slot } }
   const search = t.mock.method(connection, 'getSignaturesForAddress', async (address) => {
     if (address.equals(spending)) throw new Error('Family history unavailable')
     assert.ok(address.equals(member))
     return signatures
   })
-  t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment])
+  t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment, contribution])
   const { activity, detailsIncomplete } = await loadActivity(family, member)
   assert.equal(search.mock.callCount(), 2)
   assert.equal(detailsIncomplete, true)
   assert.deepEqual(activity.map(({ signature, member: payer, amount }) => [signature, payer, amount]),
-    [['member-receipt', member.toBase58(), -250_000n]])
+    [['member-receipt', member.toBase58(), -250_000n], ['member-funding', member.toBase58(), 100_000n]])
 })
 
 test('attributes an executed request only when the stored consent and exact CPI transfer match', async (t) => {

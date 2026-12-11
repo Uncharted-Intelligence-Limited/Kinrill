@@ -410,7 +410,9 @@ fun FamilyVaultScreen(
                     Page.Home -> if (state.family != null && !state.admin) {
                         MemberHome(
                             limits = ownAllowances, chainTime = state.chainTime, loading = state.familyAccessLoading,
-                            payments = activity.filter { it.member == state.address && it.status == "Confirmed" }.take(3),
+                            payments = activity.filter {
+                                it.member == state.address && it.status == "Confirmed" && it.amount?.signum() != 1
+                            }.take(3),
                             sentRequestCount = state.sentPaymentRequests.size,
                             prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
@@ -575,7 +577,7 @@ fun FamilyVaultScreen(
                                     Text(if (count == 1) "1 approved recipient" else "$count approved recipients")
                                 }
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View payments") }
+                                    TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View activity") }
                                     TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
                                     TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) },
                                         enabled = !state.isLoading && !state.familyAccessLoading) { Text("Revoke") }
@@ -606,7 +608,7 @@ fun FamilyVaultScreen(
                         val receipts = activityReceipts.filter { memberFilter == null || it.member == memberFilter }
                         Panel {
                             if (members.isNotEmpty()) {
-                                Text("Filter by member", style = MaterialTheme.typography.titleSmall)
+                                Text("Filter by wallet", style = MaterialTheme.typography.titleSmall)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilterChip(selected = memberFilter == null, onClick = { activityMember = null },
                                         label = { Text("All activity") })
@@ -622,7 +624,7 @@ fun FamilyVaultScreen(
                             } else if (receipts.isEmpty()) {
                                 Text(when {
                                     state.activityLoading -> "Loading activity…"
-                                    memberFilter != null -> "No loaded payments for this wallet."
+                                    memberFilter != null -> "No loaded transactions for this wallet."
                                     state.family == null -> "Join a family to see its transactions."
                                     else -> "No confirmed family transactions yet."
                                 })

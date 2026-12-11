@@ -10,10 +10,9 @@ const maxHistoryPages = 10
 const detailBatchSize = 8
 const unavailable = { complete: false, contributions: [] }
 
-function directContributions(transaction: ParsedTransactionWithMeta, spending: PublicKey, familyVaults: Set<string>) {
+export function readDirectUsdcContributions(transaction: ParsedTransactionWithMeta, destination: string, familyVaults: ReadonlySet<string>) {
   if (transaction.meta?.err !== null) return []
   const message = transaction.transaction.message
-  const destination = spending.toBase58()
   const signers = new Set(message.accountKeys.filter(({ signer }) => signer).map(({ pubkey }) => pubkey.toBase58()))
   return message.instructions.flatMap((instruction) => {
     if (!instruction.programId.equals(TOKEN_PROGRAM_ID) || !('parsed' in instruction)) return []
@@ -45,7 +44,7 @@ export async function loadSettlementContributions(family: PublicKey) {
       if (transactions.length !== signatures.length) return unavailable
       for (const transaction of transactions) {
         if (!transaction?.meta) return unavailable
-        for (const { wallet, amount } of directContributions(transaction, spending, vaults)) {
+        for (const { wallet, amount } of readDirectUsdcContributions(transaction, spending.toBase58(), vaults)) {
           totals.set(wallet, (totals.get(wallet) ?? 0n) + amount)
         }
       }

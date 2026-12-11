@@ -6,6 +6,7 @@ import { generated, getProposalPda, getSpendingLimitPda, getTransactionPda, PROG
 import { PublicKey, SystemProgram } from '@solana/web3.js'
 import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
+import { readDirectUsdcContributions } from './settlement.ts'
 import { getUsdcAccount, getVault, vaultIndexes } from './squads.ts'
 import { connection } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
@@ -205,9 +206,12 @@ export function describeActivity(
     if (recipient) return { title: 'Spending vault payment', amount: spending, recipient }
   }
   const balances = [
-    { name: 'spending', account: vaults.spendingUsdc.toBase58(), owner: vaults.spending.toBase58(), delta: spending },
-    { name: 'savings', account: vaults.savingsUsdc.toBase58(), owner: vaults.savings.toBase58(), delta: savings },
-    { name: 'credit', account: vaults.creditUsdc.toBase58(), owner: vaults.credit.toBase58(), delta: credit },
+    { name: 'spending', account: vaults.spendingUsdc.toBase58(), owner: vaults.spending.toBase58(),
+      delta: spending, title: 'Spending vault funded' },
+    { name: 'savings', account: vaults.savingsUsdc.toBase58(), owner: vaults.savings.toBase58(),
+      delta: savings, title: 'Savings vault funded' },
+    { name: 'credit', account: vaults.creditUsdc.toBase58(), owner: vaults.credit.toBase58(),
+      delta: credit, title: 'Credit vault funded' },
   ]
   const moves = instructions.flatMap((instruction) => {
     if (!('parsed' in instruction) || !instruction.programId.equals(TOKEN_PROGRAM_ID)) return []
@@ -225,9 +229,16 @@ export function describeActivity(
       'parsed' in instruction && instruction.programId.equals(MEMO_PROGRAM) && instruction.parsed === YIELD_SHARE_MEMO)
     return { title: earnings ? 'Shared savings earnings' : `Moved ${source.name} to ${target.name}`, amount: target.delta }
   }
-  if (spending !== 0n) return { title: spending < 0n ? 'Spending vault payment' : 'Spending vault funded', amount: spending }
-  if (savings > 0n) return { title: 'Savings vault funded', amount: savings }
-  if (credit > 0n) return { title: 'Credit vault funded', amount: credit }
+  if (spending < 0n) return { title: 'Spending vault payment', amount: spending }
+  const fundedVault = balances.find(({ delta }) => delta > 0n)
+  if (fundedVault) {
+    const excludedWallets = new Set([multisig.toBase58(), ...balances.map(({ owner }) => owner)])
+    const contributions = readDirectUsdcContributions(transaction, fundedVault.account, excludedWallets)
+    const contributor = contributions[0]?.wallet
+    const exactContribution = contributor && contributions.every(({ wallet }) => wallet === contributor) &&
+      contributions.reduce((total, { amount }) => total + amount, 0n) === fundedVault.delta
+    return { title: fundedVault.title, amount: fundedVault.delta, ...(exactContribution ? { member: contributor } : {}) }
+  }
   return describeSolTransfer(transaction, multisig, vaults) ?? describeConfiguration(transaction, multisig, configurations) ?? { title: 'Family account transaction' }
 }
 
