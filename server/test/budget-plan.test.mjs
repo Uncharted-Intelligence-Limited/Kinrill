@@ -8,9 +8,10 @@ import { getBase58Decoder } from '@solana/kit'
 import * as squads from '@sqds/multisig'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { BudgetPlanConflict, getBudgetPlan, saveBudgetPlan } from '../budget-plan.mjs'
+import { EarningsPlanConflict, getEarningsPlan, saveEarningsPlan } from '../earnings-plan.mjs'
 import { connection } from '../chain/transactions.ts'
 
-test('shared budget updates require a current administrator and the signed base revision', async (t) => {
+test('shared budget and earnings updates require a current administrator and the signed base revision', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'kinrill-budget-test-'))
   const previousDatabase = process.env.KINRILL_APPROVAL_DB
   process.env.KINRILL_APPROVAL_DB = join(folder, 'family.sqlite')
@@ -48,6 +49,11 @@ test('shared budget updates require a current administrator and the signed base 
     const signature = getBase58Decoder().decode(sign(null, Buffer.from(message), signer.privateKey))
     return { ...request, signature }
   }
+  function earningsUpdate(signer, percent, revision, expires = now + 300) {
+    const request = { family: family.toBase58(), wallet: signer.key.toBase58(), percent, revision: String(revision), expires: String(expires) }
+    const message = ['Kinrill earnings split v1', 'solana:devnet', ...Object.values(request)].join('\n')
+    return { ...request, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), signer.privateKey)) }
+  }
 
   const first = update(owner, '425500000', 0)
   assert.equal(getBudgetPlan(first.family), null)
@@ -68,7 +74,24 @@ test('shared budget updates require a current administrator and the signed base 
   assert.deepEqual({ ...getBudgetPlan(first.family) }, committed.value)
   await assert.rejects(saveBudgetPlan(first), BudgetPlanConflict)
 
+  const sharedSplit = earningsUpdate(owner, '60', 0)
+  assert.deepEqual(getEarningsPlan(sharedSplit.family), { percent: null, revision: 0 })
+  await assert.rejects(saveEarningsPlan({ ...sharedSplit, percent: '100' }), /signature could not be verified/)
+  await assert.rejects(saveEarningsPlan(earningsUpdate(owner, '101', 0)), /invalid/)
+  await assert.rejects(saveEarningsPlan(earningsUpdate(outsider, '60', 0)), /requires a Kinrill administrator/)
+  assert.deepEqual(await saveEarningsPlan(sharedSplit), { percent: 60, revision: 1 })
+  assert.deepEqual(await saveEarningsPlan(sharedSplit), { percent: 60, revision: 1 })
+  assert.deepEqual({ ...getEarningsPlan(sharedSplit.family) }, { percent: 60, revision: 1 })
+  const changed = await Promise.allSettled([
+    saveEarningsPlan(earningsUpdate(coAdmin, '0', 1)), saveEarningsPlan(earningsUpdate(owner, '100', 1)),
+  ])
+  assert.equal(changed.filter((result) => result.status === 'fulfilled').length, 1)
+  assert.ok(changed.find((result) => result.status === 'rejected')?.reason instanceof EarningsPlanConflict)
+  assert.deepEqual(await saveEarningsPlan(earningsUpdate(coAdmin, 'none', 2)), { percent: null, revision: 3 })
+  assert.deepEqual({ ...getEarningsPlan(sharedSplit.family) }, { percent: null, revision: 3 })
+
   administrators = [owner]
   await assert.rejects(saveBudgetPlan(update(coAdmin, '700000000', 2)), /requires a Kinrill administrator/)
+  await assert.rejects(saveEarningsPlan(earningsUpdate(coAdmin, '50', 3)), /requires a Kinrill administrator/)
   assert.deepEqual({ ...getBudgetPlan(first.family) }, committed.value)
 })

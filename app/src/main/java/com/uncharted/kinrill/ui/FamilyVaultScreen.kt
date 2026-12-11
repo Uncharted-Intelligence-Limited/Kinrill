@@ -135,7 +135,7 @@ fun FamilyVaultScreen(
     onRefreshWalletFunds: () -> Unit = {},
     onDismissWalletSetup: () -> Unit = {},
     onBudget: (String, Long) -> Unit,
-    onSaveEarningsShare: (Int?) -> Unit = {},
+    onSaveEarningsShare: (Int?, Long) -> Unit = { _, _ -> },
     onReferenceCurrency: (String) -> Unit = {},
     onOpenCode: (String) -> Unit,
     onScanCode: () -> Unit,
@@ -674,6 +674,7 @@ fun FamilyVaultScreen(
     if (creditPlan && state.admin) CreditPlanDialog(state) { creditPlan = false }
     if (earningsPlan && state.admin) {
         EarningsPlanDialog(state.savingsSupplied, state.market?.optDouble("supplyApy"), state.earningsSharePercent,
+            state.earningsShareRevision, state.isLoading, state.message, onRefresh,
             onSaveEarningsShare.takeIf { state.family != null }) { earningsPlan = false }
     }
     if (shareEarnings && state.admin) state.earnings?.let { earnings ->

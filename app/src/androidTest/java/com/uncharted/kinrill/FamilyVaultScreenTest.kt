@@ -77,6 +77,7 @@ class FamilyVaultScreenTest {
     private var liquidityRefreshes = 0
     private var walletBalanceRefreshes = 0
     private var budgetRequest: Pair<String, Long>? = null
+    private var earningsSplitRequest: Pair<Int?, Long>? = null
     private var nextRequestPhase = PaymentRequestPhase.Waiting
     private var sharedRequest: String? = null
     private var inboxActions = 0
@@ -911,11 +912,17 @@ class FamilyVaultScreenTest {
     fun savedEarningsSplitPrefillsTheRemainingShareAndCapsTheReviewAtRedeemedFunds() {
         val earnings = SavingsEarnings(complete = true, available = 80_000_000.toBigInteger(), realized = 100_000_000.toBigInteger(),
             principal = 1_000_000_000.toBigInteger(), receipts = emptyList(), shared = 20_000_000.toBigInteger())
-        state.value = WalletUiState(admin = true, family = "family", earnings = earnings)
+        state.value = WalletUiState(admin = true, family = "family", earnings = earnings, earningsShareRevision = 0)
         openScreen()
         compose.onNodeWithText("Earn", substring = false).performClick()
         compose.onNodeWithText("Plan earnings sharing").performScrollTo().performClick()
+        compose.runOnIdle { state.value = state.value.copy(earningsSharePercent = 35, earningsShareRevision = 1) }
+        compose.onNodeWithText("Save split").assertDoesNotExist()
+        compose.onNodeWithText("Load current split").performScrollTo().performClick()
+        compose.onNodeWithText("Share 35% of earnings").assertExists()
+        compose.onNodeWithContentDescription("Earnings share").performSemanticsAction(SemanticsActions.SetProgress) { it(60f) }
         compose.onNodeWithText("Save split").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(60 to 1L, earningsSplitRequest) }
         compose.onNodeWithText("Saved split · 60%").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Share earnings").performScrollTo().performClick()
         compose.onNodeWithText("40.00 USDC suggested after confirmed transfers.").assertIsDisplayed()
@@ -1074,7 +1081,10 @@ class FamilyVaultScreenTest {
                     onArchiveFamily = { archiveRequested = true },
                     onRefresh = {}, onDismissMessage = {}, onBudget = { amount, revision -> budgetRequest = amount to revision },
                     onScanCode = { scanRequested = true }, onOpenCode = {},
-                    onSaveEarningsShare = { state.value = state.value.copy(earningsSharePercent = it) },
+                    onSaveEarningsShare = { percent, revision ->
+                        earningsSplitRequest = percent to revision
+                        state.value = state.value.copy(earningsSharePercent = percent, earningsShareRevision = revision + 1)
+                    },
                     onPrepare = { action, fields -> review = action to fields }, onApprove = {},
                     onCancelReview = {}, onClearIncoming = {}, onRequestApproval = { paymentRequest = it },
                     onCheckSentPayment = { id ->

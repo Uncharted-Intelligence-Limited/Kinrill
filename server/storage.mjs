@@ -25,6 +25,12 @@ export function storage() {
       revision INTEGER NOT NULL,
       signature TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS family_earnings_plan (
+      family TEXT PRIMARY KEY,
+      percent INTEGER CHECK (percent BETWEEN 0 AND 100),
+      revision INTEGER NOT NULL,
+      signature TEXT NOT NULL
+    );
   `)
   return database
 }

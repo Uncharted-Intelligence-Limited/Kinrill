@@ -115,6 +115,21 @@ createServer(async (request, response) => {
         { message: error instanceof Error ? error.message : 'The family budget could not be saved.' })
     }
   }
+  if (path === '/api/earnings/plan' && ['GET', 'POST'].includes(request.method)) {
+    const { EarningsPlanConflict, getEarningsPlan, saveEarningsPlan } = await import('./earnings-plan.mjs')
+    try {
+      if (request.method === 'GET') {
+        const address = new URL(request.url, 'http://localhost').searchParams.get('address')
+        return json(response, 200, getEarningsPlan(address))
+      }
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      await verifyDevnet()
+      return json(response, 200, await saveEarningsPlan(await readJson(request)))
+    } catch (error) {
+      return json(response, error instanceof EarningsPlanConflict ? 409 : 422,
+        { message: error instanceof Error ? error.message : 'The family earnings split is unavailable.' })
+    }
+  }
   if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/inbox', '/api/approval/notifications'].includes(path) &&
       request.method === 'POST') {
     const { ApprovalAccessDenied, approvalStatus, publishApproval, readApprovalInbox, readApprovalNotifications, verifyApproval } = await import('./approval.mjs')

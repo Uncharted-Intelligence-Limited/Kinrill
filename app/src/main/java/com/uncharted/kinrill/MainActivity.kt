@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
                     onRefreshWalletFunds = model::refreshWalletFunds,
                     onDismissWalletSetup = model::dismissWalletSetup,
                     onBudget = { amount, revision -> model.saveBudget(this, amount, revision) },
-                    onSaveEarningsShare = model::saveEarningsShare,
+                    onSaveEarningsShare = { percent, revision -> model.saveEarningsShare(this, percent, revision) },
                     onReferenceCurrency = model::saveReferenceCurrency,
                     onOpenCode = model::openLink,
                     onRetryLink = model::retryLink,

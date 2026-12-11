@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,7 +47,8 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EarningsPlanDialog(
-    supplied: BigInteger?, supplyApy: Double?, savedPercent: Int?, onSave: ((Int?) -> Unit)?, onDismiss: () -> Unit,
+    supplied: BigInteger?, supplyApy: Double?, savedPercent: Int?, revision: Long?, busy: Boolean,
+    feedback: String?, onRefresh: () -> Unit, onSave: ((Int?, Long) -> Unit)?, onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val amountFormat = remember {
@@ -62,6 +66,12 @@ internal fun EarningsPlanDialog(
         mutableStateOf(marketPercent?.stripTrailingZeros()?.toPlainString().orEmpty())
     }
     val share = rememberSliderState(value = savedPercent?.toFloat() ?: 60f, trackRange = 0f..100f)
+    var draftRevision by rememberSaveable { mutableStateOf(revision) }
+    var submittedRevision by rememberSaveable { mutableStateOf<Long?>(null) }
+    var submittedPercent by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(revision, savedPercent) {
+        if (revision != null && submittedRevision?.plus(1) == revision && savedPercent == submittedPercent) onDismiss()
+    }
     val sharePercent = share.value.roundToInt()
     val plan = runCatching {
         val balance = parseAmount(principal, UsdcDecimals, allowZero = true)
@@ -70,7 +80,7 @@ internal fun EarningsPlanDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy || submittedRevision == null) onDismiss() },
         title = { Text("Plan earnings sharing") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -110,14 +120,38 @@ internal fun EarningsPlanDialog(
                 Text("Uses a fixed APY and principal for one year. Excludes fees and losses. Share actual earnings from redeemed USDC.",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (onSave != null) {
-                    Text("Save this percentage to suggest transfers of redeemed earnings for this vault on this device.",
+                    Text("Save the split for all family administrators. Anyone with the Devnet vault address can see it.",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    FilledTonalButton(onClick = { onSave(sharePercent); onDismiss() }) { Text("Save split") }
-                    if (savedPercent != null) TextButton(onClick = { onSave(null); onDismiss() }) { Text("Clear saved split") }
+                    if (revision == null) {
+                        TextButton(onClick = onRefresh, enabled = !busy) { Text("Refresh shared split") }
+                    } else if (draftRevision != revision) {
+                        Text(if (draftRevision == null) "The shared split is ready to load." else "The shared split changed while you were editing.",
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            draftRevision = revision
+                            share.value = savedPercent?.toFloat() ?: 60f
+                            submittedRevision = null
+                        }, enabled = !busy) { Text("Load current split") }
+                    } else {
+                        FilledTonalButton(onClick = {
+                            submittedRevision = revision
+                            submittedPercent = sharePercent
+                            onSave(sharePercent, revision)
+                        }, enabled = !busy) { Text(if (busy && submittedRevision != null) "Saving split…" else "Save split") }
+                        if (savedPercent != null) TextButton(onClick = {
+                            submittedRevision = revision
+                            submittedPercent = null
+                            onSave(null, revision)
+                        }, enabled = !busy) { Text("Clear saved split") }
+                        if (!busy && submittedRevision != null && feedback != null) {
+                            Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = { TextButton(onClick = onDismiss, enabled = !busy || submittedRevision == null) { Text("Done") } },
     )
 }
 

@@ -21,6 +21,7 @@ import com.uncharted.kinrill.data.FamilyVaultApi
 import com.uncharted.kinrill.data.FamilyAlerts
 import com.uncharted.kinrill.data.BudgetUpdate
 import com.uncharted.kinrill.data.SharedBudgetPlan
+import com.uncharted.kinrill.data.EarningsPlanUpdate
 import com.uncharted.kinrill.data.cacheSharedBudget
 import com.uncharted.kinrill.data.cachedSharedBudget
 import com.uncharted.kinrill.data.MarketPrices
@@ -29,7 +30,6 @@ import com.uncharted.kinrill.data.DefaultMonthlyBudget
 import com.uncharted.kinrill.data.DefaultReferenceCurrency
 import com.uncharted.kinrill.data.monthlyBudget
 import com.uncharted.kinrill.data.earningsSharePercent
-import com.uncharted.kinrill.data.saveEarningsSharePercent
 import com.uncharted.kinrill.data.ReceivedPaymentRequests
 import com.uncharted.kinrill.data.PaymentInboxAccessDenied
 import com.uncharted.kinrill.data.PaymentInboxAlerts
@@ -122,6 +122,7 @@ data class WalletUiState(
     val savingsSupplied: BigInteger? = null,
     val earnings: SavingsEarnings? = null,
     val earningsSharePercent: Int? = null,
+    val earningsShareRevision: Long? = null,
     val creditUsdc: BigInteger? = null,
     val savingsSol: BigInteger? = null,
     val creditSol: BigInteger? = null,
@@ -261,7 +262,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 sentPaymentCheck = null,
                 incomingPaymentRequestId = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(family),
                 budgetRevision = sharedBudget?.revision ?: 0,
-                earningsSharePercent = preferences.earningsSharePercent(family),
+                earningsSharePercent = preferences.earningsSharePercent(family), earningsShareRevision = null,
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 alertsEnabled = false, alertPage = null,
                 savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null, liquidSol = null)
@@ -342,6 +343,17 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     val earnings = runCatching { decodeEarnings(api.earnings(family)) }
                         .getOrDefault(SavingsEarnings(false, null, null, null, emptyList()))
                     updateFamily { it.copy(earnings = earnings) }
+                }
+                launch {
+                    val previousRevision = _uiState.value.earningsShareRevision
+                    runCatching { api.earningsPlan(family) }.onSuccess { plan ->
+                        updateFamily { current ->
+                            if (!current.admin || current.earningsShareRevision != previousRevision &&
+                                (current.earningsShareRevision ?: 0) > plan.revision) current
+                            else current.copy(earningsShareRevision = plan.revision,
+                                earningsSharePercent = if (plan.revision == 0L) preferences.earningsSharePercent(family) else plan.percent)
+                        }
+                    }
                 }
                 launch {
                     runCatching { api.positions(family) }.onSuccess { positions ->
@@ -993,7 +1005,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 sentPaymentRequests = address?.let { sentPayments.list(wallet, it) }.orEmpty(), sentPaymentCheck = null,
                 approvalToShare = null, budget = sharedBudget?.amount ?: preferences.monthlyBudget(address),
                 budgetRevision = sharedBudget?.revision ?: 0,
-                earningsSharePercent = preferences.earningsSharePercent(address),
+                earningsSharePercent = preferences.earningsSharePercent(address), earningsShareRevision = null,
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 alertsEnabled = false, alertPage = null)
@@ -1101,12 +1113,32 @@ class MainViewModel(application: Application, private val savedState: SavedState
         _uiState.update { it.copy(referenceCurrency = code) }
     }
 
-    fun saveEarningsShare(percent: Int?) {
+    fun saveEarningsShare(host: ComponentActivity, percent: Int?, revision: Long) {
         val state = _uiState.value
         val family = state.family ?: return
-        if (!state.admin) return
-        preferences.saveEarningsSharePercent(family, percent)
-        _uiState.update { it.copy(earningsSharePercent = percent) }
+        val wallet = state.address ?: return
+        if (!state.admin || (percent != null && percent !in 0..100)) return
+        if (revision != state.earningsShareRevision) {
+            notice("Load the current family earnings split before saving.")
+            return
+        }
+        host.lifecycleScope.launch {
+            perform(onFailure = { error -> showError(error); refresh() }) {
+                val update = EarningsPlanUpdate(family, wallet, percent, revision, System.currentTimeMillis() / 1000 + 300)
+                val message = update.message()
+                val signed = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                val signature = Base58.encodeToString(walletMessageSignature(message, signed))
+                val current = _uiState.value
+                check(current.address == wallet && current.family == family && current.admin) { "Reopen the earnings planner with the family administrator wallet." }
+                val plan = api.saveEarningsPlan(update, signature)
+                check(plan.percent == percent && plan.revision == revision + 1) { "The saved earnings split does not match the review." }
+                _uiState.update {
+                    if (it.address == wallet && it.family == family && it.admin && (it.earningsShareRevision ?: 0) <= plan.revision) {
+                        it.copy(earningsSharePercent = plan.percent, earningsShareRevision = plan.revision, message = "Shared earnings split saved.")
+                    } else it
+                }
+            }
+        }
     }
 
     private fun savedReferenceCurrency(wallet: String?): String {

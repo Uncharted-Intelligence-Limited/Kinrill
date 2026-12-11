@@ -114,6 +114,19 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun earnings(family: String): JSONObject = request("/api/kamino/earnings?family=${encode(family)}")
 
+    internal suspend fun earningsPlan(family: String): SharedEarningsPlan =
+        request("/api/earnings/plan?address=${encode(family)}").toSharedEarningsPlan()
+
+    internal suspend fun saveEarningsPlan(update: EarningsPlanUpdate, signature: String): SharedEarningsPlan =
+        request("/api/earnings/plan", update.toJson(signature)).toSharedEarningsPlan()
+
+    private fun JSONObject.toSharedEarningsPlan(): SharedEarningsPlan {
+        val percent = get("percent").let { if (it == JSONObject.NULL) null else getInt("percent") }
+        val revision = getLong("revision")
+        require(revision >= 0 && (percent == null || percent in 0..100 && revision > 0)) { "The family earnings split could not be read." }
+        return SharedEarningsPlan(percent, revision)
+    }
+
     suspend fun familyBudget(family: String): FamilyBudgetSnapshot {
         val response = request("/api/budget?address=${encode(family)}")
         val startsAt = response.optLong("startsAt")
