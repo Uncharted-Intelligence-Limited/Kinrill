@@ -358,12 +358,14 @@ export async function readLimits(multisigPda: PublicKey): Promise<SpendingLimit[
   })
 }
 
-export function fundVault(payer: PublicKey, multisigPda: PublicKey, vault: VaultName, amount: bigint): TransactionPlan {
+export async function fundVault(payer: PublicKey, multisigPda: PublicKey, vault: VaultName, amount: bigint): Promise<TransactionPlan> {
+  await loadSquad(multisigPda)
   const owner = getVault(multisigPda, vault)
   return { payer, instructions: usdcTransfer(payer, payer, owner, amount) }
 }
 
-export function fundVaultWithSol(payer: PublicKey, multisigPda: PublicKey, vault: 'savings' | 'credit', lamports: bigint): TransactionPlan {
+export async function fundVaultWithSol(payer: PublicKey, multisigPda: PublicKey, vault: 'savings' | 'credit', lamports: bigint): Promise<TransactionPlan> {
+  await loadSquad(multisigPda)
   return { payer, instructions: [SystemProgram.transfer({ fromPubkey: payer, toPubkey: getVault(multisigPda, vault), lamports })] }
 }
 

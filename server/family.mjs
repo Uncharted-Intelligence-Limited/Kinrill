@@ -131,13 +131,13 @@ async function prepareAction(action, trackedRequestId) {
   switch (action.kind) {
     case 'fund': {
       if (!vaultNames.includes(action.vault)) throw new Error('Unknown vault.')
-      plan = fundVault(payer, multisig, action.vault, units(action.amount))
+      plan = await fundVault(payer, multisig, action.vault, units(action.amount))
       break
     }
     case 'fundSol': {
       const vault = action.vault ?? 'credit'
       if (!['savings', 'credit'].includes(vault)) throw new Error('Choose the savings or credit vault for SOL funding.')
-      plan = fundVaultWithSol(payer, multisig, vault, units(action.amount))
+      plan = await fundVaultWithSol(payer, multisig, vault, units(action.amount))
       break
     }
     case 'limit': {

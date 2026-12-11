@@ -512,7 +512,8 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const [joint] = squads.accounts.Multisig.fromArgs({
         createKey: familyKey, configAuthority: PublicKey.default, threshold: 2, timeLock: 0, transactionIndex: 0,
         staleTransactionIndex: 0, rentCollector: owner, bump: familyBump,
-        members: [owner, other, inboxAdmin].map((key) => ({ key, permissions: squads.types.Permissions.all() })),
+        members: [owner, other, inboxAdmin].sort((left, right) => left.toBuffer().compare(right.toBuffer()))
+          .map((key) => ({ key, permissions: squads.types.Permissions.all() })),
       }).serialize()
       putAccount(runtime, family, program, joint)
       const request = {

@@ -230,6 +230,7 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("10.00 of 15.123456 USDC funded").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("5.123456 USDC needed").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Fund shortfall").performScrollTo().performClick()
+        compose.onNodeWithText("Add USDC to Spending").assertIsDisplayed()
         compose.onNodeWithText("Review", substring = false).performClick()
         compose.runOnIdle {
             assertEquals(FamilyAction.Fund to mapOf("amount" to "5.123456", "vault" to "spending"), review)
@@ -862,6 +863,7 @@ class FamilyVaultScreenTest {
         openScreen()
         compose.onNodeWithText("Kamino Lend", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("Add SOL for rent").performClick()
+        compose.onNodeWithText("Add SOL to Savings").assertIsDisplayed()
         compose.onNodeWithText("Amount in SOL").performTextInput("0.05")
         compose.onNodeWithText("Review").performClick()
         compose.runOnIdle {

@@ -1597,6 +1597,7 @@ private fun ActionDialog(
     val isLimit = action == FamilyAction.Limit
     val isAdministrator = action == FamilyAction.AddAdministrator
     val nativeSol = action in setOf(FamilyAction.FundSol, FamilyAction.Collateralize, FamilyAction.Release, FamilyAction.WithdrawSol)
+    val funding = action == FamilyAction.Fund || action == FamilyAction.FundSol
     val supportsAll = action == FamilyAction.Redeem || action == FamilyAction.Release
     val memberLimits = if (isLimit) currentLimits.filter { it.member == address.trim() } else emptyList()
     val replacedLimit = initialLimit ?: memberLimits.singleOrNull()?.address
@@ -1607,6 +1608,7 @@ private fun ActionDialog(
         title = { Text(when {
             approvalOnly -> "Request administrator payment"
             initialLimit != null -> "Edit allowance"
+            funding -> "Add ${if (nativeSol) "SOL" else "USDC"} to ${vault.replaceFirstChar(Char::uppercase)}"
             else -> action.title
         }) },
         text = {

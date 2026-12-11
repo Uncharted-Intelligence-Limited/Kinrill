@@ -149,7 +149,7 @@ When a wallet has several USDC allowances, **Revoke all for this wallet** review
 
 Home and Family display the amount used and the next refill time from the Squads period and Devnet clock. Members can open the approved wallet list in Family and start a payment to a listed address. If more than one allowance covers that recipient, Kinrill selects a single allowance that can cover the whole amount and simulates the payment before wallet review.
 
-Family administrators can compare the remaining on-chain allowances with liquid USDC in Spending. Allowances shared by multiple wallets count once. When the total exceeds the balance, Fund shortfall pre-fills a USDC deposit for review in the administrator’s wallet. All allowances draw from the same balance, so spending by one member can reduce the funds available to others.
+Family administrators can compare the remaining on-chain allowances with liquid USDC in Spending. Allowances shared by multiple wallets count once. When the total exceeds the balance, Fund shortfall pre-fills a USDC deposit for review in the administrator’s wallet. The funding form shows the destination vault, and the API verifies the Squads family account before preparing a deposit. All allowances draw from the same balance, so spending by one member can reduce the funds available to others.
 
 Administrators can move liquid USDC between Spending, Savings and Credit using Squads proposals. To supply funds from Spending, move them to Savings and execute the transfer before supplying them to Kamino. The proposing wallet covers rent if the receiving vault needs a USDC token account. Android verifies the source and destination vaults and amount before signing. These moves appear in Activity and do not use the household spending budget.
 
