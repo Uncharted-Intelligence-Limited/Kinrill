@@ -37,10 +37,11 @@ export async function recoverReceipt({ wallet, messageHash, minimumSlot, lastVal
   const candidates = recent.filter(({ slot }) => slot >= firstSlot)
   for (let offset = 0; offset < candidates.length; offset += 6) {
     const batch = candidates.slice(offset, offset + 6)
-    const details = await Promise.all(batch.map(({ signature }) => signaturePattern.test(signature)
+    const details = await Promise.allSettled(batch.map(({ signature }) => signaturePattern.test(signature)
       ? read(signature, commitment) : null))
     for (const [index, entry] of batch.entries()) {
-      const result = details[index]
+      const detail = details[index]
+      const result = detail.status === 'fulfilled' ? detail.value : null
       if (!result?.meta || !Object.hasOwn(result.meta, 'err') || result.slot !== BigInt(entry.slot) ||
           !Array.isArray(result.transaction) || result.transaction[1] !== 'base64') {
         complete = false

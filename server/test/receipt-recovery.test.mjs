@@ -10,6 +10,7 @@ const recipient = new PublicKey('7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF')
 const earlier = '3'.repeat(88)
 const match = '4'.repeat(88)
 const other = '5'.repeat(88)
+const unavailable = '6'.repeat(88)
 
 function transaction(lamports) {
   const message = new TransactionMessage({
@@ -31,18 +32,22 @@ test('wallet recovery requires the exact v0 message even when another transfer u
     assert.equal(wallet.toBase58(), payer.toBase58())
     assert.equal(options.minContextSlot, 200)
     assert.equal(commitment, 'confirmed')
-    return [{ signature: other, slot: 225 }, { signature: match, slot: 220 }, { signature: earlier, slot: 199 }]
+    return [
+      { signature: unavailable, slot: 226 }, { signature: other, slot: 225 },
+      { signature: match, slot: 220 }, { signature: earlier, slot: 199 },
+    ]
   })
   const recorded = []
   const result = await recoverReceipt(query, async (signature, commitment) => {
     recorded.push(signature)
     assert.equal(commitment, 'confirmed')
+    if (signature === unavailable) throw new Error('429 Too Many Requests')
     return signature === match
       ? { slot: 220n, meta: { err: null }, transaction: reviewed.raw }
       : { slot: 225n, meta: { err: null }, transaction: transaction(50_000).raw }
   })
 
-  assert.deepEqual(recorded, [other, match])
+  assert.deepEqual(recorded, [unavailable, other, match])
   assert.deepEqual(result, { signature: match, status: 'confirmed' })
 })
 
@@ -60,6 +65,7 @@ test('wallet recovery reports expiry only after a complete finalized search', as
   height = 101
   records = [{ signature: match, slot: 222 }]
   assert.deepEqual(await recoverReceipt(query, async () => null), { status: 'pending' })
+  assert.deepEqual(await recoverReceipt(query, async () => { throw new Error('429 Too Many Requests') }), { status: 'pending' })
   const failed = await recoverReceipt(query, async () => ({
     slot: 222n, meta: { err: { InstructionError: [0, 'InsufficientFunds'] } }, transaction: reviewed.raw,
   }))
