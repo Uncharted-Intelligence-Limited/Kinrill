@@ -43,14 +43,11 @@ async function simulatePreparedTransaction(
   transaction: VersionedTransaction, minContextSlot: number, lastValidBlockHeight: number, signers?: Signer[],
 ) {
   if (transaction.serialize().length > 1232) throw new Error('This transaction is too large to execute in one step.')
-  const [simulation, fee] = await Promise.all([
-    connection.simulateTransaction(transaction, { sigVerify: false, commitment: 'confirmed', minContextSlot }),
-    connection.getFeeForMessage(transaction.message, 'confirmed'),
-  ])
+  const simulation = await connection.simulateTransaction(transaction, { sigVerify: false, commitment: 'confirmed', minContextSlot })
   const simulationError = simulation.value.err
   const emptyFeePayer = simulationError === 'AccountNotFound' && await connection
-    .getAccountInfo(transaction.message.staticAccountKeys[0], { commitment: 'confirmed', minContextSlot })
-    .then((account) => !account || account.lamports === 0, () => false)
+    .getMultipleAccountsInfo([transaction.message.staticAccountKeys[0]], 'confirmed')
+    .then(([account]) => account === null || account?.lamports === 0, () => false)
   if (simulationError === 'InvalidAccountForFee' || emptyFeePayer) {
     throw new TransactionSimulationError('Solana could not use this wallet to pay fees. Open Wallet and check its Devnet SOL balance.')
   }
@@ -64,6 +61,7 @@ async function simulatePreparedTransaction(
         ?.slice('Program log: Error: '.length).trim()
     throw new TransactionSimulationError(explanation || `Solana rejected the transaction (${JSON.stringify(simulationError)}).`)
   }
+  const fee = await connection.getFeeForMessage(transaction.message, 'confirmed')
   if (fee.value === null) throw new Error('The network fee could not be determined. Refresh and try again.')
   if (signers?.length) transaction.sign(signers)
   return {

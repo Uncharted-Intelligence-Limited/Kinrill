@@ -43,7 +43,7 @@ test('explains Devnet fee payer failures before the wallet receives a transactio
   t.mock.method(connection, 'getLatestBlockhashAndContext', async () => ({
     context: { slot: 100 }, value: { blockhash: PublicKey.default.toBase58(), lastValidBlockHeight: 150 },
   }))
-  t.mock.method(connection, 'getFeeForMessage', async () => ({ value: 5_000 }))
+  const getFee = t.mock.method(connection, 'getFeeForMessage', async () => ({ value: 5_000 }))
   let failure = 'InvalidAccountForFee'
   t.mock.method(connection, 'simulateTransaction', async () => ({ value: { err: failure, logs: [] } }))
 
@@ -53,12 +53,12 @@ test('explains Devnet fee payer failures before the wallet receives a transactio
 
   failure = 'AccountNotFound'
   let feeAccount = null
-  t.mock.method(connection, 'getAccountInfo', async (key, options) => {
-    assert.ok(key.equals(payer))
-    assert.deepEqual(options, { commitment: 'confirmed', minContextSlot: 100 })
-    return feeAccount
+  const lookup = t.mock.method(connection, 'getMultipleAccountsInfo', async () => {
+    return [feeAccount]
   })
   await assert.rejects(prepareTransaction(plan), /check its Devnet SOL balance/)
+  assert.deepEqual(lookup.mock.calls[0].arguments, [[payer], 'confirmed'])
   feeAccount = { lamports: 10_000 }
   await assert.rejects(prepareTransaction(plan), /AccountNotFound/)
+  assert.equal(getFee.mock.callCount(), 0)
 })
