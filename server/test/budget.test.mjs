@@ -6,6 +6,7 @@ import { loadMonthlySpending } from '../chain/budget.ts'
 import { getUsdcAccount, getVault } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { USDC_MINT } from '../chain/types.ts'
+import { withTransactionIdentity } from './support/parsed-transaction.mjs'
 
 const family = new PublicKey(new Uint8Array(32).fill(1))
 const spending = getUsdcAccount(getVault(family, 'spending'))
@@ -19,7 +20,7 @@ function mockClock(t) {
   t.mock.method(connection, 'getAccountInfo', async () => ({ data }))
 }
 
-const entry = (signature, blockTime = startsAt, err = null) => ({ signature, blockTime, err })
+const entry = (signature, blockTime = startsAt, err = null) => ({ signature, blockTime, err, slot: 1 })
 const transfer = (source, destination, amount, checked = true) => ({
   programId: TOKEN_PROGRAM_ID,
   parsed: {
@@ -46,7 +47,7 @@ test('counts external transfers during the UTC month and excludes deposits, fami
   })
   t.mock.method(connection, 'getParsedTransactions', async (signatures) => {
     assert.deepEqual(signatures, ['member', 'direct', 'move', 'late'])
-    return signatures.map((signature) => transactions[signature])
+    return signatures.map((signature) => withTransactionIdentity(transactions[signature], signature)).reverse()
   })
   assert.deepEqual(await loadMonthlySpending(family), { startsAt, spend: 3_000_000n })
 })
@@ -60,7 +61,7 @@ test('continues through the signature cursor and deduplicates entries across pag
     return [entry('payment-49'), entry('payment-50'), entry('previous', startsAt - 1)]
   })
   t.mock.method(connection, 'getParsedTransactions', async (signatures) =>
-    signatures.map(() => transaction([transfer(spending, merchant, 1)])))
+    signatures.map((signature) => withTransactionIdentity(transaction([transfer(spending, merchant, 1)]), signature)))
   assert.deepEqual(await loadMonthlySpending(family), { startsAt, spend: 51n })
   assert.equal(getSignatures.mock.callCount(), 2)
 })

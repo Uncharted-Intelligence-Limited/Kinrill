@@ -1,5 +1,5 @@
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
-import type { AddressLookupTableAccount, Signer, TransactionInstruction } from '@solana/web3.js'
+import type { AddressLookupTableAccount, ConfirmedSignatureInfo, ParsedTransactionWithMeta, Signer, TransactionInstruction } from '@solana/web3.js'
 
 const rpc = process.env.SOLANA_RPC_URL?.trim() || 'https://api.devnet.solana.com'
 export const connection = new Connection(rpc, 'confirmed')
@@ -26,6 +26,21 @@ export async function checkBlockhash(blockhash: string | null, minimumSlot: stri
     commitment: 'confirmed', minContextSlot: slot,
   })
   return { valid: value }
+}
+
+export function matchParsedTransactions(
+  entries: readonly Pick<ConfirmedSignatureInfo, 'signature' | 'slot'>[],
+  transactions: readonly (ParsedTransactionWithMeta | null)[],
+) {
+  const bySignature = new Map<string, ParsedTransactionWithMeta>()
+  for (const transaction of transactions) {
+    const signature = transaction?.transaction.signatures[0]
+    if (transaction && signature) bySignature.set(signature, transaction)
+  }
+  return entries.map(({ signature, slot }) => {
+    const transaction = bySignature.get(signature)
+    return transaction && transaction.slot === slot ? transaction : null
+  })
 }
 
 export type TransactionPlan = {

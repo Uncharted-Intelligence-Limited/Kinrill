@@ -2,7 +2,7 @@ import { TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { SYSVAR_CLOCK_PUBKEY } from '@solana/web3.js'
 import type { ParsedTransactionWithMeta, PublicKey } from '@solana/web3.js'
 import { getUsdcAccount, getVault } from './squads.ts'
-import { connection } from './transactions.ts'
+import { connection, matchParsedTransactions } from './transactions.ts'
 import { USDC_MINT } from './types.ts'
 
 const historyPageSize = 50
@@ -56,9 +56,10 @@ export async function loadMonthlySpending(multisig: PublicKey) {
     })
     for (let offset = 0; offset < relevant.length; offset += transactionBatchSize) {
       const batch = relevant.slice(offset, offset + transactionBatchSize)
-      const parsed = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
+      const replies = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
         commitment: 'confirmed', maxSupportedTransactionVersion: 1,
       })
+      const parsed = matchParsedTransactions(batch, replies)
       for (let index = 0; index < batch.length; index += 1) {
         const transaction = parsed[index]
         const blockTime = batch[index].blockTime ?? transaction?.blockTime

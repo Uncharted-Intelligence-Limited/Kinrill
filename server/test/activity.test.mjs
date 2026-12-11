@@ -12,6 +12,7 @@ import { reservePayment } from '../approval.mjs'
 import { getUsdcAccount, getVault, payWithAllowance } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
+import { withTransactionIdentity } from './support/parsed-transaction.mjs'
 
 const publicKey = (byte) => new PublicKey(new Uint8Array(32).fill(byte))
 const family = publicKey(1)
@@ -107,9 +108,10 @@ test('labels executed allowance changes and verifies their accounts before showi
     'not-executed': makeTransaction([createOnly]),
     failed: makeTransaction([grant.instruction], { InstructionError: [0, 'InvalidArgument'] }),
   }
-  t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(family) ?
-    Object.keys(cases).map((signature, index) => ({ signature, slot: 120 - index, blockTime: 300 - index })) : [])
-  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => cases[signature]))
+  const history = Object.keys(cases).map((signature, index) => ({ signature, slot: 120 - index, blockTime: 300 - index }))
+  t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(family) ? history : [])
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) =>
+    withTransactionIdentity(cases[signature], signature, history.find((entry) => entry.signature === signature).slot)))
   const configurations = [grant, revoke, replace, batch]
   const loadConfigurations = t.mock.method(connection, 'getMultipleAccountsInfo', async (addresses) => {
     assert.deepEqual(addresses.map((key) => key.toBase58()), configurations.map(({ account }) => account.toBase58()))
@@ -260,13 +262,37 @@ test('keeps confirmed signatures when the RPC cannot return every parsed transac
   t.mock.method(connection, 'getSignaturesForAddress', async () => signatures)
   t.mock.method(connection, 'getParsedTransactions', async (batch) => {
     if (batch.length === 1) throw new Error('RPC rate limit')
-    return batch.map(() => transaction({ accounts: [], before: [], after: [] }))
+    return batch.map((signature) => withTransactionIdentity(
+      transaction({ accounts: [], before: [], after: [] }), signature, Number(signature)))
   })
   const { activity, detailsIncomplete } = await loadActivity(family)
   assert.deepEqual(activity.map(({ signature }) => signature), ['4', '3', '2', '1', '0'])
   assert.equal(activity[0].detailsAvailable, true)
   assert.equal(activity[4].detailsAvailable, false)
   assert.equal(activity[4].timestamp, 100)
+  assert.equal(detailsIncomplete, true)
+})
+
+test('matches reversed transaction details to their exact receipt and rejects a mismatched slot', async (t) => {
+  const wallet = publicKey(8)
+  const funding = transaction({ accounts: [wallet, spending], signers: [wallet],
+    instructions: [deposit(wallet, spending, 10_000_000)], before: [0, 0], after: [0, 10_000_000] })
+  const creation = transaction({ accounts: [wallet, family], before: [], after: [] })
+  t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(family) ? [
+    { signature: 'funding', slot: 23 }, { signature: 'creation', slot: 22 }, { signature: 'different-slot', slot: 21 },
+  ] : [])
+  t.mock.method(connection, 'getParsedTransactions', async () => [
+    withTransactionIdentity(creation, 'different-slot', 20),
+    withTransactionIdentity(creation, 'creation', 22),
+    withTransactionIdentity(funding, 'funding', 23),
+  ])
+
+  const { activity, detailsIncomplete } = await loadActivity(family)
+  assert.deepEqual(activity.map(({ signature, title, amount, detailsAvailable }) => [signature, title, amount, detailsAvailable]), [
+    ['funding', 'Spending vault funded', 10_000_000n, true],
+    ['creation', 'Family account transaction', undefined, true],
+    ['different-slot', 'Family account transaction', undefined, false],
+  ])
   assert.equal(detailsIncomplete, true)
 })
 
@@ -284,9 +310,10 @@ test('recovers a throttled transaction batch with sequential reads in receipt or
       subtest.mock.method(connection, 'getSignaturesForAddress', async () => history)
       const batched = subtest.mock.method(connection, 'getParsedTransactions', async (signatures) => {
         if (signatures.includes('3')) throw error
-        return signatures.map(() => parsed)
+        return signatures.map((signature) => withTransactionIdentity(parsed, signature, Number(signature)))
       })
-      const individual = subtest.mock.method(connection, 'getParsedTransaction', async () => parsed)
+      const individual = subtest.mock.method(connection, 'getParsedTransaction', async (signature) =>
+        withTransactionIdentity(parsed, signature, Number(signature)))
 
       const { activity, detailsIncomplete } = await loadActivity(family)
       assert.deepEqual(activity.map(({ signature }) => signature), history.map(({ signature }) => signature))
@@ -313,7 +340,8 @@ test('pages across overlapping vault histories without skipping older signatures
     return entries.slice(start, start + limit)
   })
   t.mock.method(connection, 'getParsedTransactions', async (signatures) =>
-    signatures.map(() => transaction({ accounts: [family], before: [], after: [] })))
+    signatures.map((signature) => withTransactionIdentity(transaction({ accounts: [family], before: [], after: [] }),
+      signature, newest.find((entry) => entry.signature === signature).slot)))
   const first = await loadActivity(family)
   assert.equal(first.activity.length, 16)
   assert.ok(first.nextCursor)
@@ -335,9 +363,9 @@ test('resumes a member page at the last classified receipt and preserves the wal
     if (!address.equals(member)) return []
     return recent.slice(before ? recent.findIndex(({ signature }) => signature === before) + 1 : 0)
   })
-  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => transaction({
-    accounts: accepted.has(signature) ? [member, family] : [member, publicKey(3)], before: [], after: [],
-  })))
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) =>
+    withTransactionIdentity(transaction({ accounts: accepted.has(signature) ? [member, family] : [member, publicKey(3)],
+      before: [], after: [] }), signature, recent.find((entry) => entry.signature === signature).slot)))
   const first = await loadActivity(family, member)
   assert.equal(first.activity.length, 16)
   const last = await loadActivity(family, member, first.nextCursor)
@@ -365,7 +393,8 @@ test('finds a member receipt in their wallet history and excludes unrelated wall
     assert.ok(address.equals(member))
     return signatures
   })
-  t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment, contribution])
+  t.mock.method(connection, 'getParsedTransactions', async () => [unrelated, paidByAnotherWallet, payment, contribution]
+    .map((parsed, index) => withTransactionIdentity(parsed, signatures[index].signature, signatures[index].slot)))
   const { activity, detailsIncomplete } = await loadActivity(family, member)
   assert.equal(search.mock.callCount(), 2)
   assert.equal(detailsIncomplete, true)
@@ -429,7 +458,7 @@ test('attributes an executed request only when the stored consent and exact CPI 
 
   t.mock.method(connection, 'getSignaturesForAddress', async (address) =>
     address.equals(spending) ? [{ signature: 'approved-request', slot: 104, blockTime: 104 }] : [])
-  t.mock.method(connection, 'getParsedTransactions', async () => [confirmed])
+  t.mock.method(connection, 'getParsedTransactions', async () => [withTransactionIdentity(confirmed, 'approved-request', 104)])
   const memberActivity = await loadActivity(family, member)
   assert.deepEqual(memberActivity.activity, [{
     ...attributed, signature: 'approved-request', slot: 104, timestamp: 104, failed: false, feePayer: admin.toBase58(), detailsAvailable: true,

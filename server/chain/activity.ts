@@ -8,7 +8,7 @@ import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMe
 import { findPaymentReceipt } from '../approval.mjs'
 import { readDirectUsdcContributions } from './settlement.ts'
 import { getUsdcAccount, getVault, vaultIndexes } from './squads.ts'
-import { connection } from './transactions.ts'
+import { connection, matchParsedTransactions } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_DECIMALS, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 export type ActivityItem = {
@@ -115,11 +115,13 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey, c
   const config = { commitment: 'confirmed', maxSupportedTransactionVersion: 1 } as const
   let batchSize = 4
   for (let offset = 0; offset < entries.length;) {
-    const signatures = entries.slice(offset, offset + batchSize).map(({ signature }) => signature)
+    const batch = entries.slice(offset, offset + batchSize)
+    const signatures = batch.map(({ signature }) => signature)
     try {
-      if (batchSize === 1) transactions.push(await connection.getParsedTransaction(signatures[0], config))
-      else transactions.push(...await connection.getParsedTransactions(signatures, config))
-      offset += signatures.length
+      const parsed = batchSize === 1 ? [await connection.getParsedTransaction(signatures[0], config)]
+        : await connection.getParsedTransactions(signatures, config)
+      transactions.push(...matchParsedTransactions(batch, parsed))
+      offset += batch.length
     } catch (error) {
       const httpRateLimit = error instanceof Error && /^429(?:\s|:)/.test(error.message)
       const rpcRateLimit = error instanceof SolanaJSONRPCError && (error.code === 429 || /\btoo many requests\b/i.test(error.message))

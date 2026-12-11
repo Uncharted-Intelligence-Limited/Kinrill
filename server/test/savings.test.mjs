@@ -9,6 +9,7 @@ import { calculateSavingsEarnings, loadSavingsEarnings, savingsEvent } from '../
 import { getUsdcAccount, getVault } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { USDC_MINT } from '../chain/types.ts'
+import { withTransactionIdentity } from './support/parsed-transaction.mjs'
 
 function event(kind, before, after, shares, signature = kind) {
   return { kind, before: BigInt(before), after: BigInt(after), shares: BigInt(shares), signature, timestamp: 1 }
@@ -170,7 +171,8 @@ test('reconciles a deposit and redemption in the same Devnet block using the blo
     { data, owner: TOKEN_PROGRAM_ID, executable: false, lamports: 1, rentEpoch: 0 }] }))
   t.mock.method(connection, 'getSignaturesForAddress', async (address) => address.equals(liquidity) ?
     [entry('supply'), entry('funding')] : [entry('redeem')])
-  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => transactions[signature]))
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) =>
+    withTransactionIdentity(transactions[signature], signature, transactions[signature].slot)).reverse())
   let blockSignatures = ['supply', 'unrelated', 'redeem']
   const block = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const { id, method, params: [slot, options] } = JSON.parse(body)

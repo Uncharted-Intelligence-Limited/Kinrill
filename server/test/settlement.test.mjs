@@ -6,6 +6,7 @@ import { loadSettlementContributions } from '../chain/settlement.ts'
 import { getUsdcAccount, getVault } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
+import { withTransactionIdentity } from './support/parsed-transaction.mjs'
 
 const key = (byte) => new PublicKey(new Uint8Array(32).fill(byte))
 const family = key(19)
@@ -37,18 +38,19 @@ test('collects verified direct contributions across pages and ignores other fund
   ])
   t.mock.method(connection, 'getSignaturesForAddress', async (address, { before }) => {
     assert.ok(address.equals(spending))
-    if (before) return [{ signature: 'repeated' }, { signature: 'second' }]
-    return [...indexed.keys()].filter((name) => name !== 'second').map((signature) => ({ signature }))
+    if (before) return [{ signature: 'repeated', slot: 1 }, { signature: 'second', slot: 1 }]
+    return [...indexed.keys()].filter((name) => name !== 'second').map((signature) => ({ signature, slot: 1 }))
       .concat(Array.from({ length: 43 }, (_, index) => ({ signature: `failed-${index}`, err: {} })))
   })
-  t.mock.method(connection, 'getParsedTransactions', async (signatures) => signatures.map((signature) => indexed.get(signature)))
+  t.mock.method(connection, 'getParsedTransactions', async (signatures) =>
+    signatures.map((signature) => withTransactionIdentity(indexed.get(signature), signature)).reverse())
   assert.deepEqual(await loadSettlementContributions(family), { complete: true, contributions: [
     { wallet: first.toBase58(), amount: 3_000_000n }, { wallet: second.toBase58(), amount: 1_000_000n },
   ] })
 })
 
 test('withholds an estimate when a successful contribution history entry cannot be inspected', async (t) => {
-  t.mock.method(connection, 'getSignaturesForAddress', async () => [{ signature: 'visible' }, { signature: 'unavailable' }])
-  t.mock.method(connection, 'getParsedTransactions', async () => [deposit(first, 3_000_000), null])
+  t.mock.method(connection, 'getSignaturesForAddress', async () => [{ signature: 'visible', slot: 1 }, { signature: 'unavailable', slot: 1 }])
+  t.mock.method(connection, 'getParsedTransactions', async () => [withTransactionIdentity(deposit(first, 3_000_000), 'visible'), null])
   assert.deepEqual(await loadSettlementContributions(family), { complete: false, contributions: [] })
 })

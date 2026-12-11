@@ -5,7 +5,7 @@ import { TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
 import { PublicKey } from '@solana/web3.js'
 import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta } from '@solana/web3.js'
 import { getUsdcAccount, getVault } from './squads.ts'
-import { connection } from './transactions.ts'
+import { connection, matchParsedTransactions } from './transactions.ts'
 import { MEMO_PROGRAM, USDC_MINT, YIELD_SHARE_MEMO } from './types.ts'
 
 const base58 = getBase58Encoder()
@@ -195,12 +195,13 @@ export async function loadSavingsEarnings(multisig: PublicKey, market: string, r
     const eventsBySlot = new Map<number, SavingsEvent[]>()
     for (let offset = 0; offset < entries.length; offset += 4) {
       const batch = entries.slice(offset, offset + 4)
-      const details = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
+      const replies = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
         commitment: 'confirmed', maxSupportedTransactionVersion: 1,
       })
+      const details = matchParsedTransactions(batch, replies)
       for (const [index, entry] of batch.entries()) {
         const transaction = details[index]
-        if (!transaction || transaction.slot !== entry.slot) return unavailable
+        if (!transaction) return unavailable
         const event = savingsEvent(entry, transaction, { owner, obligation, liquidity, spending, market, reserve })
         if (!event) continue
         const group = eventsBySlot.get(entry.slot)

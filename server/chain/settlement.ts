@@ -2,7 +2,7 @@ import { TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { PublicKey } from '@solana/web3.js'
 import type { ParsedTransactionWithMeta } from '@solana/web3.js'
 import { getUsdcAccount, getVault } from './squads.ts'
-import { connection } from './transactions.ts'
+import { connection, matchParsedTransactions } from './transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from './types.ts'
 
 const pageSize = 50
@@ -39,10 +39,11 @@ export async function loadSettlementContributions(family: PublicKey) {
       return !err
     })
     for (let offset = 0; offset < successful.length; offset += detailBatchSize) {
-      const signatures = successful.slice(offset, offset + detailBatchSize).map(({ signature }) => signature)
-      const transactions = await connection.getParsedTransactions(signatures, { commitment: 'confirmed', maxSupportedTransactionVersion: 1 })
-      if (transactions.length !== signatures.length) return unavailable
-      for (const transaction of transactions) {
+      const batch = successful.slice(offset, offset + detailBatchSize)
+      const transactions = await connection.getParsedTransactions(batch.map(({ signature }) => signature), {
+        commitment: 'confirmed', maxSupportedTransactionVersion: 1,
+      })
+      for (const transaction of matchParsedTransactions(batch, transactions)) {
         if (!transaction?.meta) return unavailable
         for (const { wallet, amount } of readDirectUsdcContributions(transaction, spending.toBase58(), vaults)) {
           totals.set(wallet, (totals.get(wallet) ?? 0n) + amount)
