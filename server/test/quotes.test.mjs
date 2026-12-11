@@ -91,7 +91,7 @@ test('reserve liquidity verifies exact USDC pairs and keeps each asset’s cache
     relationships: { base_token: { data: { id: `solana_${base}` } }, quote_token: { data: { id: `solana_${quote}` } },
       dex: { data: { id: 'orca' } } },
   })
-  const liquidity = createReserveLiquidityService({ key: 'demo-key', plan: 'demo', now: () => time, fetcher: async (url, options) => {
+  const liquidity = createReserveLiquidityService({ now: () => time, fetcher: async (url, options) => {
     calls++
     assert.equal(url.hostname, 'api.geckoterminal.com')
     assert.equal(options.headers['x-cg-demo-api-key'], undefined)
@@ -119,12 +119,15 @@ test('reserve liquidity verifies exact USDC pairs and keeps each asset’s cache
   assert.deepEqual((await liquidity()).markets.map(({ asset }) => asset), ['SOL'])
 })
 
-test('a configured paid CoinGecko plan provides authenticated reserve liquidity', async () => {
-  const liquidity = createReserveLiquidityService({ key: 'pro-key', plan: 'pro', fetcher: async (url, options) => {
-    assert.equal(url.hostname, 'pro-api.coingecko.com')
-    assert.match(url.pathname, /^\/api\/v3\/onchain\/networks\/solana\/tokens\/\w+\/pools$/)
-    assert.equal(options.headers['x-cg-pro-api-key'], 'pro-key')
-    return Response.json({ data: [] })
-  } })
-  assert.deepEqual((await liquidity()).markets.map(({ source }) => source), ['CoinGecko', 'CoinGecko'])
-})
+for (const [plan, hostname] of [['demo', 'api.coingecko.com'], ['pro', 'pro-api.coingecko.com']]) {
+  test(`CoinGecko ${plan} credentials provide authenticated reserve liquidity`, async () => {
+    const liquidity = createReserveLiquidityService({ key: 'test-key', plan, fetcher: async (url, options) => {
+      assert.equal(url.hostname, hostname)
+      assert.match(url.pathname, /^\/api\/v3\/onchain\/networks\/solana\/tokens\/\w+\/pools$/)
+      assert.equal(options.headers[`x-cg-${plan}-api-key`], 'test-key')
+      assert.equal(options.headers['User-Agent'], 'Kinrill/0.1')
+      return Response.json({ data: [] })
+    } })
+    assert.deepEqual((await liquidity()).markets.map(({ source }) => source), ['CoinGecko', 'CoinGecko'])
+  })
+}

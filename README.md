@@ -36,16 +36,33 @@ For a two-wallet demo, open Wallet in Kinrill to copy the selected address and c
 
 ## Build an installable review APK
 
-Use the HTTPS origin where the reviewer can reach the Kinrill API. The `review` variant uses Android's normal HTTPS trust, has debugging disabled, and uses the local Android debug signing key so the APK is installable for Devnet review. App identity defaults to the API's origin. Set `kinrillIdentity` if the wallet identity files are hosted on a separate HTTPS origin.
+Use the HTTPS origin where the reviewer can reach the Kinrill API. The `review` variant uses Android's normal HTTPS trust and has debugging disabled. It uses the local Android debug signing key for development unless a dedicated review key is configured. App identity defaults to the API's origin. Set `kinrillIdentity` if the wallet identity files are hosted on a separate HTTPS origin.
 
 ```sh
 ./gradlew :app:assembleReview -PkinrillApi=https://your-kinrill-api.example
 apksigner verify --print-certs app/build/outputs/apk/review/app-review.apk
 ```
 
+For a distributed review build, keep the same review key for updates. When building locally with that key, supply `KINRILL_REVIEW_KEYSTORE` with the keystore path, `KINRILL_REVIEW_STORE_PASSWORD`, `KINRILL_REVIEW_KEY_ALIAS` and `KINRILL_REVIEW_KEY_PASSWORD` in the environment. Add `--no-configuration-cache` to the Gradle command for that build. The certificate's public SHA-256 fingerprint is also available from `keytool -list -v -keystore /path/to/review.keystore`.
+
 Set `KINRILL_APP_CERT_FINGERPRINTS` in the backend environment to the SHA-256 certificate fingerprint of the exact APK. Use colon-separated bytes, with commas between fingerprints when serving more than one signed APK. The identity origin serves `/.well-known/assetlinks.json`, `/wallet-icon.webp`, and the four App Link routes under `/link/`. If the identity uses a separate HTTPS host, route those paths to the same backend from that host.
 
 With a configured HTTPS identity, Android's share sheet sends tappable invitation and payment links. After Android verifies the identity domain, it opens those links directly in Kinrill. The browser fallback offers **Open Kinrill**, and the app can also paste a shared link via **Open QR code**. The shared payload is in the URL fragment, so the link endpoint only receives the route. Existing QR codes continue to open. Verify the exact installed APK's association with `adb shell pm verify-app-links --re-verify com.uncharted.kinrill` and `adb shell pm get-app-links com.uncharted.kinrill` using the public identity host.
+
+### Cloudflare Workers
+
+The review API and Android App Links use `https://kinrill-api.uncharted-intelligence.workers.dev`. The Worker uses a SQLite Durable Object for signed payment requests, proposal reservations, budgets, and earnings plans. The object name `devnet` keeps the same data across deployments. Local Node and Docker runs use their own SQLite files.
+
+Install the backend dependencies and deploy to the Cloudflare account that owns the review Worker. On initial setup, provide the signing certificate as `KINRILL_APP_CERT_FINGERPRINTS`. Wrangler preserves existing dashboard variables and secrets during later deployments.
+
+```sh
+npm ci --prefix server
+npx --yes wrangler@4.170.0 deploy --config server/wrangler.jsonc
+```
+
+Set `SOLANA_RPC_URL` to a Devnet endpoint that accepts traffic from Cloudflare and supports simulations and account history. Configure it and `COINGECKO_API_KEY` as Worker secrets. The CoinGecko plan defaults to `demo`. Set `COINGECKO_PLAN=pro` for a key served by the Pro API. Click **Deploy** after saving dashboard changes. The public Solana endpoint can block Cloudflare traffic, and unauthenticated market requests can exhaust a shared IP quota.
+
+### Docker and HTTPS
 
 For a self-hosted review, point the public hostname to the deployment server and allow TCP ports 80 and 443. Copy `.env.example` to `.env` on that server. Set `KINRILL_REVIEW_HOST` to the hostname used to build the APK and `KINRILL_APP_CERT_FINGERPRINTS` to the signing certificate fingerprint. The release check's `--apk-only` mode also prints the fingerprint in the format the server uses. The `.env` file stays on the server and supplies any market API credentials at runtime.
 
@@ -65,6 +82,8 @@ docker build -t kinrill-api .
 docker run -d --name kinrill-api --env-file .env -e HOST=0.0.0.0 -e PORT=47918 \
   -p 127.0.0.1:47918:47918 -v kinrill-approvals:/var/lib/kinrill kinrill-api
 ```
+
+### Verify the deployed build
 
 After configuring HTTPS, run the release check against the exact APK you intend to share. It uses Python 3 and the Android SDK's Command-line Tools and Build-Tools.
 
@@ -128,7 +147,7 @@ Mainnet reference prices from CoinGecko drive the test portfolio estimate, month
 
 The household reserve scenario starts from vault balances when available. It also accepts example or manually entered SOL, SKR and USDC amounts. The SOL and SKR controls show how prices change estimated net assets, budget coverage and the amount of reserve assets that could cover the USDC gap. The conversion estimate uses liquid SOL and the entered hypothetical SKR balance. SOL collateral counts toward valuation only. Spendable USDC stays tied to the entered cash balance. The estimates use mainnet reference prices before fees and slippage.
 
-The simulator also shows the largest direct USDC pool by liquidity among the top Solana pools returned for wrapped SOL and SKR. It displays each pool's total liquidity and 24-hour volume in USD, with a link to its mainnet pool. The backend caches each pool lookup separately. A configured CoinGecko Analyst or higher plan supplies the pool data. Local builds also work with the public GeckoTerminal feed. Pool liquidity values include both assets, and swaps depend on trade size, pricing and fees.
+The simulator also shows the largest direct USDC pool by liquidity among the top Solana pools returned for wrapped SOL and SKR. It displays each pool's total liquidity and 24-hour volume in USD, with a link to its mainnet pool. The backend caches each pool lookup separately. CoinGecko Demo and Pro keys both support authenticated pool data. Without a key, the API uses the public GeckoTerminal feed. Pool liquidity values include both assets, and swaps depend on trade size, pricing and fees. [CoinGecko Demo API reference](https://docs.coingecko.com/demo/reference/top-pools-contract-address)
 
 Credit requests SOL’s 30-day CoinGecko price series through the backend. It calculates the largest observed peak-to-trough decline and lets the household apply that move to its position. The chart identifies the peak and trough. The borrowing screen also projects 30 days of interest using the current variable Kamino borrow APY and an unchanged balance. Before proposing a repayment, compare the outstanding debt with liquid USDC in Credit. A full repayment uses the amount owed at execution, including accrued interest. Pending Kamino proposals identify the asset and operation for reviewers.
 

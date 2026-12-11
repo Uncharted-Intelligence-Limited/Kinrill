@@ -6,7 +6,10 @@ local.properties
 *.iml
 *.jks
 *.keystore
+*.p12
 .DS_Store
+.wrangler/
+.dev.vars*
 node_modules/
 .env
 .env.*.local

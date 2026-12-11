@@ -1,14 +1,28 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 let database
+const requestStorage = new AsyncLocalStorage()
 
 export function storage() {
+  const scoped = requestStorage.getStore()
+  if (scoped) return scoped
   if (database) return database
   const path = resolve(process.env.KINRILL_APPROVAL_DB || process.env.FAMILYVAULT_APPROVAL_DB || 'server/.data/approvals.sqlite')
   mkdirSync(dirname(path), { recursive: true })
-  database = new DatabaseSync(path)
+  const local = new DatabaseSync(path)
+  initializeSchema(local)
+  database = local
+  return database
+}
+
+export function withStorage(database, request) {
+  return requestStorage.run(database, request)
+}
+
+export function initializeSchema(database) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS approval (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, transaction_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS approval_inbox (
@@ -32,5 +46,4 @@ export function storage() {
       signature TEXT NOT NULL
     );
   `)
-  return database
 }

@@ -29,6 +29,21 @@ val defaultIdentity = kinrillIdentity.orElse("https://kinrill.local")
 val defaultApi = kinrillApi.orElse("http://10.0.2.2:47918")
     .map { endpoint(it, "kinrillApi", false) }
 
+val reviewSigningVariables = listOf(
+    "KINRILL_REVIEW_KEYSTORE",
+    "KINRILL_REVIEW_STORE_PASSWORD",
+    "KINRILL_REVIEW_KEY_ALIAS",
+    "KINRILL_REVIEW_KEY_PASSWORD",
+)
+val reviewSigning = reviewSigningVariables.associateWith { providers.environmentVariable(it).orNull }
+val reviewKeystore = reviewSigning.getValue("KINRILL_REVIEW_KEYSTORE")?.let(::file)
+if (reviewSigning.values.any { it != null }) {
+    require(reviewSigning.values.all { !it.isNullOrBlank() }) {
+        "Set all four Kinrill review signing variables: ${reviewSigningVariables.joinToString()}."
+    }
+    require(reviewKeystore?.isFile == true) { "KINRILL_REVIEW_KEYSTORE must point to a keystore file." }
+}
+
 android {
     namespace = "com.uncharted.kinrill"
     compileSdk = 37
@@ -48,6 +63,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val reviewSigningConfig = reviewKeystore?.let { keystore ->
+        signingConfigs.create("review") {
+            storeFile = keystore
+            storePassword = reviewSigning.getValue("KINRILL_REVIEW_STORE_PASSWORD")
+            keyAlias = reviewSigning.getValue("KINRILL_REVIEW_KEY_ALIAS")
+            keyPassword = reviewSigning.getValue("KINRILL_REVIEW_KEY_PASSWORD")
+        }
+    } ?: signingConfigs.getByName("debug")
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -60,7 +84,7 @@ android {
         create("review") {
             initWith(getByName("release"))
             matchingFallbacks += "release"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = reviewSigningConfig
         }
     }
     compileOptions {

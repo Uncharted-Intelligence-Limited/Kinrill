@@ -24,10 +24,10 @@ function marketClient({ origin, fetcher = fetch, headers = {} }) {
     const url = new URL(path, origin)
     url.search = new URLSearchParams(parameters)
     const result = await fetcher(url, {
-      headers: { ...headers, Accept: 'application/json' },
+      headers: { ...headers, Accept: 'application/json', 'User-Agent': 'Kinrill/0.1' },
       signal: AbortSignal.timeout(8_000),
     })
-    if (!result.ok) throw new Error('CoinGecko is temporarily unavailable.')
+    if (!result.ok) throw new Error(`${url.hostname} returned HTTP ${result.status}.`)
     return result.json()
   }
 }
@@ -57,20 +57,20 @@ function cachedMarketData(load, now, freshMs, staleMs, source = 'CoinGecko') {
 }
 
 export function createReserveLiquidityService({ now = Date.now, ...options } = {}) {
-  const paid = Boolean(options.key && options.plan === 'pro')
-  const get = paid ? coinGeckoClient(options)
+  const authenticated = Boolean(options.key)
+  const get = authenticated ? coinGeckoClient(options)
     : marketClient({ origin: 'https://api.geckoterminal.com', fetcher: options.fetcher })
-  const prefix = paid ? '/api/v3/onchain' : '/api/v2'
+  const prefix = authenticated ? '/api/v3/onchain' : '/api/v2'
   const services = Object.entries(RESERVE_MINTS).map(([asset, mint]) => cachedMarketData(async () => {
     const data = await get(`${prefix}/networks/solana/tokens/${mint}/pools`, { include: 'dex' })
     if (!Array.isArray(data?.data)) throw new Error('Unexpected liquidity response.')
     const pool = largestUsdcPool(data, mint)
     return { asset, pool }
-  }, now, 5 * CACHE_FRESH_MS, 30 * CACHE_FRESH_MS, paid ? 'CoinGecko' : 'GeckoTerminal'))
+  }, now, 5 * CACHE_FRESH_MS, 30 * CACHE_FRESH_MS, authenticated ? 'CoinGecko' : 'GeckoTerminal'))
   return async () => {
     const results = await Promise.allSettled(services.map((load) => load()))
     const markets = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
-    if (!markets.length) throw new Error('Reserve liquidity is temporarily unavailable.')
+    if (!markets.length) throw new AggregateError(results.map((result) => result.reason), 'Reserve liquidity is temporarily unavailable.')
     return { markets }
   }
 }

@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 
@@ -103,7 +103,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def read_https(url, media_type):
     try:
-        with build_opener(NoRedirect()).open(url, timeout=15) as response:
+        request = Request(url, headers={"User-Agent": "Kinrill-Review/1.0", "Accept": media_type})
+        with build_opener(NoRedirect()).open(request, timeout=15) as response:
             require(response.status == 200, f"{url} returned HTTP {response.status}.")
             require(response.headers.get_content_type() == media_type, f"{url} did not serve {media_type}.")
             body = response.read(1_000_001)
