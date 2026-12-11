@@ -34,6 +34,19 @@ The emulator reaches the API at `http://10.0.2.2:47918`. Install an MWA-compatib
 
 For a two-wallet demo, open Wallet in Kinrill to copy the selected address and check its confirmed Devnet SOL and Circle USDC balances. Both wallets need test SOL for fees and account rent. The funding wallet also needs test USDC. The wallet dialog links to the Solana Foundation and Circle faucets. Select Solana Devnet and USDC on Circle's faucet. After receiving test funds, tap Refresh balances and repeat for the second wallet.
 
+### Simulate Seeker wallet interactions
+
+Solana Mobile’s [Mock MWA Wallet](https://github.com/solana-mobile/mock-mwa-wallet) runs as a separate Android app and shows device authentication and bottom-sheet approvals. With JDK 21 and Android SDK Platform 36 installed, build the pinned upstream revision and install it on a selected emulator.
+
+```sh
+adb devices -l
+bash scripts/install_mock_wallet.sh emulator-5554
+```
+
+Set a screen PIN on the test emulator. Open **Mock MWA Wallet**, tap **Authenticate**, then open Kinrill and select **Connect wallet**. The wallet generates its test account on first connection. Run the same setup on a second emulator for an independent family member. Kinrill uses the same Mobile Wallet Adapter flow on both devices.
+
+Two Android API 35 emulators connected to separate Mock MWA Wallet accounts using the signed Kinrill debug APK. On a local Squads fixture, the member loaded a 5 USDC allowance, reviewed a simulated 2.50 USDC payment, and hit the on-chain program's limit when simulating 6.50 USDC. The member then signed a 6.50 USDC payment request. The administrator signed permission to read the shared inbox and saw that exact request. Both messages used the official wallet's approval sheet and passed the Kinrill API's signature checks. The fixture uses synthetic balances, and the two signatures authorize messages only.
+
 ### Use the local API over Android Debug Bridge
 
 Start the API on the development computer with `SOLANA_RPC_URL` set to a Devnet RPC. The app sends wallet balance, allowance, and activity requests through the local API. The same loopback address works on an emulator or a USB-connected Android device when ADB forwards the port.
