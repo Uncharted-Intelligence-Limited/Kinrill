@@ -72,11 +72,14 @@ export function createApiServer(walletIcon, env = process.env) {
         return json(response, 503, { message: 'Reserve liquidity is temporarily unavailable.' })
       }
     }
-    if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt', '/api/receipt/recover', '/api/wallet'].includes(path)) {
+    if (['/api/family', '/api/activity', '/api/budget', '/api/prepare', '/api/receipt', '/api/receipt/recover', '/api/transaction-validity', '/api/wallet'].includes(path)) {
       try {
         const { getFamily, getActivity, getMonthlySpending, prepareFamilyAction, getReceipt, getWalletFunds } = await import('./family.mjs')
-        const { verifyDevnet } = await import('./chain/transactions.ts')
+        const { checkBlockhash, verifyDevnet } = await import('./chain/transactions.ts')
         await verifyDevnet()
+        if (path === '/api/transaction-validity' && request.method === 'GET') {
+          return json(response, 200, await checkBlockhash(query.get('blockhash'), query.get('minimumSlot')))
+        }
         if (path === '/api/wallet' && request.method === 'GET') return json(response, 200, await getWalletFunds(query.get('address')))
         if (path === '/api/family' && request.method === 'GET') return json(response, 200, await getFamily(query.get('address')))
         if (path === '/api/activity' && request.method === 'GET') {

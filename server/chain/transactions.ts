@@ -16,6 +16,18 @@ export function verifyDevnet() {
   return checkedGenesis
 }
 
+export async function checkBlockhash(blockhash: string | null, minimumSlot: string | null) {
+  const slot = Number(minimumSlot)
+  if (!blockhash || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(blockhash) ||
+      !minimumSlot || !/^\d+$/.test(minimumSlot) || !Number.isSafeInteger(slot)) {
+    throw new Error('Invalid transaction validity check.')
+  }
+  const { value } = await connection.isBlockhashValid(new PublicKey(blockhash).toBase58(), {
+    commitment: 'confirmed', minContextSlot: slot,
+  })
+  return { valid: value }
+}
+
 export type TransactionPlan = {
   payer: PublicKey
   instructions: TransactionInstruction[]

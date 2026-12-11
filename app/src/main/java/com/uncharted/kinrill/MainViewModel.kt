@@ -715,21 +715,35 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val review = _uiState.value.review ?: return
         host.lifecycleScope.launch {
             perform {
+                val wire = Base64.decode(review.transactionBase64, Base64.DEFAULT)
+                val verified = verifyWalletTransaction(wire, review)
+                val stillValid = try {
+                    api.isBlockhashValid(verified.recentBlockhash, review.minimumSlot)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    null // The wallet still runs its network preflight when the check is unavailable.
+                }
+                if (stillValid == false) {
+                    _uiState.update {
+                        if (it.review === review) it.copy(review = null, message = "The Devnet review expired. Prepare the transaction again.") else it
+                    }
+                    return@perform
+                }
                 val state = _uiState.value
-                check(state.address == review.wallet && (review.action == FamilyAction.Create || state.family == review.family)) {
-                    "The wallet or family changed. Prepare the transaction again."
+                check(state.review === review && state.address == review.wallet &&
+                    (review.action == FamilyAction.Create || state.family == review.family)) {
+                    "The wallet, family or transaction review changed. Prepare the transaction again."
                 }
                 review.paymentRequestId?.let { id ->
                     check(state.paymentRequests.any { it.id == id && it.approval.expires > System.currentTimeMillis() / 1000 }) {
                         "This payment request was removed or expired. Open a valid request before signing."
                     }
                 }
-                val wire = Base64.decode(review.transactionBase64, Base64.DEFAULT)
-                val messageHash = verifyWalletTransaction(wire, review)
                 val transaction = SubmittedTransaction(null, review.wallet, review.family, state.family,
                     review.action, review.lastValidBlockHeight, review.paymentRequestId,
                     proposalIndex = review.proposalIndex, submittedAt = System.currentTimeMillis() / 1_000,
-                    recovery = SubmissionRecovery(messageHash, review.minimumSlot, review.recoveryOperationKey()))
+                    recovery = SubmissionRecovery(verified.messageHash, review.minimumSlot, review.recoveryOperationKey()))
                 try {
                     sendFromWallet(host, wire, review, transaction)
                 } catch (error: SubmissionHandoffBlocked) {

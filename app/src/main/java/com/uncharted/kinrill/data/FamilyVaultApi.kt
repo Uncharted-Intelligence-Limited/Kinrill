@@ -173,6 +173,10 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     suspend fun prepare(action: JSONObject): JSONObject = request("/api/prepare", action)
 
+    internal suspend fun isBlockhashValid(blockhash: String, minimumSlot: Int): Boolean =
+        request("/api/transaction-validity?blockhash=${encode(blockhash)}&minimumSlot=$minimumSlot",
+            readTimeoutMillis = 3_000).getBoolean("valid")
+
     suspend fun receipt(signature: String, lastValidBlockHeight: Long): String =
         request("/api/receipt?signature=${encode(signature)}&lastValidBlockHeight=$lastValidBlockHeight").getString("status")
 

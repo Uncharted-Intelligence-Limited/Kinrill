@@ -5,7 +5,12 @@ import java.math.BigInteger
 import java.security.MessageDigest
 
 internal data class WireInstruction(val program: String, val accounts: List<String?>, val data: ByteArray)
-internal data class WireTransaction(val signers: List<String>, val instructions: List<WireInstruction>, val messageHash: String)
+internal data class WireTransaction(
+    val signers: List<String>,
+    val instructions: List<WireInstruction>,
+    val messageHash: String,
+    val recentBlockhash: String,
+)
 internal data class VaultMessage(val signer: String, val instructions: List<WireInstruction>)
 
 private data class CompiledInstruction(val programIndex: Int, val accountIndexes: List<Int>, val data: ByteArray) {
@@ -32,7 +37,7 @@ internal fun decodeWalletTransaction(bytes: ByteArray, permitLookups: Boolean): 
     }
     val keys = List(count) { reader.key() }
     require(keys.distinct().size == keys.size) { "The transaction contains duplicate accounts." }
-    reader.take(32)
+    val recentBlockhash = reader.key()
     val instructionCount = reader.shortVec()
     require(instructionCount in 1..12) { "Unexpected number of transaction instructions." }
     val instructions = List(instructionCount) {
@@ -54,7 +59,7 @@ internal fun decodeWalletTransaction(bytes: ByteArray, permitLookups: Boolean): 
     require(keys.size + loaded <= 256) { "The transaction has too many accounts." }
     reader.requireEnd()
     val messageHash = sha256(bytes.copyOfRange(messageStart, bytes.size))
-    return WireTransaction(keys.take(signatures), instructions.map { it.resolve(keys, loaded) }, messageHash)
+    return WireTransaction(keys.take(signatures), instructions.map { it.resolve(keys, loaded) }, messageHash, recentBlockhash)
 }
 
 internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()

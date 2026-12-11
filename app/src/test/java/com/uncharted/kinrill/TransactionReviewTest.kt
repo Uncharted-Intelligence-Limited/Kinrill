@@ -36,7 +36,9 @@ class TransactionReviewTest {
         val payment = review("Pay")
         val original = wire(payment)
         assertEquals(1, original[0].toInt())
-        assertEquals(sha256(original.copyOfRange(65, original.size)), verifyWalletTransaction(original, payment))
+        val verified = verifyWalletTransaction(original, payment)
+        assertEquals(sha256(original.copyOfRange(65, original.size)), verified.messageHash)
+        assertEquals("YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf", verified.recentBlockhash)
         val refreshed = payment.copy(lastValidBlockHeight = payment.lastValidBlockHeight + 100, transactionBase64 = "",
             intent = payment.intent.copy(market = market))
         assertEquals(payment.recoveryOperationKey(), refreshed.recoveryOperationKey())
