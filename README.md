@@ -46,6 +46,15 @@ adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 The debug build allows HTTP for this development setup. For a wallet that verifies app identity, also set `kinrillIdentity` to an HTTPS domain whose Digital Asset Links list the certificate used to sign the installed APK. The identity domain serves App Links and wallet verification separately from Devnet requests.
 
+If the identity domain already lists your review certificate, set the review signing variables described below and build with `-PkinrillSignDebug=true`. This lets the loopback APK update an installation signed by the same review key and use its existing wallet identity.
+
+```sh
+./gradlew --no-configuration-cache :app:assembleDebug \
+  -PkinrillApi=http://127.0.0.1:47918 \
+  -PkinrillIdentity=https://your-kinrill-identity.example \
+  -PkinrillSignDebug=true
+```
+
 Run the same read-only acceptance checks against a loopback build with a configured HTTPS identity. The report checks the installed APK and its Android App Links, and makes a request from the selected device through ADB port forwarding. Pass `--wallet` for each test wallet to read both balances.
 
 ```sh

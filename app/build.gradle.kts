@@ -10,6 +10,7 @@ val kinrillApi = providers.gradleProperty("kinrillApi")
     .orElse(providers.gradleProperty("familyVaultApi"))
 val kinrillIdentity = providers.gradleProperty("kinrillIdentity")
     .orElse(providers.gradleProperty("familyVaultIdentity"))
+val signDebugWithReviewKey = providers.gradleProperty("kinrillSignDebug").map(String::toBooleanStrict).getOrElse(false)
 
 fun endpoint(value: String, property: String, httpsOnly: Boolean): URI {
     val uri = runCatching { URI(value.trim()) }.getOrNull()
@@ -73,6 +74,12 @@ android {
     } ?: signingConfigs.getByName("debug")
 
     buildTypes {
+        debug {
+            if (signDebugWithReviewKey) {
+                require(reviewKeystore != null) { "Set the Kinrill review signing variables to use -PkinrillSignDebug=true." }
+                signingConfig = reviewSigningConfig
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
