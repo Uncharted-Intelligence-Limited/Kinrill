@@ -47,12 +47,19 @@ async function simulatePreparedTransaction(
     connection.simulateTransaction(transaction, { sigVerify: false, commitment: 'confirmed', minContextSlot }),
     connection.getFeeForMessage(transaction.message, 'confirmed'),
   ])
-  if (simulation.value.err) {
+  const simulationError = simulation.value.err
+  if (simulationError === 'InvalidAccountForFee') {
+    throw new TransactionSimulationError('Solana could not use this wallet to pay fees. Open Wallet and check its Devnet SOL balance.')
+  }
+  if (simulationError === 'InsufficientFundsForFee') {
+    throw new TransactionSimulationError('This wallet needs more Devnet SOL to pay the network fee. Open Wallet for the test SOL faucet.')
+  }
+  if (simulationError) {
     const explanation = simulation.value.logs?.findLast((entry) => entry.includes('Error Message:'))
       ?.split('Error Message:').at(-1)?.trim()
       || simulation.value.logs?.findLast((entry) => entry.startsWith('Program log: Error: '))
         ?.slice('Program log: Error: '.length).trim()
-    throw new TransactionSimulationError(explanation || `Solana rejected the transaction (${JSON.stringify(simulation.value.err)}).`)
+    throw new TransactionSimulationError(explanation || `Solana rejected the transaction (${JSON.stringify(simulationError)}).`)
   }
   if (fee.value === null) throw new Error('The network fee could not be determined. Refresh and try again.')
   if (signers?.length) transaction.sign(signers)

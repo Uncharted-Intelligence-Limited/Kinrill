@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AccountLayout, AccountState, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { PublicKey } from '@solana/web3.js'
+import { PublicKey, SystemProgram } from '@solana/web3.js'
 import { getUsdcAccount, readWalletFunds } from '../chain/squads.ts'
-import { connection } from '../chain/transactions.ts'
+import { connection, prepareTransaction, TransactionSimulationError } from '../chain/transactions.ts'
 import { USDC_MINT } from '../chain/types.ts'
 
 test('checks confirmed SOL and the wallet’s exact Circle Devnet USDC account', async (t) => {
@@ -33,4 +33,21 @@ test('checks confirmed SOL and the wallet’s exact Circle Devnet USDC account',
   await assert.rejects(readWalletFunds(wallet), /could not be verified/)
   encodeAccount(wallet, anotherWallet)
   await assert.rejects(readWalletFunds(wallet), /could not be verified/)
+})
+
+test('explains Devnet fee payer failures before the wallet receives a transaction', async (t) => {
+  const payer = new PublicKey(new Uint8Array(32).fill(1))
+  const recipient = new PublicKey(new Uint8Array(32).fill(2))
+  const plan = { payer, instructions: [SystemProgram.transfer({ fromPubkey: payer, toPubkey: recipient, lamports: 1 })] }
+  t.mock.method(connection, 'getGenesisHash', async () => 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG')
+  t.mock.method(connection, 'getLatestBlockhashAndContext', async () => ({
+    context: { slot: 100 }, value: { blockhash: PublicKey.default.toBase58(), lastValidBlockHeight: 150 },
+  }))
+  t.mock.method(connection, 'getFeeForMessage', async () => ({ value: 5_000 }))
+  let failure = 'InvalidAccountForFee'
+  t.mock.method(connection, 'simulateTransaction', async () => ({ value: { err: failure, logs: [] } }))
+
+  await assert.rejects(prepareTransaction(plan), { name: TransactionSimulationError.name, message: /check its Devnet SOL balance/ })
+  failure = 'InsufficientFundsForFee'
+  await assert.rejects(prepareTransaction(plan), { name: TransactionSimulationError.name, message: /Open Wallet for the test SOL faucet/ })
 })
