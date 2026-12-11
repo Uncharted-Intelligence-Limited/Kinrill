@@ -30,9 +30,21 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 node --test server/test/*.test.mjs
 ```
 
-The emulator reaches the API at `http://10.0.2.2:47918`. To use a physical device, set `kinrillApi` to the HTTPS API URL and `kinrillIdentity` to the HTTPS app identity domain in your local Gradle configuration. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development. If no compatible wallet is installed, **Connect wallet** shows setup instructions and keeps the current invitation available.
+The emulator reaches the API at `http://10.0.2.2:47918`. Install an MWA-compatible wallet. Solana Mobile’s Fake Wallet supports emulator development. If no compatible wallet is installed, **Connect wallet** shows setup instructions and keeps the current invitation available.
 
 For a two-wallet demo, open Wallet in Kinrill to copy the selected address and check its confirmed Devnet SOL and Circle USDC balances. Both wallets need test SOL for fees and account rent. The funding wallet also needs test USDC. The wallet dialog links to the Solana Foundation and Circle faucets. Select Solana Devnet and USDC on Circle's faucet. After receiving test funds, tap Refresh balances and repeat for the second wallet.
+
+### Use the local API over Android Debug Bridge
+
+Start the API on the development computer with `SOLANA_RPC_URL` set to a Devnet RPC. The app sends wallet balance, allowance, and activity requests through the local API. The same loopback address works on an emulator or a USB-connected Android device when ADB forwards the port.
+
+```sh
+adb -s SERIAL reverse tcp:47918 tcp:47918
+./gradlew :app:assembleDebug -PkinrillApi=http://127.0.0.1:47918
+adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug build allows HTTP for this development setup. For a wallet that verifies app identity, also set `kinrillIdentity` to an HTTPS domain whose Digital Asset Links list the certificate used to sign the installed APK. The identity domain serves App Links and wallet verification separately from Devnet requests.
 
 ## Build an installable review APK
 
