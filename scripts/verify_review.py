@@ -114,6 +114,9 @@ def read_https(url, media_type):
         with build_opener(NoRedirect()).open(request, timeout=15) as response:
             require(response.status == 200, f"{url} returned HTTP {response.status}.")
             require(response.headers.get_content_type() == media_type, f"{url} did not serve {media_type}.")
+            if urlsplit(url).path == "/.well-known/assetlinks.json":
+                require(response.headers["Content-Type"] == "application/json",
+                        "The wallet identity file must serve exactly application/json for Solana Mobile.")
             body = response.read(1_000_001)
             require(len(body) <= 1_000_000, f"{url} returned an unexpectedly large response.")
     except HTTPError as error:
@@ -153,8 +156,8 @@ def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def check_kamino(api_object, now):
-    positions = api_object("/api/kamino/positions?" + urlencode({"family": PROBE_WALLET}))
+def check_kamino(api_object, now, family):
+    positions = api_object("/api/kamino/positions?" + urlencode({"family": family}))
     market, chain_time = positions.get("market"), positions.get("chainTime")
     require(isinstance(market, str) and WALLET.fullmatch(market) and type(chain_time) is int and
             now - 300_000 <= chain_time * 1000 <= now + 60_000,
@@ -168,6 +171,48 @@ def check_kamino(api_object, now):
     require(isinstance(prices, dict) and all(finite_number(prices.get(asset)) and prices[asset] > 0 for asset in ("SOL", "USDC")),
             "Kamino has no usable Devnet oracle prices for the borrowing demo.")
     return {field: positions[field] for field in ("market", "chainTime", "supplyApy", "borrowApy", "vaultLiquidity")}
+
+
+def check_family(api_object, family):
+    snapshot = api_object("/api/family?" + urlencode({"address": family}))
+    administrators, threshold = snapshot.get("administrators"), snapshot.get("threshold")
+    require(isinstance(administrators, list) and
+            all(isinstance(wallet, str) and WALLET.fullmatch(wallet) for wallet in administrators) and
+            type(threshold) is int and 1 <= threshold <= len(administrators),
+            "The deployed Squads administrator and approval threshold data is unavailable.")
+    limits, proposals = snapshot.get("limits"), snapshot.get("proposals")
+    require(isinstance(limits, list) and isinstance(proposals, list) and
+            all(isinstance(entry, dict) and isinstance(entry.get("address"), str) and WALLET.fullmatch(entry["address"])
+                for entry in limits + proposals),
+            "The deployed Squads allowances or proposals are unavailable.")
+    return {"address": family, "administrators": len(administrators), "threshold": threshold,
+            "allowances": len({entry["address"] for entry in limits}), "proposals": len(proposals)}
+
+
+def check_family_activity(api_object, family):
+    ledger = api_object("/api/activity?" + urlencode({"address": family}))
+    rows = ledger.get("activity")
+    require(isinstance(rows, list) and ledger.get("detailsIncomplete") is False and
+            all(isinstance(row, dict) and row.get("detailsAvailable") is True for row in rows),
+            "Confirmed family activity or its transaction details are unavailable.")
+    return {"confirmed_rows_read": len(rows), "has_older_activity": ledger.get("nextCursor") is not None}
+
+
+def check_family_budget(api_object, family):
+    budget = api_object("/api/budget?" + urlencode({"address": family}))
+    starts_at, spend = budget.get("startsAt"), budget.get("spend")
+    require(type(starts_at) is int and starts_at > 0 and isinstance(spend, str) and re.fullmatch(r"\d{1,20}", spend),
+            "Confirmed family spending is unavailable for the current budget period.")
+    return {"starts_at": starts_at, "spent_usdc_base_units": spend}
+
+
+def check_family_earnings(api_object, family):
+    earnings = api_object("/api/kamino/earnings?" + urlencode({"family": family}))
+    receipts, available = earnings.get("receipts"), earnings.get("available")
+    require(earnings.get("complete") is True and isinstance(receipts, list) and
+            isinstance(available, str) and re.fullmatch(r"\d{1,20}", available),
+            "Confirmed Savings history or the amount available to share is unavailable.")
+    return {"receipts_read": len(receipts), "shareable_usdc_base_units": available}
 
 
 def check_quotes(api_object, now):
@@ -230,7 +275,7 @@ def check_app_links(apk, read):
     return "verified"
 
 
-def check_services(apk, wallets=(), read=read_https, now=None):
+def check_services(apk, wallets=(), read=read_https, now=None, family=None):
     now = int(time.time() * 1000) if now is None else now
 
     def api_object(path):
@@ -242,11 +287,18 @@ def check_services(apk, wallets=(), read=read_https, now=None):
         "api": partial(check_health, api_object),
         "asset_links": partial(check_app_links, apk, read),
         "wallets": partial(check_wallets, api_object, wallets),
-        "kamino": partial(check_kamino, api_object, now),
+        "kamino": partial(check_kamino, api_object, now, family or PROBE_WALLET),
         "quotes": partial(check_quotes, api_object, now),
         "sol_history_days": partial(check_sol_history, api_object, now),
         "reserve_liquidity": partial(check_reserve_liquidity, api_object, now),
     }
+    if family:
+        checks.update({
+            "family": partial(check_family, api_object, family),
+            "family_activity": partial(check_family_activity, api_object, family),
+            "family_budget": partial(check_family_budget, api_object, family),
+            "family_earnings": partial(check_family_earnings, api_object, family),
+        })
     verified, failures = {}, {}
     for name, check in checks.items():
         try:
@@ -292,12 +344,15 @@ def main():
     parser.add_argument("--sdk-dir", type=Path, default=os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
     parser.add_argument("--apk-only", action="store_true", help="Inspect the signed APK without checking its deployment.")
     parser.add_argument("--wallet", action="append", default=[], help="Also read this wallet's balances through the deployed API.")
+    parser.add_argument("--family", help="Also check a deployed Devnet Squads family's approvals, allowance and history reads.")
     parser.add_argument("--adb-serial", help="Check the exact APK and its App Links on this connected Android 12+ device.")
     args = parser.parse_args()
     try:
         require(args.sdk_dir is not None, "Set ANDROID_HOME or supply --sdk-dir.")
         require(all(WALLET.fullmatch(address) for address in args.wallet), "Use valid Solana wallet addresses.")
-        require(not (args.apk_only and (args.wallet or args.adb_serial)), "--wallet and --adb-serial require deployment checks.")
+        require(args.family is None or WALLET.fullmatch(args.family), "Use a valid Solana Squads family address.")
+        require(not (args.apk_only and (args.wallet or args.family or args.adb_serial)),
+                "--wallet, --family and --adb-serial require deployment checks.")
         apk = inspect_apk(args.apk, args.sdk_dir)
         if not args.apk_only:
             require(public_host(apk["api"]) and public_host(apk["identity"]), "The APK still points to a local or placeholder host.")
@@ -306,11 +361,13 @@ def main():
         services = {"status": "skipped; APK inspection only"}
         if not args.apk_only:
             try:
-                services = check_services(apk, args.wallet)
+                services = check_services(apk, args.wallet, family=args.family)
             except DeploymentVerificationError as error:
                 services = error.verified
                 failures.update(error.failures)
         report = {"apk": apk, "deployment": services}
+        if not args.apk_only and not args.family:
+            report["family_acceptance"] = "untested (pass --family with a Devnet Squads address)"
         if args.adb_serial:
             try:
                 report["device_app_links"] = check_device(apk, partial(adb_shell, args.sdk_dir, args.adb_serial))

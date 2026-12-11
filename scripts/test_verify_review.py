@@ -1,8 +1,11 @@
 import unittest
+from email.message import Message
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
 
 from verify_review import (
-    PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_services, inspect_manifest, public_host,
+    PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_services, inspect_manifest,
+    public_host, read_https,
 )
 
 
@@ -11,6 +14,7 @@ IDENTITY = "https://wallet.kinrill.example"
 SIGNER = ":".join(["AB"] * 32)
 NOW = 1_800_000_000_000
 KAMINO_POSITIONS = API + "/api/kamino/positions?" + urlencode({"family": PROBE_WALLET})
+FAMILY = "C9PoR6R67AC8mB4SSa3zRSYCs8sy7FQizsUTe9ocHQdQ"
 
 
 def manifest(link_host="wallet.kinrill.example", application_flags=""):
@@ -65,9 +69,9 @@ class ReviewChecksTest(unittest.TestCase):
             **{IDENTITY + path: b'<a id="open-app">Open Kinrill</a>' for path in PATHS},
         }
 
-    def check(self, sources):
+    def check(self, sources, *, family=None):
         apk = {**inspect_manifest(manifest()), "signers": [SIGNER]}
-        return check_services(apk, read=lambda url, _: sources[url], now=NOW)
+        return check_services(apk, read=lambda url, _: sources[url], now=NOW, family=family)
 
     def test_reads_apk_hosts_and_rejects_a_wrong_link_host_or_debug_build(self):
         self.assertEqual(inspect_manifest(manifest())["identity"], IDENTITY)
@@ -110,6 +114,49 @@ class ReviewChecksTest(unittest.TestCase):
         sources[API + "/api/quotes"]["quotes"][0]["updatedAt"] = NOW - 300_001
         with self.assertRaisesRegex(VerificationError, "current SOL, SKR and USDC"):
             self.check(sources)
+
+    @patch("verify_review.build_opener")
+    def test_wallet_identity_requires_an_exact_content_type(self, build_opener):
+        response = MagicMock(status=200, headers=Message())
+        response.read.return_value = b"[]"
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+        build_opener.return_value.open.return_value.__enter__.return_value = response
+        url = IDENTITY + "/.well-known/assetlinks.json"
+        with self.assertRaisesRegex(VerificationError, "exactly application/json"):
+            read_https(url, "application/json")
+        response.headers.replace_header("Content-Type", "application/json")
+        self.assertEqual(read_https(url, "application/json"), [])
+
+    def test_checks_the_supplied_family_and_reports_an_incomplete_ledger(self):
+        sources = self.services()
+        family_query = "?" + urlencode({"address": FAMILY})
+        positions_url = API + "/api/kamino/positions?" + urlencode({"family": FAMILY})
+        earnings_url = API + "/api/kamino/earnings?" + urlencode({"family": FAMILY})
+        activity_url = API + "/api/activity" + family_query
+        family_url = API + "/api/family" + family_query
+        budget_url = API + "/api/budget" + family_query
+        sources[positions_url] = sources.pop(KAMINO_POSITIONS)
+        sources[family_url] = {
+            "administrators": [PROBE_WALLET], "threshold": 1,
+            "limits": [{"address": FAMILY}, {"address": FAMILY}], "proposals": [{"address": PROBE_WALLET}],
+        }
+        sources[activity_url] = {"activity": [{"detailsAvailable": True}], "detailsIncomplete": False, "nextCursor": "older"}
+        sources[budget_url] = {"startsAt": NOW // 1000, "spend": "0"}
+        sources[earnings_url] = {"complete": True, "available": "0", "receipts": []}
+        result = self.check(sources, family=FAMILY)
+        self.assertEqual(result["family"]["address"], FAMILY)
+        self.assertEqual(result["family"]["allowances"], 1)
+        self.assertEqual(result["family_activity"], {"confirmed_rows_read": 1, "has_older_activity": True})
+        self.assertEqual(result["family_budget"]["spent_usdc_base_units"], "0")
+        self.assertEqual(result["family_earnings"]["receipts_read"], 0)
+
+        sources[activity_url]["detailsIncomplete"] = True
+        sources[budget_url]["spend"] = None
+        sources[earnings_url]["complete"] = False
+        with self.assertRaises(DeploymentVerificationError) as failure:
+            self.check(sources, family=FAMILY)
+        self.assertEqual(set(failure.exception.failures), {"family_activity", "family_budget", "family_earnings"})
+        self.assertEqual(failure.exception.verified["family"]["proposals"], 1)
 
     def test_device_requires_the_exact_installed_apk_and_all_verified_routes(self):
         apk = {**inspect_manifest(manifest()), "apk_sha256": "a1" * 32}
