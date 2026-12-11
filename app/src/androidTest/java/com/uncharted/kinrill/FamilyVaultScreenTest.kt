@@ -13,7 +13,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -64,6 +66,7 @@ import com.uncharted.kinrill.ui.theme.FamilyVaultTheme
 import org.json.JSONObject
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -100,6 +103,18 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Navigate").performClick()
         compose.onNodeWithText("Activity").performScrollTo().performClick()
         compose.onNodeWithText("Receipts on Solana Devnet").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun expandedScreenAtLargeFontKeepsTheNavigationBesideTheContent() {
+        openScreen(DeviceConfigurationOverride.ForcedSize(DpSize(900.dp, 700.dp)) then DeviceConfigurationOverride.FontScale(2f))
+
+        val activity = compose.onNode(hasText("Activity") and hasClickAction()).assertIsDisplayed()
+        val appTitle = compose.onNodeWithText("Kinrill").assertIsDisplayed()
+        assertTrue(activity.getUnclippedBoundsInRoot().right < appTitle.getUnclippedBoundsInRoot().left)
+        activity.performClick().assertIsSelected()
+        compose.onNodeWithText("Receipts on Solana Devnet").assertIsDisplayed()
+        compose.onNodeWithText("Wallet").assertIsEnabled()
     }
 
     @Test

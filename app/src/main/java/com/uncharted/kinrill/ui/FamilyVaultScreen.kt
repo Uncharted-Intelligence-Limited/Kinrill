@@ -42,6 +42,9 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -1110,57 +1113,78 @@ private fun FamilyScaffold(
             (measurer.measure(appName, type.titleLarge, softWrap = false).size.width +
                 measurer.measure(walletLabel, type.labelLarge, softWrap = false).size.width).toDp()
         }
-        // Full header insets, icon, gaps and tonal button padding.
-        val compactHeader = headerTextWidth + (36 + 44 + 20 + 48).dp > maxWidth
-        val navigationLabelWidth = (maxWidth - ((pages.size - 1) * 8).dp) / pages.size - 8.dp
-        val useNavigationSheet = pages.any {
-            with(density) { measurer.measure(it.label, type.labelMedium, softWrap = false).size.width.toDp() } > navigationLabelWidth
+        val longestPageLabel = with(density) {
+            pages.maxOf { measurer.measure(it.label, type.labelMedium, softWrap = false).size.width }.toDp()
         }
+        val useNavigationRail = maxWidth >= 840.dp && maxHeight >= 480.dp
+        val railWidth = if (useNavigationRail) maxOf(80.dp, longestPageLabel + 24.dp) else 0.dp
+        // Full header insets, icon, gaps and tonal button padding.
+        val compactHeader = headerTextWidth + (36 + 44 + 20 + 48).dp > maxWidth - railWidth
+        val navigationLabelWidth = (maxWidth - ((pages.size - 1) * 8).dp) / pages.size - 8.dp
+        val useNavigationSheet = !useNavigationRail && longestPageLabel > navigationLabelWidth
         var showNavigation by rememberSaveable(useNavigationSheet) { mutableStateOf(false) }
-        Scaffold(
-            containerColor = colors.surface,
-            snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (!compactHeader) IconTile(Page.Home, 44)
-                    Column(Modifier.weight(1f)) {
-                        Text(appName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        subtitle?.let {
-                            Text(it, style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxSize()) {
+            if (useNavigationRail) NavigationRail(
+                modifier = Modifier.widthIn(min = railWidth),
+                containerColor = colors.surfaceContainerHigh,
+            ) {
+                pages.forEach { page ->
+                    NavigationRailItem(
+                        selected = activeTab == page, onClick = { onNavigate(page) },
+                        icon = { PageIcon(page, if (activeTab == page) colors.onSecondaryContainer else colors.onSurfaceVariant) },
+                        label = { Text(page.label) },
+                        colors = NavigationRailItemDefaults.colors(indicatorColor = colors.secondaryContainer),
+                    )
+                }
+            }
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                containerColor = colors.surface,
+                snackbarHost = { SnackbarHost(snackbar) },
+                topBar = {
+                    Row(
+                        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (!compactHeader) IconTile(Page.Home, 44)
+                        Column(Modifier.weight(1f)) {
+                            Text(appName, style = type.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            subtitle?.let {
+                                Text(it, style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        FilledTonalButton(onClick = onWallet, enabled = !loading) {
+                            Text(if (compactHeader) "Wallet" else walletLabel)
                         }
                     }
-                    FilledTonalButton(onClick = onWallet, enabled = !loading) {
-                        Text(if (compactHeader) "Wallet" else walletLabel)
+                },
+                bottomBar = {
+                    if (!useNavigationRail) {
+                        if (useNavigationSheet) Surface(color = colors.surfaceContainerHigh) {
+                            FlowRow(
+                                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(activeTab.label, style = type.titleMedium, modifier = Modifier.padding(vertical = 8.dp))
+                                TextButton(onClick = { showNavigation = true }) { Text("Navigate") }
+                            }
+                        } else NavigationBar(containerColor = colors.surfaceContainerHigh) {
+                            pages.forEach { page ->
+                                NavigationBarItem(
+                                    selected = activeTab == page, onClick = { onNavigate(page) },
+                                    icon = { PageIcon(page, if (activeTab == page) colors.onSecondaryContainer else colors.onSurfaceVariant) },
+                                    label = { Text(page.label) },
+                                    colors = NavigationBarItemDefaults.colors(indicatorColor = colors.secondaryContainer),
+                                )
+                            }
+                        }
                     }
-                }
-            },
-            bottomBar = {
-                if (useNavigationSheet) Surface(color = colors.surfaceContainerHigh) {
-                    FlowRow(
-                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(activeTab.label, style = type.titleMedium, modifier = Modifier.padding(vertical = 8.dp))
-                        TextButton(onClick = { showNavigation = true }) { Text("Navigate") }
-                    }
-                } else NavigationBar(containerColor = colors.surfaceContainerHigh) {
-                    pages.forEach { page ->
-                        NavigationBarItem(
-                            selected = activeTab == page, onClick = { onNavigate(page) },
-                            icon = { PageIcon(page, if (activeTab == page) colors.onSecondaryContainer else colors.onSurfaceVariant) },
-                            label = { Text(page.label) },
-                            colors = NavigationBarItemDefaults.colors(indicatorColor = colors.secondaryContainer),
-                        )
-                    }
-                }
-            },
-        ) { padding ->
-            content(padding, useNavigationSheet || compactHeader)
+                },
+            ) { padding ->
+                content(padding, useNavigationSheet || compactHeader)
+            }
         }
         if (useNavigationSheet && showNavigation) {
             ModalBottomSheet(
