@@ -1632,7 +1632,7 @@ private fun ActionDialog(
                 }
                 if (supportsAll) TextButton(onClick = { amount = "all" }) { Text("Use full position") }
                 if (approvalOnly || onRequestApproval != null) {
-                    Text("Your request goes to family administrators. If they pay it, your wallet address appears in Kinrill’s public Devnet activity.",
+                    Text("If you request an administrator payment, your wallet address appears in Kinrill’s public Devnet activity when the request is paid.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (approvalOnly || onRequestApproval != null && currentFailure != null) {
