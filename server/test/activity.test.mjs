@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { getBase58Decoder } from '@solana/kit'
 import * as squads from '@sqds/multisig'
 import { NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
-import { PublicKey, SystemProgram } from '@solana/web3.js'
+import { PublicKey, SolanaJSONRPCError, SystemProgram } from '@solana/web3.js'
 import { describeActivity, loadActivity } from '../chain/activity.ts'
 import { reservePayment } from '../approval.mjs'
 import { getUsdcAccount, getVault, payWithAllowance } from '../chain/squads.ts'
@@ -268,6 +268,34 @@ test('keeps confirmed signatures when the RPC cannot return every parsed transac
   assert.equal(activity[4].detailsAvailable, false)
   assert.equal(activity[4].timestamp, 100)
   assert.equal(detailsIncomplete, true)
+})
+
+test('recovers a throttled transaction batch with sequential reads in receipt order', async (t) => {
+  const history = Array.from({ length: 7 }, (_, offset) => ({
+    signature: String(7 - offset), slot: 7 - offset, blockTime: 107 - offset,
+  }))
+  const parsed = transaction({ accounts: [], before: [], after: [] })
+  const errors = [
+    ['HTTP 429', new Error('429 Too Many Requests: slow down')],
+    ['JSON-RPC rate limit', new SolanaJSONRPCError({ code: 429, message: 'Too many requests for a specific RPC call' })],
+  ]
+  for (const [name, error] of errors) {
+    await t.test(name, async (subtest) => {
+      subtest.mock.method(connection, 'getSignaturesForAddress', async () => history)
+      const batched = subtest.mock.method(connection, 'getParsedTransactions', async (signatures) => {
+        if (signatures.includes('3')) throw error
+        return signatures.map(() => parsed)
+      })
+      const individual = subtest.mock.method(connection, 'getParsedTransaction', async () => parsed)
+
+      const { activity, detailsIncomplete } = await loadActivity(family)
+      assert.deepEqual(activity.map(({ signature }) => signature), history.map(({ signature }) => signature))
+      assert.ok(activity.every(({ detailsAvailable }) => detailsAvailable))
+      assert.equal(detailsIncomplete, false)
+      assert.equal(batched.mock.callCount(), 2)
+      assert.deepEqual(individual.mock.calls.map(({ arguments: args }) => args[0]), ['3', '2', '1'])
+    })
+  }
 })
 
 test('pages across overlapping vault histories without skipping older signatures', async (t) => {

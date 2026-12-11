@@ -3,7 +3,7 @@ import kamino from '@kamino-finance/klend-sdk'
 import { getBase58Encoder } from '@solana/kit'
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { generated, getProposalPda, getSpendingLimitPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
-import { PublicKey, SystemProgram } from '@solana/web3.js'
+import { PublicKey, SolanaJSONRPCError, SystemProgram } from '@solana/web3.js'
 import type { ConfirmedSignatureInfo, ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
 import { readDirectUsdcContributions } from './settlement.ts'
@@ -112,13 +112,22 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey, c
     checkpoints.push(checkpoint())
   }
   const transactions: (ParsedTransactionWithMeta | null)[] = []
-  for (let offset = 0; offset < entries.length; offset += 4) {
+  const config = { commitment: 'confirmed', maxSupportedTransactionVersion: 1 } as const
+  let batchSize = 4
+  for (let offset = 0; offset < entries.length;) {
+    const signatures = entries.slice(offset, offset + batchSize).map(({ signature }) => signature)
     try {
-      const signatures = entries.slice(offset, offset + 4).map(({ signature }) => signature)
-      transactions.push(...await connection.getParsedTransactions(signatures, {
-        commitment: 'confirmed', maxSupportedTransactionVersion: 1,
-      }))
-    } catch {
+      if (batchSize === 1) transactions.push(await connection.getParsedTransaction(signatures[0], config))
+      else transactions.push(...await connection.getParsedTransactions(signatures, config))
+      offset += signatures.length
+    } catch (error) {
+      const httpRateLimit = error instanceof Error && /^429(?:\s|:)/.test(error.message)
+      const rpcRateLimit = error instanceof SolanaJSONRPCError && (error.code === 429 || /\btoo many requests\b/i.test(error.message))
+      if (batchSize > 1 && (httpRateLimit || rpcRateLimit)) {
+        // A rejected batch discards every response. Read this page in order, one at a time.
+        batchSize = 1
+        continue
+      }
       // Keep confirmed signatures already returned by the RPC if its detail quota is exhausted.
       break
     }

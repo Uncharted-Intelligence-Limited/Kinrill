@@ -150,8 +150,11 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     suspend fun family(family: String): JSONObject = request("/api/family?address=${encode(family)}")
 
     suspend fun activity(family: String, wallet: String? = null, cursor: String? = null): JSONObject =
-        request("/api/activity?address=${encode(family)}" + (wallet?.let { "&wallet=${encode(it)}" } ?: "") +
-            (cursor?.let { "&cursor=${encode(it)}" } ?: ""))
+        request(
+            "/api/activity?address=${encode(family)}" + (wallet?.let { "&wallet=${encode(it)}" } ?: "") +
+                (cursor?.let { "&cursor=${encode(it)}" } ?: ""),
+            readTimeoutMillis = 25_000, // The RPC may retry throttled transaction detail reads.
+        )
 
     suspend fun settlementContributions(family: String): SettlementContributions {
         val response = request("/api/settlement/contributions?address=${encode(family)}")
@@ -234,11 +237,11 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 
-    private suspend fun request(path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun request(path: String, body: JSONObject? = null, readTimeoutMillis: Int = 14_000): JSONObject = withContext(Dispatchers.IO) {
         val connection = URI(endpoint.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 8_000
-            connection.readTimeout = 14_000
+            connection.readTimeout = readTimeoutMillis
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept", "application/json")
             if (body != null) {
