@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -23,13 +24,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.domain.MaxSettlementRecipients
 import com.uncharted.kinrill.domain.SettlementPayment
+import com.uncharted.kinrill.domain.SettlementContributions
 import com.uncharted.kinrill.domain.UsdcDecimals
 import com.uncharted.kinrill.domain.settlementPayments
 import com.uncharted.kinrill.domain.splitSettlement
+import com.uncharted.kinrill.domain.proportionalSettlement
 import java.math.BigInteger
 
 @Composable
-internal fun SettlementDialog(balance: BigInteger?, onClose: () -> Unit, onReview: (List<SettlementPayment>) -> Unit) {
+internal fun SettlementDialog(balance: BigInteger?, contributions: SettlementContributions?, contributionLoading: Boolean,
+    onRefreshContributions: () -> Unit, onClose: () -> Unit, onReview: (List<SettlementPayment>) -> Unit) {
     var recipients by rememberSaveable { mutableStateOf(listOf("", "")) }
     var amounts by rememberSaveable { mutableStateOf(listOf("", "")) }
     val result = runCatching {
@@ -45,6 +49,31 @@ internal fun SettlementDialog(balance: BigInteger?, onClose: () -> Unit, onRevie
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Metric("USDC available in Spending", balance?.let(::usdc) ?: "—")
+                when {
+                    contributionLoading -> Text("Checking direct USDC contributions…", style = MaterialTheme.typography.bodySmall)
+                    contributions?.complete == false -> {
+                        Text("Contribution history is unavailable. You can still enter the payout amounts.", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onRefreshContributions) { Text("Retry contributions") }
+                    }
+                    contributions != null && contributions.entries.isNotEmpty() -> {
+                        Text("Direct USDC contributions", style = MaterialTheme.typography.titleSmall)
+                        if (contributions.entries.size > MaxSettlementRecipients) {
+                            Text("${contributions.entries.size} wallets contributed. Each settlement can pay up to $MaxSettlementRecipients wallets.",
+                                style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            contributions.entries.forEach { contribution ->
+                                Text("${shorten(contribution.wallet)} · ${usdc(contribution.amount)}", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Text("The estimate weights the current balance by direct deposits. Check earlier payouts before approving.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FilledTonalButton(enabled = balance != null && balance.signum() > 0, onClick = {
+                                val plan = proportionalSettlement(requireNotNull(balance), contributions.entries)
+                                recipients = plan.map { it.recipient }
+                                amounts = plan.map { it.amount.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString() }
+                            }) { Text("Split by contributions") }
+                        }
+                    }
+                }
                 recipients.indices.forEach { index ->
                     val number = index + 1
                     Panel {

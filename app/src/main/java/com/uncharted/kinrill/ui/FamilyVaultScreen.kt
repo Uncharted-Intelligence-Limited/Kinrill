@@ -133,6 +133,7 @@ fun FamilyVaultScreen(
     onSwitchWallet: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadOlderActivity: () -> Unit = {},
+    onLoadSettlementContributions: () -> Unit = {},
     onRefreshWalletFunds: () -> Unit = {},
     onDismissWalletSetup: () -> Unit = {},
     onBudget: (String, Long) -> Unit,
@@ -713,7 +714,9 @@ fun FamilyVaultScreen(
         )
     }
     if (showSettlement && state.admin) {
-        SettlementDialog(state.spending, onClose = { showSettlement = false }) { entries ->
+        LaunchedEffect(state.family, state.address) { onLoadSettlementContributions() }
+        SettlementDialog(state.spending, state.settlementContributions, state.settlementContributionsLoading,
+            onRefreshContributions = onLoadSettlementContributions, onClose = { showSettlement = false }) { entries ->
             val payload = JSONArray(entries.map { entry -> JSONObject()
                 .put("recipient", entry.recipient).put("amount", entry.amount.toBigDecimal(UsdcDecimals).toPlainString()) })
             showSettlement = false

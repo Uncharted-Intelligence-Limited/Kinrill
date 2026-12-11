@@ -42,6 +42,8 @@ import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.ReceiptAsset
+import com.uncharted.kinrill.domain.SettlementContribution
+import com.uncharted.kinrill.domain.SettlementContributions
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.IncomingLink
@@ -385,6 +387,31 @@ class FamilyVaultScreenTest {
             assertEquals("25.000001", payments.getJSONObject(0).getString("amount"))
             assertEquals(second, payments.getJSONObject(1).getString("recipient"))
             assertEquals("25.000000", payments.getJSONObject(1).getString("amount"))
+        }
+    }
+
+    @Test
+    fun settlementPrefillsVerifiedContributorsAndAllocatesEveryUsdcBaseUnit() {
+        val first = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        val second = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        state.value = state.value.copy(address = first, spending = 50_000_001.toBigInteger(),
+            settlementContributions = SettlementContributions(true, listOf(
+                SettlementContribution(first, 90_000_000.toBigInteger()), SettlementContribution(second, 30_000_000.toBigInteger()),
+            )))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("Settle balance").performScrollTo().performClick()
+        compose.onNodeWithText("Direct USDC contributions").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Split by contributions").performScrollTo().performClick()
+        compose.onNodeWithText("37.500001").assertExists()
+        compose.onNodeWithText("12.5", substring = false).assertExists()
+        compose.onNodeWithText("Review settlement").performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Settle, review?.first)
+            val payments = org.json.JSONArray(review?.second?.getValue("settlement"))
+            assertEquals(listOf(first to "37.500001", second to "12.500000"), List(payments.length()) { index ->
+                payments.getJSONObject(index).let { it.getString("recipient") to it.getString("amount") }
+            })
         }
     }
 

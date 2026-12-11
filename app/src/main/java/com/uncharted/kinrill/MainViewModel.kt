@@ -76,6 +76,7 @@ import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.recoveryOperationKey
 import com.uncharted.kinrill.domain.settlementPayments
+import com.uncharted.kinrill.domain.SettlementContributions
 import com.uncharted.kinrill.domain.verifyWalletTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +141,8 @@ data class WalletUiState(
     val activityLoading: Boolean = false,
     val activityError: Boolean = false,
     val browsedOlderActivity: Boolean = false,
+    val settlementContributions: SettlementContributions? = null,
+    val settlementContributionsLoading: Boolean = false,
     val submittedReceipts: List<FamilyReceipt> = emptyList(),
     val review: TransactionReview? = null,
     val allowancePaymentFailure: AllowancePaymentFailure? = null,
@@ -175,6 +178,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
     private val api = FamilyVaultApi()
     private var familyRefreshRequest: Job? = null
     private var olderActivityRequest: Job? = null
+    private var settlementContributionsRequest: Job? = null
     private var walletFundsRequest: Job? = null
     private val submissions = SubmittedTransactions(preferences)
     private val families = SavedFamilies(preferences)
@@ -251,6 +255,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         walletFundsRequest?.cancel()
         sentPaymentLookup?.cancel()
         olderActivityRequest?.cancel()
+        settlementContributionsRequest?.cancel()
         val family = address?.let(families::current)
         val sharedBudget = preferences.cachedSharedBudget(family)
         val savedFamilies = address?.let(families::list).orEmpty()
@@ -263,6 +268,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 admin = false, administrators = emptyList(), market = null,
                 receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 activityCursor = null, activityLoading = false, activityError = false, browsedOlderActivity = false,
+                settlementContributions = null, settlementContributionsLoading = false,
                 incoming = null, approvalToShare = null, paymentRequests = emptyList(), pendingPaymentRequestIds = emptySet(),
                 sharedPaymentRequests = emptyList(), paymentInboxEnabled = false, paymentInboxLoading = false, paymentInboxError = false,
                 paymentRequestAlertsEnabled = false,
@@ -311,13 +317,18 @@ class MainViewModel(application: Application, private val savedState: SavedState
             if (!isActive) return@launch
             val alertsEnabled = FamilyAlerts.syncAccess(getApplication(), family, wallet, administrators)
             val requestAlerts = PaymentInboxAlerts.syncAccess(getApplication(), family, wallet, administrators)
-            if (!admin) paymentInbox.clearAccess(wallet, family)
+            if (!admin) {
+                paymentInbox.clearAccess(wallet, family)
+                settlementContributionsRequest?.cancel()
+            }
             updateFamily { current ->
                 current.copy(
                     familyAccessLoading = false, admin = admin, administrators = if (admin) administrators else emptyList(),
                     receipts = if (current.admin == admin) current.receipts else emptyList(),
                     activityCursor = current.activityCursor.takeIf { current.admin == admin },
                     browsedOlderActivity = current.browsedOlderActivity && current.admin == admin,
+                    settlementContributions = current.settlementContributions.takeIf { admin },
+                    settlementContributionsLoading = current.settlementContributionsLoading && admin,
                     alertsEnabled = admin && alertsEnabled, alertPage = current.alertPage.takeIf { admin },
                     chainTime = data.optLong("chainTime"),
                     paymentRequests = if (admin) current.paymentRequests else emptyList(),
@@ -444,6 +455,28 @@ class MainViewModel(application: Application, private val savedState: SavedState
         return ActivityPage(receipts,
             response.optString("nextCursor").takeIf { !response.isNull("nextCursor") && Regex("[A-Za-z0-9_-]{1,1200}").matches(it) },
             response.optBoolean("detailsIncomplete") || entries.any { !it.optBoolean("detailsAvailable", true) })
+    }
+
+    fun loadSettlementContributions() {
+        val state = _uiState.value
+        val family = state.family ?: return
+        val wallet = state.address ?: return
+        if (!state.admin || state.settlementContributionsLoading) return
+        _uiState.update { it.copy(settlementContributions = null, settlementContributionsLoading = true) }
+        settlementContributionsRequest = viewModelScope.launch {
+            val result = try {
+                api.settlementContributions(family)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                SettlementContributions(false, emptyList())
+            }
+            _uiState.update {
+                if (isActive && it.family == family && it.address == wallet && it.admin) {
+                    it.copy(settlementContributions = result, settlementContributionsLoading = false)
+                } else it
+            }
+        }
     }
 
     fun refreshWalletFunds() {
@@ -1055,6 +1088,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val sharedBudget = preferences.cachedSharedBudget(address)
         sentPaymentLookup?.cancel()
         olderActivityRequest?.cancel()
+        settlementContributionsRequest?.cancel()
         _uiState.update {
             if (it.address != wallet) it else it.copy(family = address, savedFamilies = list, limits = emptyList(), spending = null, savings = null, collateral = null,
                 debt = null, savingsSupplied = null, earnings = null, creditUsdc = null, savingsSol = null, creditSol = null,
@@ -1070,6 +1104,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 monthlySpending = null, monthlySpendingLoading = false, familyAccessLoading = false, chainTime = 0,
                 receipts = emptyList(), submittedReceipts = emptyList(), activityDetailsIncomplete = false, proposals = emptyList(), approvalThreshold = 1,
                 activityCursor = null, activityLoading = false, activityError = false, browsedOlderActivity = false,
+                settlementContributions = null, settlementContributionsLoading = false,
                 alertsEnabled = false, alertPage = null)
         }
         resolvePendingLink()

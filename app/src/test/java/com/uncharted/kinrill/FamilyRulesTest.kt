@@ -5,6 +5,8 @@ import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.ReservePortfolio
 import com.uncharted.kinrill.domain.SavingsEarnings
+import com.uncharted.kinrill.domain.SettlementContribution
+import com.uncharted.kinrill.domain.SettlementPayment
 import com.uncharted.kinrill.domain.SpendingLimit
 import com.uncharted.kinrill.domain.SpendingPeriod
 import com.uncharted.kinrill.domain.allowanceFunding
@@ -13,6 +15,7 @@ import com.uncharted.kinrill.domain.estimateEarningsPlan
 import com.uncharted.kinrill.domain.formatAmount
 import com.uncharted.kinrill.domain.parseAmount
 import com.uncharted.kinrill.domain.paymentFunding
+import com.uncharted.kinrill.domain.proportionalSettlement
 import com.uncharted.kinrill.domain.simulateReserve
 import com.uncharted.kinrill.domain.suggestedShare
 import com.uncharted.kinrill.domain.walletMessageSignature
@@ -26,6 +29,14 @@ import java.math.BigInteger
 class FamilyRulesTest {
     private val wallet = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
     private val recipient = "11111111111111111111111111111111"
+
+    @Test
+    fun proportionalSettlementOmitsZeroPayoutsAndBreaksRoundingTiesByWallet() {
+        val contributions = listOf(SettlementContribution("wallet-b", BigInteger.TEN), SettlementContribution("wallet-a", BigInteger.TEN))
+        assertEquals(listOf(SettlementPayment("wallet-a", BigInteger.ONE)), proportionalSettlement(BigInteger.ONE, contributions))
+        assertEquals(listOf(SettlementPayment("wallet-a", BigInteger.TWO), SettlementPayment("wallet-b", BigInteger.ONE)),
+            proportionalSettlement(3.toBigInteger(), contributions.reversed()))
+    }
 
     @Test
     fun walletApprovalAcceptsDetachedSignaturesAndRejectsOtherSignedMessages() {

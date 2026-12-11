@@ -132,6 +132,18 @@ createServer(async (request, response) => {
         { message: error instanceof Error ? error.message : 'The family earnings split is unavailable.' })
     }
   }
+  if (path === '/api/settlement/contributions' && request.method === 'GET') {
+    try {
+      const { planFamily } = await import('./family-plan-signatures.mjs')
+      const { loadSettlementContributions } = await import('./chain/settlement.ts')
+      const { verifyDevnet } = await import('./chain/transactions.ts')
+      await verifyDevnet()
+      const address = new URL(request.url, 'http://localhost').searchParams.get('address')
+      return json(response, 200, await loadSettlementContributions(planFamily(address)))
+    } catch (error) {
+      return json(response, 422, { message: error instanceof Error ? error.message : 'Contribution history is unavailable.' })
+    }
+  }
   if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/inbox', '/api/approval/notifications'].includes(path) &&
       request.method === 'POST') {
     const { ApprovalAccessDenied, approvalStatus, publishApproval, readApprovalInbox, readApprovalNotifications, verifyApproval } = await import('./approval.mjs')

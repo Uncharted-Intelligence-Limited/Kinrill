@@ -9,6 +9,8 @@ import com.uncharted.kinrill.domain.PaymentRequestPhase
 import com.uncharted.kinrill.domain.PaymentRequestStatus
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
 import com.uncharted.kinrill.domain.SolHistory
+import com.uncharted.kinrill.domain.SettlementContribution
+import com.uncharted.kinrill.domain.SettlementContributions
 import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -150,6 +152,21 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     suspend fun activity(family: String, wallet: String? = null, cursor: String? = null): JSONObject =
         request("/api/activity?address=${encode(family)}" + (wallet?.let { "&wallet=${encode(it)}" } ?: "") +
             (cursor?.let { "&cursor=${encode(it)}" } ?: ""))
+
+    suspend fun settlementContributions(family: String): SettlementContributions {
+        val response = request("/api/settlement/contributions?address=${encode(family)}")
+        if (!response.getBoolean("complete")) return SettlementContributions(false, emptyList())
+        val rows = response.getJSONArray("contributions")
+        val contributions = List(rows.length()) { index ->
+            val row = rows.getJSONObject(index)
+            val wallet = row.getString("wallet")
+            val amount = row.getString("amount").toBigInteger()
+            require(solanaAddress.matches(wallet) && amount.signum() > 0) { "The contribution totals could not be read." }
+            SettlementContribution(wallet, amount)
+        }
+        require(contributions.map { it.wallet }.distinct().size == contributions.size) { "The contribution wallets could not be verified." }
+        return SettlementContributions(true, contributions)
+    }
 
     suspend fun prepare(action: JSONObject): JSONObject = request("/api/prepare", action)
 
