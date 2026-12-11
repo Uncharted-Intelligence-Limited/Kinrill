@@ -443,8 +443,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 entry.optString("amount").toBigIntegerOrNull(),
                 entry.optString("member").takeIf(String::isNotEmpty), entry.optLong("timestamp").takeIf { it > 0 },
                 entry.optString("feePayer").takeIf(String::isNotEmpty), entry.optString("recipient").takeIf(String::isNotEmpty),
-                entry.optString("allowance").takeIf(String::isNotEmpty),
-                allowances = entry.optJSONArray("allowances")?.let { addresses -> List(addresses.length()) { addresses.getString(it) } }.orEmpty(),
+                entry.optString("allowance").takeIf(solanaAddress::matches),
+                allowances = entry.optJSONArray("allowances")?.strings()?.filter(solanaAddress::matches).orEmpty(),
                 asset = if (entry.optString("asset") == "SOL") ReceiptAsset.SOL else ReceiptAsset.USDC,
                 slot = entry.optLong("slot").takeIf { it > 0 },
                 contributor = entry.optString("contributor").takeIf(solanaAddress::matches))

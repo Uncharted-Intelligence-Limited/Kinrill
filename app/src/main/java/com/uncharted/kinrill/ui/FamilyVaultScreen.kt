@@ -196,6 +196,7 @@ fun FamilyVaultScreen(
     var recipientListAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var revocationMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var activityMember by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
+    var activityAllowance by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
     var seedAddress by rememberSaveable { mutableStateOf("") }
     var seedAmount by rememberSaveable { mutableStateOf("") }
     var seedLimit by rememberSaveable(state.address, state.family) { mutableStateOf<String?>(null) }
@@ -592,7 +593,11 @@ fun FamilyVaultScreen(
                                     Text(if (count == 1) "1 approved recipient" else "$count approved recipients")
                                 }
                                 if (state.admin) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { activityMember = limit.member; tab = Page.Activity }) { Text("View activity") }
+                                    TextButton(onClick = {
+                                        activityMember = null
+                                        activityAllowance = limit.address
+                                        tab = Page.Activity
+                                    }) { Text("View allowance activity") }
                                     TextButton(onClick = { openAction(FamilyAction.Limit, currentLimit = limit) }) { Text("Edit allowance") }
                                     TextButton(onClick = { onPrepare(FamilyAction.Revoke, mapOf("limit" to limit.address)) },
                                         enabled = !state.isLoading && !state.familyAccessLoading) { Text("Revoke") }
@@ -620,15 +625,29 @@ fun FamilyVaultScreen(
                             (state.limits.map { it.member } + activity.mapNotNull { it.activityWallet }).distinct().sorted()
                         } else emptyList()
                         val memberFilter = activityMember?.takeIf { state.admin && it in members }
-                        val receipts = activityReceipts.filter { memberFilter == null || it.activityWallet == memberFilter }
+                        val allowanceFilter = activityAllowance?.takeIf { state.admin }
+                        val receipts = activityReceipts.filter { receipt ->
+                            (memberFilter == null || receipt.activityWallet == memberFilter) &&
+                                (allowanceFilter == null || receipt.allowance == allowanceFilter || allowanceFilter in receipt.allowances)
+                        }
                         Panel {
-                            if (members.isNotEmpty()) {
-                                Text("Filter by wallet", style = MaterialTheme.typography.titleSmall)
+                            if (members.isNotEmpty() || allowanceFilter != null) {
+                                Text("Filter activity", style = MaterialTheme.typography.titleSmall)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(selected = memberFilter == null, onClick = { activityMember = null },
+                                    FilterChip(selected = memberFilter == null && allowanceFilter == null, onClick = {
+                                        activityMember = null
+                                        activityAllowance = null
+                                    },
                                         label = { Text("All activity") })
+                                    if (allowanceFilter != null) FilterChip(
+                                        selected = true, onClick = { activityAllowance = null },
+                                        label = { Text("Allowance ${shorten(allowanceFilter)}") },
+                                    )
                                     members.forEach { member ->
-                                        FilterChip(selected = memberFilter == member, onClick = { activityMember = member },
+                                        FilterChip(selected = memberFilter == member, onClick = {
+                                            activityAllowance = null
+                                            activityMember = member
+                                        },
                                             label = { Text(if (member == state.address) "Your wallet" else shorten(member)) })
                                     }
                                 }
@@ -639,6 +658,7 @@ fun FamilyVaultScreen(
                             } else if (receipts.isEmpty()) {
                                 Text(when {
                                     state.activityLoading -> "Loading activity…"
+                                    allowanceFilter != null -> "No loaded transactions for this allowance."
                                     memberFilter != null -> "No loaded transactions for this wallet."
                                     state.family == null -> "Join a family to see its transactions."
                                     else -> "No confirmed family transactions yet."

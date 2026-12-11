@@ -271,8 +271,8 @@ class FamilyVaultScreenTest {
             FamilyReceipt("fund-signature", "Spending vault funded", "Confirmed", 20_000_000.toBigInteger(), feePayer = owner),
         ))
         openScreen()
-        compose.onNodeWithText("Family", substring = false).performClick()
-        compose.onNodeWithText("View activity").performScrollTo().performClick()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("${member.take(5)}…${member.takeLast(4)}").performClick()
         compose.onNodeWithText("Approved payment request").assertIsDisplayed()
         compose.onNodeWithText("Allowance payment").assertDoesNotExist()
         compose.onNodeWithText("Spending vault funded").assertDoesNotExist()
@@ -287,6 +287,32 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Credit vault funded").assertDoesNotExist()
         compose.onNodeWithText("All activity").performClick()
         compose.onNodeWithText("Spending vault funded").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun administratorCanTraceOneAllowanceAcrossPaymentAndRevocation() {
+        val member = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr"
+        val allowance = "2UXuPqCFrAz2YNVTEEeiYid7qVvV7qow7QSWdzWByMXC"
+        val otherAllowance = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+        val grant = SpendingLimit(allowance, member, emptySet(), 5_000_000.toBigInteger(),
+            5_000_000.toBigInteger(), SpendingPeriod.Month, 100)
+        state.value = state.value.copy(address = "admin", limits = listOf(grant), receipts = listOf(
+            FamilyReceipt("first-payment", "Payment from this allowance", "Confirmed", -2_000_000.toBigInteger(), member, allowance = allowance),
+            FamilyReceipt("other-payment", "Payment from another allowance", "Confirmed", -3_000_000.toBigInteger(), member, allowance = otherAllowance),
+            FamilyReceipt("revocation", "Spending allowances revoked", "Confirmed", amount = null, allowances = listOf(allowance, otherAllowance)),
+        ))
+        openScreen()
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("View allowance activity").performScrollTo().performClick()
+        compose.onNodeWithText("Payment from this allowance").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Spending allowances revoked").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Payment from another allowance").assertDoesNotExist()
+        compose.onNodeWithText("Payment from this allowance").performScrollTo().performClick()
+        compose.onNodeWithText("Spending allowance account").assertIsDisplayed()
+        compose.onNodeWithText(allowance).assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("All activity").performScrollTo().performClick()
+        compose.onNodeWithText("Payment from another allowance").performScrollTo().assertIsDisplayed()
     }
 
     @Test

@@ -11,6 +11,17 @@ Kinrill is a native Android app for family spending allowances, savings and cred
 
 The Family and reserve scenario screenshots use example balances. The reserve scenario applies hypothetical price changes to CoinGecko quotes.
 
+## V1 acceptance
+
+V1 covers family spending with a single funding administrator and an independently connected member.
+
+- Install the signed native Kotlin APK and exercise the Material 3 wallet, family, payment, and activity screens on two Android emulator profiles with Solana Mobile's Mock MWA Wallet. Verify that a signed extra-payment request reaches the administrator's inbox.
+- On Solana Devnet through the local RPC setup, verify finalized family creation, Spending USDC funding, and a recurring member allowance. Complete a member-signed payment within the allowance and reconcile the recipient transfer, remaining allowance, and Activity receipt.
+- Verify that Squads rejects an over-limit payment and an unapproved recipient in simulation. Finalize the administrator's revocation and verify that a subsequent member payment is refused.
+- Verify that the Cloudflare deployment serves the Android App Links identity and fresh CoinGecko prices for SOL, SKR, and USDC. Publish the code and verify the GitHub build. Keep the signed test APK and the acceptance evidence with this release.
+
+Kamino transactions, two-administrator signing, and physical-device testing are scheduled for later releases. A standalone public reviewer build still needs a Cloudflare-compatible Devnet RPC for allowances and activity. The V1 transaction acceptance uses the local RPC setup.
+
 ## Run locally
 
 Start the API with Node.js 24. Both development and review modes use test assets on Devnet.
@@ -249,7 +260,7 @@ An emulator check with a local receipt fixture confirmed that a delayed receipt 
 
 With a saved handoff that had no wallet signature, the emulator blocked a second handoff for the same payment. Activity replaced it with a single confirmed receipt when the local fixture returned the matching signature. The recovery route also checked an expired synthetic message against public Devnet.
 
-Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter receipts by wallet or open **View activity** from a member's allowance. Confirmed direct USDC deposits appear under the contributing wallet when its signed transfers match the exact vault credit. Older receipts can identify former members and other contributing wallets.
+Activity reads confirmed instructions and USDC balance changes to label allowance payments, vault transfers and Kamino operations. Administrators can filter receipts by wallet or open **View allowance activity** to see records linked to a specific grant. The exact allowance account appears on payment receipts when Kinrill verifies the USDC transfer. Confirmed direct USDC deposits appear under the contributing wallet when its signed transfers match the exact vault credit. Older receipts can identify former members and other contributing wallets.
 
 Choose **Load older activity** to continue through the selected family's available Devnet history. The API tracks each relevant account's position separately. Android adds receipts by transaction signature and keeps the current member filter. Available history depends on the RPC provider's retention.
 

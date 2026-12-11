@@ -182,17 +182,17 @@ export function describeActivity(
     if (!program.equals(SQUADS_PROGRAM) && program.toBase58() !== kamino.PROGRAM_ID) continue
     const data = Buffer.from(base58.encode(instruction.data))
     const discriminator = data.subarray(0, 8).toString('hex')
-    const [first, member, , spendingVault, recipient, , mint, source, destination, tokenProgram] = instruction.accounts
+    const [first, member, allowance, spendingVault, recipient, , mint, source, destination, tokenProgram] = instruction.accounts
     if (program.equals(SQUADS_PROGRAM)) {
       if (discriminator === allowanceUse && first?.equals(multisig) && spendingVault?.equals(vaults.spending) &&
           mint?.toBase58() === USDC_MINT && member) {
         const inner = meta?.innerInstructions?.find((group) => group.index === index)?.instructions ?? []
-        const verifiedRecipient = recipient && destination && meta?.err === null && index < message.instructions.length && spending < 0n &&
+        const verifiedPayment = allowance && recipient && destination && meta?.err === null && index < message.instructions.length && spending < 0n &&
           data.length >= 17 && data.readBigUInt64LE(8) === -spending && data[16] === USDC_DECIMALS && source?.equals(vaults.spendingUsdc) &&
           destination.equals(getUsdcAccount(recipient)) && tokenProgram?.equals(TOKEN_PROGRAM_ID) &&
           inner.filter((ix) => exactPaymentDestination(ix, vaults, -spending) === destination.toBase58()).length === 1
         actions.push({ title: 'Allowance payment', amount: spending || undefined, member: member.toBase58(),
-          ...(verifiedRecipient ? { recipient: recipient.toBase58() } : {}) })
+          ...(verifiedPayment ? { allowance: allowance.toBase58(), recipient: recipient.toBase58() } : {}) })
       }
       continue
     }

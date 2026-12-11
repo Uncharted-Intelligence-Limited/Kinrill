@@ -400,7 +400,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       },
     }
     assert.deepEqual(describeActivity(parsed, family), { title: 'Allowance payment', amount: -200_000n,
-      member: member.toBase58(), recipient: merchant.toBase58() })
+      member: member.toBase58(), allowance: limit.toBase58(), recipient: merchant.toBase58() })
     await assert.rejects(prepareFamilyAction({ ...request, amount: '500001' }), /Devnet rejected.*spending limit/i)
     await assert.rejects(prepareFamilyAction({ ...request, recipient: other.toBase58(), amount: '1' }),
       /Devnet rejected.*destination/i)

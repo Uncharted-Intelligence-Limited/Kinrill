@@ -47,10 +47,11 @@ function deposit(wallet, target, amount) {
   } } }
 }
 
-test('reads the member and USDC debit from a family allowance payment', () => {
+test('attributes a verified family payment to its exact allowance account', () => {
   const member = publicKey(2)
+  const limit = publicKey(3)
   const recipient = publicKey(4)
-  const [, allowance] = payWithAllowance(member, family, publicKey(3), recipient, 250_000n).instructions
+  const [, allowance] = payWithAllowance(member, family, limit, recipient, 250_000n).instructions
   const instruction = {
     programId: allowance.programId, data: encode.decode(allowance.data),
     accounts: allowance.keys.map(({ pubkey }) => pubkey),
@@ -62,7 +63,7 @@ test('reads the member and USDC debit from a family allowance payment', () => {
   assert.deepEqual(describeActivity(transaction(input), family), attributes)
   const transfer = fromSpending(recipient, 250_000)
   const parsed = transaction({ ...input, inner: [transfer] })
-  assert.deepEqual(describeActivity(parsed, family), { ...attributes, recipient: recipient.toBase58() })
+  assert.deepEqual(describeActivity(parsed, family), { ...attributes, allowance: limit.toBase58(), recipient: recipient.toBase58() })
   assert.deepEqual(describeActivity(parsed, publicKey(9)), { title: 'Family account transaction' })
   assert.deepEqual(describeActivity(transaction({ ...input, inner: [fromSpending(publicKey(5), 250_000)] }), family), attributes)
   assert.deepEqual(describeActivity(transaction({ ...input, inner: [fromSpending(recipient, 249_999)] }), family), attributes)
