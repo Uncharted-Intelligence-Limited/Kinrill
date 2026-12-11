@@ -1,0 +1,3 @@
+{$KINRILL_REVIEW_HOST} {
+	reverse_proxy api:47918
+}

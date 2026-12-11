@@ -47,7 +47,18 @@ Set `KINRILL_APP_CERT_FINGERPRINTS` in the backend environment to the SHA-256 ce
 
 With a configured HTTPS identity, Android's share sheet sends tappable invitation and payment links. After Android verifies the identity domain, it opens those links directly in Kinrill. The browser fallback offers **Open Kinrill**, and the app can also paste a shared link via **Open QR code**. The shared payload is in the URL fragment, so the link endpoint only receives the route. Existing QR codes continue to open. Verify the exact installed APK's association with `adb shell pm verify-app-links --re-verify com.uncharted.kinrill` and `adb shell pm get-app-links com.uncharted.kinrill` using the public identity host.
 
-Build the API image from the repository root and run a single instance with persistent approval storage. Keep the API port behind the HTTPS endpoint. The `.env` file stays on the server and supplies market API credentials at runtime.
+For a self-hosted review, point the public hostname to the deployment server and allow TCP ports 80 and 443. Copy `.env.example` to `.env` on that server. Set `KINRILL_REVIEW_HOST` to the hostname used to build the APK and `KINRILL_APP_CERT_FINGERPRINTS` to the signing certificate fingerprint. The release check's `--apk-only` mode also prints the fingerprint in the format the server uses. The `.env` file stays on the server and supplies any market API credentials at runtime.
+
+Run one API instance with the existing approval volume. Caddy obtains and renews the public HTTPS certificate. The API is reachable from Caddy on the Docker network.
+
+```sh
+docker volume create kinrill-approvals
+docker compose -f compose.review.yml up --build -d --wait
+```
+
+Use the same command after updating the source or certificate fingerprints. The external `kinrill-approvals` volume also works with existing review deployments. Set `KINRILL_APPROVAL_VOLUME` if the server uses another existing volume name. Keep the Caddy volumes when updating the stack.
+
+If the server already has an HTTPS proxy configured, the API can listen on its loopback address for that proxy.
 
 ```sh
 docker build -t kinrill-api .

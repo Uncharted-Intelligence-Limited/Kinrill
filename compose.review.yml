@@ -1,0 +1,39 @@
+name: kinrill-review
+
+services:
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      KINRILL_APP_CERT_FINGERPRINTS: ${KINRILL_APP_CERT_FINGERPRINTS:?Set the review APK certificate fingerprint}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      COINGECKO_PLAN: ${COINGECKO_PLAN:-demo}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      KAMINO_MARKET: ${KAMINO_MARKET:-}
+      KAMINO_SOL_RESERVE: ${KAMINO_SOL_RESERVE:-}
+      KAMINO_USDC_RESERVE: ${KAMINO_USDC_RESERVE:-}
+    volumes:
+      - approvals:/var/lib/kinrill
+
+  https:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      KINRILL_REVIEW_HOST: ${KINRILL_REVIEW_HOST:?Set the public review hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/review.Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+
+volumes:
+  approvals:
+    external: true
+    name: ${KINRILL_APPROVAL_VOLUME:-kinrill-approvals}
+  certificates:
+  caddy_config:
