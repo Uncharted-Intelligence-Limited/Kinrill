@@ -10,8 +10,12 @@ export function initializeApprovalStorage() {
 }
 
 const resultRetention = 30 * 86_400
-const terminalStatuses = new Set(['paid', 'rejected', 'cancelled', 'stale', 'withdrawn'])
-const withdrawn = "json_extract(transaction_json, '$.outcome.status') = 'withdrawn'"
+const terminalStatuses = new Set(['paid', 'rejected', 'cancelled', 'stale', 'withdrawn', 'declined'])
+const closedStatuses = {
+  withdrawn: 'The member withdrew this payment request.',
+  declined: 'A family administrator declined this payment request.',
+}
+const closed = "json_extract(transaction_json, '$.outcome.status') IN ('withdrawn', 'declined')"
 
 function verifySignedApproval(payload) {
   const fields = ['family', 'requester', 'recipient', 'amount', 'expires', 'nonce', 'signature']
@@ -51,7 +55,7 @@ export async function verifyApproval(payload) {
   const request = verifySignedApproval(payload)
   requireUnexpired(request)
   await requireActiveRequester(request)
-  requireNotWithdrawn(storage(), request.id)
+  requireOpenApproval(storage(), request.id)
   return request
 }
 
@@ -60,10 +64,10 @@ async function requireActiveRequester(request) {
   if (!limits.some((limit) => limit.member === request.requester)) throw new Error('The sender no longer has an active family allowance.')
 }
 
-function requireNotWithdrawn(db, id) {
-  if (db.prepare(`SELECT 1 FROM approval WHERE id = ? AND ${withdrawn}`).get(id)) {
-    throw new Error('The member withdrew this payment request.')
-  }
+function requireOpenApproval(db, id) {
+  const record = db.prepare(`SELECT json_extract(transaction_json, '$.outcome.status') AS status
+    FROM approval WHERE id = ? AND ${closed}`).get(id)
+  if (record) throw new Error(closedStatuses[record.status])
 }
 
 export async function publishApproval(payload) {
@@ -76,9 +80,9 @@ export async function publishApproval(payload) {
   const db = storage()
   db.prepare('DELETE FROM approval_inbox WHERE expires <= ?').run(Math.floor(Date.now() / 1000))
   db.prepare(`INSERT OR IGNORE INTO approval_inbox (id, family, requester, expires, signed_json)
-    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM approval WHERE id = ? AND ${withdrawn})`)
+    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM approval WHERE id = ? AND ${closed})`)
     .run(request.id, family, requester, expires, JSON.stringify(signed), request.id)
-  requireNotWithdrawn(db, request.id)
+  requireOpenApproval(db, request.id)
   return { id: request.id }
 }
 
@@ -91,13 +95,31 @@ export async function withdrawApproval(payload) {
       !verifyWalletSignature(new PublicKey(requester), [message], signature)) {
     throw new Error('Sign the withdrawal with the wallet that sent this request.')
   }
+  return closeApproval(request, 'withdrawn')
+}
 
+export async function declineApproval(payload) {
+  const request = verifySignedApproval(payload?.approval)
+  const { family, requester, recipient, amount, id } = request
+  const { wallet, signature } = payload
+  const message = ['Kinrill decline payment request v1', 'solana:devnet', family, wallet, requester, recipient, amount, id].join('\n')
+  if (typeof wallet !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet) ||
+      typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature) ||
+      !verifyWalletSignature(new PublicKey(wallet), [message], signature)) {
+    throw new ApprovalAccessDenied('Sign the decline with a current family administrator wallet.')
+  }
+  requireAdministrator(await loadSquad(new PublicKey(family), 'finalized'), new PublicKey(wallet))
+  return closeApproval(request, 'declined')
+}
+
+async function closeApproval(request, status) {
+  const { family, id } = request
   const db = storage()
   removeOldApprovalRecords(db)
   const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
   const insert = db.prepare('INSERT OR IGNORE INTO approval (id, expires, transaction_json) VALUES (?, ?, ?)')
   const replace = db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
-  const outcome = { status: 'withdrawn' }
+  const outcome = { status }
   const record = JSON.stringify({ family, trackedRequestId: id, outcome })
   const result = { id, ...outcome }
 
@@ -105,20 +127,21 @@ export async function withdrawApproval(payload) {
     requireUnexpired(request)
     await requireActiveRequester(request)
   }
-  // A withdrawal and a proposed payment compete for the same reservation row.
+  // Closing a request and preparing its payment compete for the same reservation row.
   for (;;) {
     const prior = select.get(id)
     const previous = prior && JSON.parse(prior.transaction_json)
-    if (previous?.outcome?.status === 'withdrawn') return result
+    if (previous?.outcome?.status === status) return result
     requireUnexpired(request)
     if (!previous) {
       if (insert.run(id, request.expires, record).changes) return result
       continue
     }
+    if (Object.hasOwn(closedStatuses, previous.outcome?.status)) throw new Error(closedStatuses[previous.outcome.status])
     if (terminalStatuses.has(previous.outcome?.status)) throw new Error('This request already has a recorded proposal outcome.')
     const finalized = await connection.getEpochInfo('finalized')
     if (finalized.blockHeight <= previous.lastValidBlockHeight) {
-      throw new Error('An administrator prepared a payment. Try withdrawing after that transaction expires.')
+      throw new Error('An administrator prepared a payment. Try again after that transaction expires.')
     }
     const marker = previous.trackedRequestId === id ? id : undefined
     await requireUnsubmittedPaymentReservation(new PublicKey(family), BigInt(previous.proposalIndex), marker, finalized.absoluteSlot)
@@ -232,7 +255,7 @@ export async function reservePayment(approval, { wallet, build, finalizedLifetim
   while (prior) {
     requireUnexpired(approval)
     const previous = JSON.parse(prior.transaction_json)
-    if (previous.outcome?.status === 'withdrawn') throw new Error('The member withdrew this payment request.')
+    if (Object.hasOwn(closedStatuses, previous.outcome?.status)) throw new Error(closedStatuses[previous.outcome.status])
     if (terminalStatuses.has(previous.outcome?.status)) throw new Error('This request already has a recorded proposal outcome.')
     const finalized = await finalizedLifetime()
     if (finalized.blockHeight <= previous.lastValidBlockHeight) {

@@ -836,7 +836,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     private fun finishSubmission(transaction: SubmittedTransaction, outcome: SubmissionOutcome) {
         val confirmed = outcome == SubmissionOutcome.Confirmed
-        if (confirmed) transaction.paymentRequestId?.let { paymentInbox.markProposalCreated(transaction.wallet, transaction.family, it) }
+        if (confirmed) transaction.paymentRequestId?.let { paymentInbox.markHandled(transaction.wallet, transaction.family, it) }
         if (confirmed && transaction.action == FamilyAction.Create) {
             val state = _uiState.value
             val activate = families.current(transaction.wallet) == transaction.previousFamily &&
@@ -1070,6 +1070,27 @@ class MainViewModel(application: Application, private val savedState: SavedState
 
     fun clearIncomingPaymentRequest() {
         _uiState.update { it.copy(incomingPaymentRequestId = null) }
+    }
+
+    fun declinePaymentRequest(host: ComponentActivity, id: String) {
+        val state = _uiState.value
+        val wallet = state.address ?: return
+        val family = state.family ?: return
+        if (!state.admin || state.isLoading || state.familyAccessLoading || id in state.pendingPaymentRequestIds) return
+        val approval = state.paymentRequests.firstOrNull { it.id == id && it.approval.family == family }?.approval ?: return
+        host.lifecycleScope.launch {
+            perform {
+                val message = approval.declineMessage(wallet)
+                val signed = seekerConnect.signMessages(host, listOf(wallet), listOf(message)).single()
+                api.declineApproval(approval, wallet, Base58.encodeToString(walletMessageSignature(message, signed)))
+                paymentInbox.markHandled(wallet, family, id)
+                _uiState.update {
+                    if (!it.isInboxFor(wallet, family)) it
+                    else it.copy(paymentRequests = paymentInbox.list(wallet, family, it.sharedPaymentRequests),
+                        message = "Payment request declined.")
+                }
+            }
+        }
     }
 
     fun removePaymentRequest(id: String) {

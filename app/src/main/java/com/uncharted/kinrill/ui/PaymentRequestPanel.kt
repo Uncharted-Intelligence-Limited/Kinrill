@@ -111,8 +111,9 @@ internal fun SentPaymentRequestDialog(
     val current = check?.takeIf { it.id == entry.id }
     val status = current?.status
     val isWithdrawn = entry.withdrawn || status?.phase == PaymentRequestPhase.Withdrawn
+    val isClosed = isWithdrawn || status?.phase == PaymentRequestPhase.Declined
     val expiry = remember(approval.expires) { requestExpiry(approval.expires) }
-    val active = !isWithdrawn && approval.expires > System.currentTimeMillis() / 1000
+    val active = !isClosed && approval.expires > System.currentTimeMillis() / 1000
     val canShare = active &&
         status?.phase in setOf(null, PaymentRequestPhase.Waiting, PaymentRequestPhase.Unavailable)
     val canWithdraw = active && status?.phase == PaymentRequestPhase.Waiting
@@ -143,18 +144,18 @@ internal fun SentPaymentRequestDialog(
                 current?.withdrawalError?.let {
                     Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                 }
-                if (approval.sharedWithAdmins && !isWithdrawn) {
+                if (approval.sharedWithAdmins && !isClosed) {
                     Text(if (entry.inboxDelivered) "Delivered to the family inbox" else "Inbox delivery pending",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
-                if (!isWithdrawn) Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
+                if (!isClosed) Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     status?.proposal?.let { proposal ->
                         TextButton(onClick = { uri.openUri("https://explorer.solana.com/address/$proposal?cluster=devnet") }) {
                             Text("Open proposal")
                         }
                     }
-                    if (!isWithdrawn) TextButton(onClick = onRefresh, enabled = status != null && !busy) { Text("Refresh status") }
+                    if (!isClosed) TextButton(onClick = onRefresh, enabled = status != null && !busy) { Text("Refresh status") }
                     if (approval.sharedWithAdmins && !entry.inboxDelivered && canShare) {
                         TextButton(onClick = onRetryDelivery, enabled = !busy) { Text("Retry inbox delivery") }
                     }
@@ -179,6 +180,7 @@ internal fun PaymentRequestPanel(
     state: WalletUiState,
     planning: Boolean,
     onBack: () -> Unit,
+    onDecline: () -> Unit,
     onRemove: () -> Unit,
     onPlan: () -> Unit,
     onPayment: () -> Unit,
@@ -202,6 +204,18 @@ internal fun PaymentRequestPanel(
     val moveFromSavings = funding.moveFromSavings?.takeIf { it.signum() > 0 }
     val moveFromCredit = funding.moveFromCredit?.takeIf { it.signum() > 0 }
     val canReview = !state.isLoading && !state.familyAccessLoading
+    var confirmDecline by rememberSaveable(entry.id) { mutableStateOf(false) }
+    if (confirmDecline && !expired && !pending) {
+        AlertDialog(
+            onDismissRequest = { confirmDecline = false },
+            title = { Text("Decline payment request?") },
+            text = { Text("Your wallet signs a message to close this request for the family. The sender will see that it was declined.") },
+            dismissButton = { TextButton(onClick = { confirmDecline = false }) { Text("Keep request") } },
+            confirmButton = {
+                Button(onClick = { confirmDecline = false; onDecline() }, enabled = canReview) { Text("Sign decline") }
+            },
+        )
+    }
     Panel {
         Text(if (planning) "Fund requested payment" else "Requested family payment", style = MaterialTheme.typography.titleLarge)
         Metric("Amount requested", usdc(request.amount))
@@ -257,6 +271,7 @@ internal fun PaymentRequestPanel(
             }
             TextButton(onClick = onBack, enabled = !state.isLoading) { Text(if (planning) "Back to request" else "All requests") }
             if (!planning && !pending) {
+                if (!expired) TextButton(onClick = { confirmDecline = true }, enabled = canReview) { Text("Decline request") }
                 TextButton(onClick = onRemove, enabled = !state.isLoading) { Text("Remove from inbox") }
             }
         }

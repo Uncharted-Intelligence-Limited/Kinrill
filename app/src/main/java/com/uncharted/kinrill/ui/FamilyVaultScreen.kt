@@ -170,6 +170,7 @@ fun FamilyVaultScreen(
     onRenameFamily: (String) -> Unit = {},
     onArchiveFamily: () -> Unit = {},
     onClearIncomingPaymentRequest: () -> Unit = {},
+    onDeclinePaymentRequest: (String) -> Unit = {},
     onRemovePaymentRequest: (String) -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Page.Home) }
@@ -366,6 +367,7 @@ fun FamilyVaultScreen(
                             if (planningPaymentFunding) planningPaymentFunding = false
                             else selectedPaymentRequestId = null
                         },
+                        onDecline = { onDeclinePaymentRequest(selectedPayment.id) },
                         onRemove = { onRemovePaymentRequest(selectedPayment.id); selectedPaymentRequestId = null },
                         onPlan = { planningPaymentFunding = true },
                         onPayment = { onPrepare(FamilyAction.DirectPay, mapOf("approvalId" to selectedPayment.id)) },

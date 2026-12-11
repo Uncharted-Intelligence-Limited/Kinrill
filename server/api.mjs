@@ -144,15 +144,15 @@ export function createApiServer(walletIcon, env = process.env) {
         return json(response, 422, { message: error instanceof Error ? error.message : 'Contribution history is unavailable.' })
       }
     }
-    if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/withdraw', '/api/approval/inbox', '/api/approval/notifications'].includes(path) &&
+    if (['/api/approval/verify', '/api/approval/status', '/api/approval/publish', '/api/approval/withdraw', '/api/approval/decline', '/api/approval/inbox', '/api/approval/notifications'].includes(path) &&
         request.method === 'POST') {
-      const { ApprovalAccessDenied, approvalStatus, publishApproval, readApprovalInbox, readApprovalNotifications, verifyApproval, withdrawApproval } = await import('./approval.mjs')
+      const { ApprovalAccessDenied, approvalStatus, declineApproval, publishApproval, readApprovalInbox, readApprovalNotifications, verifyApproval, withdrawApproval } = await import('./approval.mjs')
       try {
         const { verifyDevnet } = await import('./chain/transactions.ts')
         await verifyDevnet()
         const payload = await readJson(request)
         const actions = { '/api/approval/verify': verifyApproval, '/api/approval/status': approvalStatus,
-          '/api/approval/publish': publishApproval, '/api/approval/withdraw': withdrawApproval,
+          '/api/approval/publish': publishApproval, '/api/approval/withdraw': withdrawApproval, '/api/approval/decline': declineApproval,
           '/api/approval/inbox': readApprovalInbox, '/api/approval/notifications': readApprovalNotifications }
         return json(response, 200, await actions[path](payload))
       } catch (error) {

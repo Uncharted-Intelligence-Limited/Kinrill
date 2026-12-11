@@ -39,7 +39,7 @@ internal class ReceivedPaymentRequests(private val preferences: SharedPreference
         }.apply()
     }
 
-    fun markProposalCreated(wallet: String, family: String, id: String) {
+    fun markHandled(wallet: String, family: String, id: String) {
         preferences.edit().putString(key(wallet, family, id), Handled).apply()
     }
 

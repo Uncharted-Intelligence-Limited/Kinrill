@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
                     onRefreshPaymentInbox = model::refreshCurrentPaymentInbox,
                     onDismissApprovals = model::dismissApprovals,
                     onClearIncomingPaymentRequest = model::clearIncomingPaymentRequest,
+                    onDeclinePaymentRequest = { model.declinePaymentRequest(this, it) },
                     onRemovePaymentRequest = model::removePaymentRequest,
                     onAlerts = { setAlerts(it) },
                     onPaymentRequestAlerts = { setAlerts(it, paymentRequests = true) },

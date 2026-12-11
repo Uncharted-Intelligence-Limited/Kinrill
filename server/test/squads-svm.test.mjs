@@ -16,7 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
-import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox, readApprovalNotifications, withdrawApproval } from '../approval.mjs'
+import { approvalStatus, declineApproval, findPaymentReceipt, publishApproval, readApprovalInbox, readApprovalNotifications, withdrawApproval } from '../approval.mjs'
 import { describeActivity } from '../chain/activity.ts'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
@@ -536,6 +536,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
           approval.recipient, approval.amount, id].join('\n')
         return { approval, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
       }
+      function decline(approval, id) {
+        const wallet = inboxAdmin.toBase58()
+        const message = ['Kinrill decline payment request v1', 'solana:devnet', approval.family, wallet, approval.requester,
+          approval.recipient, approval.amount, id].join('\n')
+        return { approval, wallet, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), inboxKeys.privateKey)) }
+      }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
       const first = signedRequest('Kinrill payment approval v4')
       const second = signedRequest()
@@ -566,7 +572,14 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds, [published.id])
       await assert.rejects(publishApproval(withdrawn), /member withdrew/)
       await assert.rejects(prepareFamilyAction({ ...payment, approval: withdrawn }), /member withdrew/)
+      const declined = signedRequest('Kinrill payment approval v4')
+      const declinedId = (await publishApproval(declined)).id
+      assert.deepEqual(await declineApproval(decline(declined, declinedId)), { id: declinedId, status: 'declined' })
+      assert.deepEqual(await approvalStatus(declined), { status: 'declined' })
+      assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds, [published.id])
+      await assert.rejects(prepareFamilyAction({ ...payment, approval: declined }), /administrator declined/)
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
+      await assert.rejects(declineApproval(decline(first, published.id)), /after that transaction expires/)
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
       const older = await prepareFamilyAction({ ...payment, approval: legacy })
       await prepareFamilyAction({ ...payment, approval: unproven, trackApproval: true })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,8 @@ import { after, test } from 'node:test'
 import { getBase58Decoder } from '@solana/kit'
 import * as squads from '@sqds/multisig'
 import { PublicKey } from '@solana/web3.js'
-import { approvalStatus, reservePayment, verifyApproval, withdrawApproval } from '../approval.mjs'
+import { approvalStatus, declineApproval, publishApproval, reservePayment, verifyApproval, withdrawApproval } from '../approval.mjs'
+import { createApiServer } from '../api.mjs'
 import { connection } from '../chain/transactions.ts'
 import { USDC_MINT } from '../chain/types.ts'
 
@@ -93,6 +95,74 @@ test('a member withdrawal wins against an in-flight proposal preparation', async
   }
   assert.deepEqual(await approvalStatus(approval), { status: 'withdrawn' })
   await assert.rejects(verifyApproval(approval), /member withdrew/)
+})
+
+test('a signed administrator decline closes the shared request and blocks payment preparation', async (t) => {
+  const makeWallet = () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const key = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
+    return { key, signFields: (fields) => getBase58Decoder().decode(sign(null, Buffer.from(fields.join('\n')), privateKey)) }
+  }
+  const administrator = makeWallet()
+  const requester = makeWallet()
+  const createKey = administrator.key
+  const [family, bump] = squads.getMultisigPda({ createKey })
+  const recipient = PublicKey.default.toBase58()
+  const terms = { family: family.toBase58(), requester: requester.key.toBase58(), recipient, amount: '2500000',
+    expires: String(Math.floor(Date.now() / 1000) + 3600), nonce: randomUUID() }
+  const approval = { ...terms, signature: requester.signFields(['Kinrill payment approval v3', 'solana:devnet', ...Object.values(terms),
+    'Share this request with current family administrators.']) }
+  const [familyData] = squads.accounts.Multisig.fromArgs({ createKey, configAuthority: PublicKey.default, threshold: 1,
+    timeLock: 0, transactionIndex: 0, staleTransactionIndex: 0, rentCollector: administrator.key, bump,
+    members: [{ key: administrator.key, permissions: squads.types.Permissions.all() }] }).serialize()
+  t.mock.method(connection, 'getAccountInfo', async (address, commitment) => {
+    assert.ok(address.equals(family))
+    assert.equal(commitment, 'finalized')
+    return { owner: squads.PROGRAM_ID, data: familyData }
+  })
+  const [pubkey, limitBump] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
+  const [data] = squads.accounts.SpendingLimit.fromArgs({ multisig: family, createKey, vaultIndex: 0, mint: new PublicKey(USDC_MINT),
+    amount: 100000, remainingAmount: 100000, lastReset: 0, period: squads.generated.Period.OneTime, bump: limitBump,
+    members: [requester.key], destinations: [PublicKey.default] }).serialize()
+  t.mock.method(connection, 'getProgramAccounts', async () => [{ pubkey, account: { data } }])
+
+  const request = await verifyApproval(approval)
+  assert.deepEqual(await publishApproval(approval), { id: request.id })
+  function decline(wallet) {
+    const address = wallet.key.toBase58()
+    const fields = ['Kinrill decline payment request v1', 'solana:devnet', terms.family, address, terms.requester, recipient, terms.amount, request.id]
+    return { approval, wallet: address, signature: wallet.signFields(fields) }
+  }
+  await assert.rejects(declineApproval(decline(requester)), /requires a Kinrill administrator/)
+  await assert.rejects(declineApproval({ ...decline(administrator), wallet: requester.key.toBase58() }), /Sign the decline/)
+
+  t.mock.method(connection, 'getGenesisHash', async () => 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG')
+  const api = createApiServer(Buffer.alloc(0))
+  t.after(() => {
+    api.closeAllConnections()
+    return new Promise(resolve => api.close(resolve))
+  })
+  api.listen(0, '127.0.0.1')
+  await once(api, 'listening')
+
+  const wait = Promise.withResolvers()
+  const preparation = reservePayment(request, { wallet: administrator.key.toBase58(), build: () => wait.promise,
+    finalizedLifetime: async () => { throw new Error('No transaction should be released after decline.') } })
+  try {
+    const result = { id: request.id, status: 'declined' }
+    const response = await fetch(`http://127.0.0.1:${api.address().port}/api/approval/decline`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decline(administrator)),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), result)
+    assert.deepEqual(await declineApproval(decline(administrator)), result)
+  } finally {
+    wait.resolve({ transaction: 'unsigned', proposalIndex: '1', feePayer: administrator.key.toBase58(), lastValidBlockHeight: 100 })
+    await assert.rejects(preparation, /administrator declined/)
+  }
+  assert.deepEqual(await approvalStatus(approval), { status: 'declined' })
+  await assert.rejects(verifyApproval(approval), /administrator declined/)
+  await assert.rejects(publishApproval(approval), /administrator declined/)
 })
 
 test('concurrent reviews of a signed request retain a single transaction', async () => {

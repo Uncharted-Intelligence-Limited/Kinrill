@@ -91,6 +91,7 @@ class FamilyVaultScreenTest {
     private var earningsSplitRequest: Pair<Int?, Long>? = null
     private var nextRequestPhase = PaymentRequestPhase.Waiting
     private var withdrawnRequest: String? = null
+    private var declinedRequest: String? = null
     private var sharedRequest: String? = null
     private var inboxActions = 0
 
@@ -305,6 +306,37 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { nextRequestPhase = PaymentRequestPhase.Paid }
         compose.onNodeWithText("Refresh status").performClick()
         compose.onNodeWithText("Payment confirmed on Devnet").assertIsDisplayed()
+    }
+
+    @Test
+    fun administratorCanConfirmDeclineAndTheSenderSeesTheClosedRequest() {
+        val approval = PaymentApproval("family", "member", "recipient", 2_500_000.toBigInteger(), sharedWithAdmins = true)
+        val entry = ReceivedPaymentRequest(approval.id(), approval)
+        state.value = state.value.copy(address = "administrator", spending = 20_000_000.toBigInteger(),
+            paymentRequests = listOf(entry), paymentInboxEnabled = true)
+        openScreen()
+
+        compose.onNodeWithText("Family", substring = false).performClick()
+        compose.onNodeWithText("2.50 USDC ·", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("Decline request").performScrollTo().performClick()
+        compose.onNodeWithText("Keep request").performClick()
+        compose.runOnIdle { assertEquals(null, declinedRequest) }
+        compose.onNodeWithText("Decline request").performScrollTo().performClick()
+        compose.onNodeWithText("Sign decline").performClick()
+        compose.runOnIdle { assertEquals(entry.id, declinedRequest) }
+        compose.onNodeWithText("No payment requests are waiting.").performScrollTo().assertIsDisplayed()
+
+        compose.runOnIdle {
+            nextRequestPhase = PaymentRequestPhase.Declined
+            state.value = WalletUiState(address = approval.requester, family = approval.family,
+                sentPaymentRequests = listOf(SentPaymentRequest(entry.id, approval, inboxDelivered = true)))
+        }
+        compose.onNodeWithText("Home", substring = false).performClick()
+        compose.onNodeWithText("Sent requests · 1").performScrollTo().performClick()
+        compose.onNodeWithText("2.50 USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Declined by a family administrator").assertIsDisplayed()
+        compose.onNodeWithText("Share original request").assertDoesNotExist()
+        compose.onNodeWithText("Withdraw request").assertDoesNotExist()
     }
 
     @Test
@@ -1291,6 +1323,10 @@ class FamilyVaultScreenTest {
                         )
                     },
                     onOpenPaymentInbox = { inboxActions++ },
+                    onDeclinePaymentRequest = { id ->
+                        declinedRequest = id
+                        state.value = state.value.copy(paymentRequests = state.value.paymentRequests.filterNot { it.id == id })
+                    },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
                     onAlertOpened = { state.value = state.value.copy(alertPage = null) },
                     onReserveLiquidity = { liquidityRefreshes++ },

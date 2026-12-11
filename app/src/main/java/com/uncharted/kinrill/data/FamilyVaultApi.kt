@@ -202,6 +202,14 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
         }
     }
 
+    internal suspend fun declineApproval(approval: PaymentApproval, wallet: String, signature: String) {
+        val payload = JSONObject().put("approval", approval.toJson()).put("wallet", wallet).put("signature", signature)
+        val response = request("/api/approval/decline", payload)
+        require(response.getString("id") == approval.id() && response.getString("status") == PaymentRequestPhase.Declined.code) {
+            "The API did not confirm the decline of this request."
+        }
+    }
+
     internal suspend fun paymentInbox(access: InboxAccess): List<ReceivedPaymentRequest> {
         require(!access.notificationsOnly)
         val response = request("/api/approval/inbox", access.toJson())

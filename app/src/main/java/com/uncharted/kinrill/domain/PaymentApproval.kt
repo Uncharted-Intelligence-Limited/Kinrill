@@ -47,6 +47,10 @@ data class PaymentApproval(
         "Kinrill withdraw payment request v1", Devnet, family, requester, recipient, amount.toString(), id(),
     ).joinToString("\n").encodeToByteArray()
 
+    internal fun declineMessage(administrator: String): ByteArray = listOf(
+        "Kinrill decline payment request v1", Devnet, family, administrator, requester, recipient, amount.toString(), id(),
+    ).joinToString("\n").encodeToByteArray()
+
     fun toJson(): JSONObject = JSONObject()
         .put("family", family).put("requester", requester).put("recipient", recipient)
         .put("amount", amount.toString()).put("expires", expires.toString()).put("nonce", nonce).put("signature", signature)
@@ -114,6 +118,7 @@ enum class PaymentRequestPhase(val code: String, val label: String) {
     Rejected("rejected", "Rejected by administrators"),
     Cancelled("cancelled", "Proposal cancelled"),
     Withdrawn("withdrawn", "Request withdrawn"),
+    Declined("declined", "Declined by a family administrator"),
     Stale("stale", "Proposal became stale after a family rule change"),
     Expired("expired", "Request expired"),
     Unavailable("unavailable", "Request status is unavailable"),

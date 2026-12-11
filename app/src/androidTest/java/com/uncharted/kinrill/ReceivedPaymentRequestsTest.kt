@@ -42,7 +42,7 @@ class ReceivedPaymentRequestsTest {
             assertEquals(listOf(delivered), store.list("co-admin", "family", listOf(delivered)))
             assertTrue(store.receive("admin", delivered))
             assertEquals(listOf(delivered), store.list("admin", "family", listOf(delivered)))
-            store.markProposalCreated("admin", "family", delivered.id)
+            store.markHandled("admin", "family", delivered.id)
             assertTrue(store.list("admin", "family", listOf(delivered)).isEmpty())
         } finally {
             context.deleteSharedPreferences(name)
@@ -67,7 +67,7 @@ class ReceivedPaymentRequestsTest {
             assertEquals(listOf(first, second), restored.list("admin", "family"))
             assertEquals(emptyList<ReceivedPaymentRequest>(), restored.list("co-admin", "family"))
             assertEquals(emptyList<ReceivedPaymentRequest>(), restored.list("admin", "different-family"))
-            restored.markProposalCreated("admin", "family", first.id)
+            restored.markHandled("admin", "family", first.id)
             assertFalse(store.receive("admin", first))
             assertEquals(listOf(second), store.list("admin", "family"))
             restored.remove("admin", "family", second.id)
