@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Install the Android build SDK
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0"'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"'
       - name: Build the signed review APK and run Kotlin unit tests
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleReview -PkinrillApi=https://review.kinrill.test
       - name: Verify the APK manifest and signature
