@@ -152,6 +152,8 @@ In a first-time invitation check, an unapproved wallet generated its reply QR. A
 
 In a separate check against the same local Squads program, a 12.50 USDC payment was rejected and kept its original amount and recipient in the form. The member signed those same details as an off-chain request with Fake Wallet.
 
+The two-minute Android walkthrough records both allowance checks, Fake Wallet authorization and request signing, and the member withdrawing the signed request. It also shows live CoinGecko data in the credit and reserve views. The walkthrough labels the placeholder app identity, unsigned payment simulation, and example balances.
+
 ```sh
 kinrill_fixture_dir=$(mktemp -d)
 NO_DNA=1 solana --url devnet program dump SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf "$kinrill_fixture_dir/squads-v4.so"
