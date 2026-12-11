@@ -18,6 +18,7 @@ import com.uncharted.kinrill.data.PaymentInboxAlertWorker
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SharedBudgetPlan
 import com.uncharted.kinrill.domain.InboxAccess
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -116,6 +117,12 @@ class FamilyAlertsInstrumentedTest {
         val collateral = "Collateral buffer is low"
         val reserves = "Family reserves cover less than one month"
         val funding = "Spending vault needs more USDC"
+        val approval = "Family proposal needs your vote"
+        fun proposal(index: Int, status: String = "Active", approved: List<String> = emptyList(),
+            rejected: List<String> = emptyList(), reviewable: Boolean = true): JSONObject = JSONObject()
+            .put("index", index.toString()).put("status", status).put("description", "Transfer 0.50 USDC")
+            .put("approved", JSONArray(approved)).put("rejected", JSONArray(rejected))
+            .put("reviewHash", if (reviewable) "a".repeat(64) else JSONObject.NULL)
         fun familyNotifications() = notifications.activeNotifications.filter { it.tag == family }
         fun titles() = familyNotifications().map { it.notification.extras.getString(Notification.EXTRA_TITLE) }.toSet()
         fun clearVisibleAlerts() = familyNotifications().forEach { notifications.cancel(it.tag, it.id) }
@@ -213,6 +220,38 @@ class FamilyAlertsInstrumentedTest {
                 api.sharedPlan = SharedBudgetPlan(300_000_000.toBigInteger(), 1)
                 checkAgain()
                 assertEquals("An older response must not replace the shared plan", setOf(monthly), titles())
+                clearVisibleAlerts()
+
+                val alreadyHandled = listOf(proposal(20, approved = listOf(administrator)),
+                    proposal(21, rejected = listOf(administrator)), proposal(22, status = "Approved"),
+                    proposal(23, reviewable = false))
+                api.proposals = alreadyHandled
+                checkAgain()
+                assertTrue("Handled or unreviewable proposals should stay quiet", familyNotifications().isEmpty())
+
+                api.proposals = alreadyHandled + proposal(24)
+                api.staleQuotes = true
+                checkAgain(retries = true)
+                assertEquals(setOf(approval), titles())
+                val proposalAlert = familyNotifications().single().notification
+                assertEquals(Notification.VISIBILITY_PRIVATE, proposalAlert.visibility)
+                assertTrue(proposalAlert.contentIntent.isImmutable)
+                assertEquals("Open Kinrill to review pending proposals.", proposalAlert.extras.getString(Notification.EXTRA_TEXT))
+                clearVisibleAlerts()
+                api.staleQuotes = false
+                checkAgain()
+                assertTrue("An already seen proposal should stay quiet", familyNotifications().isEmpty())
+
+                api.proposals = alreadyHandled + listOf(proposal(24), proposal(25))
+                checkAgain()
+                assertEquals(setOf(approval), titles())
+                api.proposals = alreadyHandled + listOf(proposal(24, status = "Approved"), proposal(25, rejected = listOf(administrator)))
+                checkAgain()
+                assertTrue("Voting or approval clears the pending reminder", familyNotifications().isEmpty())
+
+                api.proposals += proposal(26)
+                checkAgain()
+                assertEquals(setOf(approval), titles())
 
                 api.administrator = null
                 checkAgain()
@@ -225,7 +264,7 @@ class FamilyAlertsInstrumentedTest {
             } finally {
                 FamilyAlerts.setEnabled(context, family, null)
                 preferences.edit().remove("alerts:$family").remove("budget:$family").remove("risk:$family")
-                    .remove("budget-alert:$family").remove("spending-funding-alert:$family")
+                    .remove("budget-alert:$family").remove("spending-funding-alert:$family").remove("proposal-alerts:$family")
                     .remove("family:$administrator").remove("known-families:$administrator")
                     .remove("archived-families:$administrator").remove("family-name:$administrator:$family")
                     .remove("shared-budget:${BuildConfig.API_URL}:$family").commit()
@@ -252,6 +291,7 @@ class FamilyAlertsInstrumentedTest {
         @Volatile var staleQuotes = false
         @Volatile var sharedPlan: SharedBudgetPlan? = null
         @Volatile var requestIds: List<String> = emptyList()
+        @Volatile var proposals: List<JSONObject> = emptyList()
 
         private val listener = thread(isDaemon = true, name = "Kinrill alert fixture") {
             while (!server.isClosed) {
@@ -297,7 +337,8 @@ class FamilyAlertsInstrumentedTest {
                     "liquidationLtv":0.8,"oraclePrices":{},"collateral":"0","supplied":"0"}"""
                 "/api/family" -> {
                     val admins = administrator?.let { "\"$it\"" }.orEmpty()
-                    """{"administrators":[$admins],"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0","liquidSol":"$liquidSol"}"""
+                    """{"administrators":[$admins],"spending":"${if (atRisk) 100_000_000 else spendingBalance}","savings":"0","credit":"0",
+                        "liquidSol":"$liquidSol","proposals":${JSONArray(proposals)}}"""
                 }
                 "/api/quotes" -> """{"quotes":[{"asset":"USDC","usd":"1","updatedAt":${System.currentTimeMillis()}},
                     {"asset":"SOL","usd":"$solPrice","updatedAt":${System.currentTimeMillis()}}],"stale":$staleQuotes}"""

@@ -173,6 +173,7 @@ class FamilyVaultScreenTest {
             "Set spending allowance from Spending vault\n0.75 USDC · Every 7 days", reviewHash = reviewHash)
         state.value = state.value.copy(address = "second-admin", proposals = listOf(proposal), approvalThreshold = 2)
         openScreen()
+        compose.onNodeWithText("Review pending proposals").performClick()
         compose.onNodeWithText("0.75 USDC · Every 7 days", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Review approval").performScrollTo().performClick()
         compose.runOnIdle {
@@ -181,6 +182,10 @@ class FamilyVaultScreenTest {
         }
         compose.onNodeWithText("Review approval").assertDoesNotExist()
         compose.onNodeWithText("Review rejection").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(proposals = listOf(proposal.copy(rejected = setOf("second-admin")))) }
+        compose.onNodeWithText("You voted to reject").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Review rejection").assertDoesNotExist()
+        compose.onNodeWithText("Review approval").performScrollTo().assertIsDisplayed()
         compose.runOnIdle { state.value = state.value.copy(proposals = listOf(proposal.copy(status = "Approved", reviewHash = null))) }
         compose.onNodeWithText("Review execution").assertDoesNotExist()
         compose.onNodeWithText("Review cancellation").performScrollTo().assertIsDisplayed()
@@ -360,7 +365,7 @@ class FamilyVaultScreenTest {
     }
 
     @Test
-    fun alertsOpenCreditBudgetOrFamilyRequests() {
+    fun alertsOpenCreditBudgetFamilyRequestsOrProposals() {
         state.value = state.value.copy(address = "administrator", alertPage = FamilyAlertPage.Credit)
         openScreen()
         compose.onNodeWithText("SOL-backed USDC borrowing").assertIsDisplayed()
@@ -372,6 +377,14 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(alertPage = FamilyAlertPage.PaymentRequests) }
         compose.onNodeWithText("Payment requests", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Open shared inbox").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, state.value.alertPage) }
+        compose.onNodeWithText("Credit", substring = false).performClick()
+        compose.runOnIdle {
+            state.value = state.value.copy(alertPage = FamilyAlertPage.Proposals,
+                proposals = listOf(FamilyProposal("7", "Active", setOf("co-administrator"), "Transfer 0.50 USDC")))
+        }
+        compose.onNodeWithText("Pending proposals").assertIsDisplayed()
+        compose.onNodeWithText("Transfer 0.50 USDC").assertIsDisplayed()
         compose.runOnIdle { assertEquals(null, state.value.alertPage) }
         compose.runOnIdle {
             state.value = state.value.copy(pendingLink = PendingLinkUi(
@@ -621,7 +634,7 @@ class FamilyVaultScreenTest {
         openScreen()
         compose.onNodeWithText("Household").assertIsDisplayed()
         compose.onNodeWithText("Family", substring = false).performClick()
-        compose.onNodeWithText("Manage vaults").performClick()
+        compose.onNodeWithText("Manage vaults").performScrollTo().performClick()
         compose.onNodeWithText("Current").assertExists()
         compose.onNodeWithText("Rename current vault").performScrollTo().performClick()
         compose.onNodeWithText("Vault name").performTextReplacement("Household savings")
@@ -630,7 +643,7 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Travel budget").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("second-vault", familySelection) }
 
-        compose.onNodeWithText("Manage vaults").performClick()
+        compose.onNodeWithText("Manage vaults").performScrollTo().performClick()
         compose.onNodeWithText("Create another vault").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(FamilyAction.Create to emptyMap<String, String>(), review) }
     }
@@ -739,7 +752,7 @@ class FamilyVaultScreenTest {
     @Test
     fun switchingFromAnAdministratorToAMemberClosesTheCreditPage() {
         openScreen()
-        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("USDC debt").assertExists()
         compose.runOnIdle { state.value = state.value.copy(address = "member", admin = false) }
         compose.onNodeWithText("Your spending allowance").assertIsDisplayed()
@@ -803,7 +816,7 @@ class FamilyVaultScreenTest {
     @Test
     fun borrowingRequiresUsablePricesAndPositiveCapacity() {
         openScreen()
-        compose.onNodeWithText("SOL-backed USDC").performClick()
+        compose.onNodeWithText("SOL-backed USDC").performScrollTo().performClick()
         compose.onNodeWithText("Borrow", substring = false).assertIsNotEnabled()
 
         val market = JSONObject().put("oraclePrices", JSONObject().put("SOL", 60).put("USDC", 1))
@@ -847,7 +860,7 @@ class FamilyVaultScreenTest {
     @Test
     fun savingsSolFundingSelectsTheSavingsVault() {
         openScreen()
-        compose.onNodeWithText("Kamino Lend", substring = false).performClick()
+        compose.onNodeWithText("Kamino Lend", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("Add SOL for rent").performClick()
         compose.onNodeWithText("Amount in SOL").performTextInput("0.05")
         compose.onNodeWithText("Review").performClick()
@@ -1158,7 +1171,7 @@ class FamilyVaultScreenTest {
             solHistory = SolHistory(listOf(peak, trough), trough.at, false, "0.35".toBigDecimal(), peak, trough),
         )
         openScreen()
-        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("$1,400.00").performScrollTo().assertExists()
         compose.onNodeWithText("Largest 30-day decline", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("$1,300.00").performScrollTo().assertExists()
@@ -1171,7 +1184,7 @@ class FamilyVaultScreenTest {
             .put("oraclePrices", JSONObject().put("SOL", 100).put("USDC", 1))
         state.value = WalletUiState(admin = true, family = "family", debt = "400000000".toBigInteger(), market = market)
         openScreen()
-        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("Collateral buffer is low").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Kamino LTV 72% · Liquidation threshold 80%").assertIsDisplayed()
         compose.runOnIdle { state.value = state.value.copy(market = JSONObject(market.toString()).put("oraclePrices", JSONObject.NULL)) }
@@ -1187,7 +1200,7 @@ class FamilyVaultScreenTest {
             priceSnapshot = MarketPrices(mapOf("SOL" to "120".toBigDecimal(), "USDC" to "1".toBigDecimal()), null, false),
         )
         openScreen()
-        compose.onNodeWithText("SOL-backed USDC", substring = false).performClick()
+        compose.onNodeWithText("SOL-backed USDC", substring = false).performScrollTo().performClick()
         compose.onNodeWithText("Test planned borrowing").performScrollTo().performClick()
         compose.onNodeWithText("Example market inputs").assertExists()
         compose.onNodeWithText("$2,000.00").performScrollTo().assertIsDisplayed()

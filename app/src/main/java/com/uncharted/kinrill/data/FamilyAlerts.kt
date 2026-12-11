@@ -40,18 +40,25 @@ private const val monthlySpendingId = 1
 private const val creditRiskId = 2
 private const val reserveCoverageId = 3
 private const val spendingFundingId = 4
+private const val proposalVoteId = 5
 private val alertLock = Any()
 
 private fun SharedPreferences.alertWallet(family: String) =
     getString("alert-wallet:$family", null)?.takeIf { getBoolean("alerts:$family", false) }
 
+private fun proposalAlertsKey(family: String) = "proposal-alerts:$family"
+
 object FamilyAlerts {
     fun setEnabled(context: Context, family: String, administrator: String?): Unit = synchronized(alertLock) {
         val preferences = context.getSharedPreferences(preferencesId, Context.MODE_PRIVATE)
+        val previous = preferences.alertWallet(family)
         preferences.edit().putBoolean("alerts:$family", administrator != null)
-            .putString("alert-wallet:$family", administrator).apply()
+            .putString("alert-wallet:$family", administrator).apply {
+                if (administrator != previous) remove(proposalAlertsKey(family))
+            }.apply()
         val manager = WorkManager.getInstance(context)
         if (administrator != null) {
+            if (administrator != previous) clearNotifications(context, family)
             val connection = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val request = PeriodicWorkRequestBuilder<FamilyAlertWorker>(1, TimeUnit.HOURS)
                 .setConstraints(connection).setInputData(workDataOf("family" to family)).build()
@@ -71,12 +78,12 @@ object FamilyAlerts {
                 subscriber == null && wallet in administrators -> setEnabled(context, family, wallet)
                 subscriber != null && subscriber !in administrators -> setEnabled(context, family, null)
             }
-            prefs.alertWallet(family) != null
+            prefs.alertWallet(family) == wallet
         }
 
     internal fun clearNotifications(context: Context, family: String) {
         val notifications = context.getSystemService(NotificationManager::class.java)
-        for (id in monthlySpendingId..spendingFundingId) notifications.cancel(family, id)
+        for (id in monthlySpendingId..proposalVoteId) notifications.cancel(family, id)
         notifications.cancel(family.hashCode())
         notifications.cancel("budget-alert:$family".hashCode())
     }
@@ -103,6 +110,12 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
                 return Result.success()
             }
             if (!hasPermission()) return Result.success()
+            snapshot.optJSONArray("proposals")?.let { proposals ->
+                val waiting = proposals.decodeProposals().filter {
+                    it.status == "Active" && it.reviewHash != null && wallet !in it.approved && wallet !in it.rejected
+                }.map { it.index }.toSet()
+                updateProposalAlert(prefs, subscription, waiting)
+            }
             val overview = familyBudget(api, family)
             val budget = prefs.cacheSharedBudget(family, overview?.shared)?.amount ?: prefs.monthlyBudget(family)
             val monthly = overview?.monthly
@@ -157,6 +170,23 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
+    private fun updateProposalAlert(prefs: SharedPreferences, subscription: AlertSubscription, waiting: Set<String>) {
+        synchronized(alertLock) {
+            val (family, wallet) = subscription
+            if (prefs.alertWallet(family) != wallet) return
+            val key = proposalAlertsKey(family)
+            val seen = prefs.getStringSet(key, emptySet()).orEmpty()
+            val newProposals = waiting - seen
+            if (waiting.isEmpty()) {
+                applicationContext.getSystemService(NotificationManager::class.java).cancel(family, proposalVoteId)
+                prefs.edit().remove(key).apply()
+            } else if (newProposals.isEmpty() || postNotification(prefs, subscription, proposalVoteId,
+                    "Family proposal needs your vote", "Open Kinrill to review pending proposals.")) {
+                prefs.edit().putStringSet(key, waiting).apply()
+            }
+        }
+    }
+
     private suspend fun checkReserves(
         api: FamilyVaultApi, subscription: AlertSubscription, prefs: SharedPreferences,
         budget: BigInteger, monthly: MonthlySpending?, positions: JSONObject, snapshot: JSONObject,
@@ -204,11 +234,15 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         val (family, wallet) = subscription
         if (prefs.alertWallet(family) != wallet || !hasPermission()) return@synchronized false
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(channelId, "Family balance and credit", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(channelId, "Family vault alerts", NotificationManager.IMPORTANCE_DEFAULT))
         if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) {
             return@synchronized false
         }
-        val page = if (id == creditRiskId) FamilyAlertPage.Credit else FamilyAlertPage.Budget
+        val page = when (id) {
+            creditRiskId -> FamilyAlertPage.Credit
+            proposalVoteId -> FamilyAlertPage.Proposals
+            else -> FamilyAlertPage.Budget
+        }
         val open = Intent(applicationContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
             .setData(Uri.parse(IncomingLink.Alert(family, page).encode()))
         val pending = PendingIntent.getActivity(applicationContext, id, open,

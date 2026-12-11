@@ -19,6 +19,7 @@ import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCach
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.uncharted.kinrill.data.FamilyVaultApi
 import com.uncharted.kinrill.data.FamilyAlerts
+import com.uncharted.kinrill.data.decodeProposals
 import com.uncharted.kinrill.data.BudgetUpdate
 import com.uncharted.kinrill.data.SharedBudgetPlan
 import com.uncharted.kinrill.data.EarningsPlanUpdate
@@ -349,13 +350,7 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     collateral = current.collateral.takeIf { admin }, debt = current.debt.takeIf { admin },
                     savingsSupplied = current.savingsSupplied.takeIf { admin }, market = current.market.takeIf { admin },
                     earnings = current.earnings.takeIf { admin }, approvalThreshold = data.getInt("threshold"),
-                    proposals = if (admin) data.getJSONArray("proposals").objects().map { proposal ->
-                        FamilyProposal(proposal.getString("index"), proposal.getString("status"),
-                            proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"),
-                            proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty(),
-                            address = proposal.optString("address").takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{32,44}").matches(it) },
-                            reviewHash = proposal.optString("reviewHash").takeIf { Regex("[a-f0-9]{64}").matches(it) })
-                    } else emptyList(),
+                    proposals = if (admin) data.getJSONArray("proposals").decodeProposals() else emptyList(),
                 )
             }
             if (admin) {

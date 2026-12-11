@@ -65,5 +65,5 @@ internal sealed interface IncomingLink {
 }
 
 enum class FamilyAlertPage(val path: String) {
-    Budget("budget"), Credit("credit"), PaymentRequests("requests"),
+    Budget("budget"), Credit("credit"), PaymentRequests("requests"), Proposals("proposals"),
 }

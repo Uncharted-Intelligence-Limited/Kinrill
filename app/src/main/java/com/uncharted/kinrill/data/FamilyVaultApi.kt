@@ -2,6 +2,7 @@ package com.uncharted.kinrill.data
 
 import com.uncharted.kinrill.BuildConfig
 import com.uncharted.kinrill.domain.Devnet
+import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.InboxAccess
 import com.uncharted.kinrill.domain.MaxTokenAmount
 import com.uncharted.kinrill.domain.PaymentApproval
@@ -14,6 +15,7 @@ import com.uncharted.kinrill.domain.SettlementContributions
 import com.uncharted.kinrill.domain.SolPriceSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -24,6 +26,24 @@ import java.net.URLEncoder
 internal val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 private val solanaSignature = Regex("[1-9A-HJ-NP-Za-km-z]{80,90}")
 private val paymentRequestId = Regex("[a-f0-9]{64}")
+private val proposalReviewHash = Regex("[a-f0-9]{64}")
+
+internal fun JSONArray.decodeProposals(): List<FamilyProposal> {
+    fun JSONArray.wallets() = (0 until length()).map(::getString).toSet()
+    return List(length()) { index ->
+        val proposal = getJSONObject(index)
+        FamilyProposal(
+            index = proposal.getString("index"),
+            status = proposal.getString("status"),
+            approved = proposal.getJSONArray("approved").wallets(),
+            description = proposal.getString("description"),
+            cancelled = proposal.optJSONArray("cancelled")?.wallets().orEmpty(),
+            address = proposal.optString("address").takeIf(solanaAddress::matches),
+            reviewHash = proposal.optString("reviewHash").takeIf(proposalReviewHash::matches),
+            rejected = proposal.optJSONArray("rejected")?.wallets().orEmpty(),
+        )
+    }
+}
 
 internal class PaymentInboxAccessDenied(message: String) : IllegalStateException(message)
 

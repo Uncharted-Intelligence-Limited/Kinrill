@@ -149,6 +149,7 @@ function describeProposal({ proposal, address, reviewHash, config, vault }: Stor
   }
   return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind, address, reviewHash: complete ? reviewHash : undefined,
     approved: proposal.approved.map((key) => key.toBase58()),
+    rejected: proposal.rejected.map((key) => key.toBase58()),
     cancelled: proposal.cancelled.map((key) => key.toBase58()), description }
 }
 

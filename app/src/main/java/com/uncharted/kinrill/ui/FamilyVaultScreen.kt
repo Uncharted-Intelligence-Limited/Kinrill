@@ -213,6 +213,7 @@ fun FamilyVaultScreen(
     val pageScroll = rememberScrollState()
     val budgetSection = remember { BringIntoViewRequester() }
     val selectedPayment = state.paymentRequests.firstOrNull { state.admin && it.id == selectedPaymentRequestId && it.approval.family == state.family }
+    val pendingProposals = state.proposals.takeIf { state.admin && activeTab == Page.Family && selectedPayment == null }.orEmpty()
     val selectedSentRequest = state.sentPaymentRequests.firstOrNull { it.id == selectedSentRequestId }
     val ownAllowances = state.limits.filter { it.member == state.address }
     val visibleAllowances = if (state.admin) state.limits else ownAllowances
@@ -288,7 +289,7 @@ fun FamilyVaultScreen(
         val target = when (alert) {
             FamilyAlertPage.Budget -> Page.Home
             FamilyAlertPage.Credit -> Page.Credit
-            FamilyAlertPage.PaymentRequests -> Page.Family
+            FamilyAlertPage.PaymentRequests, FamilyAlertPage.Proposals -> Page.Family
         }
         if (selectedPaymentRequestId != null || activeTab != target) {
             selectedPaymentRequestId = null
@@ -378,7 +379,13 @@ fun FamilyVaultScreen(
                         onRefresh = onRefresh,
                     )
                 }
-                if (state.admin) state.proposals.forEach { proposal ->
+                if (state.admin && activeTab == Page.Home && state.proposals.isNotEmpty()) {
+                    FilledTonalButton(onClick = { tab = Page.Family }) { Text("Review pending proposals") }
+                }
+                if (pendingProposals.isNotEmpty()) {
+                    Text("Pending proposals", style = MaterialTheme.typography.titleLarge)
+                }
+                pendingProposals.forEach { proposal ->
                     val openUri = LocalUriHandler.current
                     Panel {
                         Text("Proposal #${proposal.index}", style = MaterialTheme.typography.titleMedium)
@@ -400,8 +407,12 @@ fun FamilyVaultScreen(
                             } else {
                                 if (reviewed != null && state.address !in proposal.approved) FilledTonalButton(
                                     onClick = { onPrepare(FamilyAction.Approve, reviewed) }, enabled = !state.isLoading) { Text("Review approval") }
-                                OutlinedButton(onClick = { onPrepare(FamilyAction.Reject, fields) }, enabled = !state.isLoading) {
-                                    Text("Review rejection")
+                                if (state.address in proposal.rejected) {
+                                    Text("You voted to reject", style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    OutlinedButton(onClick = { onPrepare(FamilyAction.Reject, fields) }, enabled = !state.isLoading) {
+                                        Text("Review rejection")
+                                    }
                                 }
                             }
                             proposal.address?.let { address ->
@@ -594,8 +605,8 @@ fun FamilyVaultScreen(
                             }
                         }
                         if (state.admin) Panel {
-                            Text("Budget and credit alerts", style = MaterialTheme.typography.titleMedium)
-                            Text("Android checks spending, USDC funding, reserve coverage and collateral risk in the background.",
+                            Text("Family vault alerts", style = MaterialTheme.typography.titleMedium)
+                            Text("Get reminders for proposals that need your vote, spending, USDC funding, reserve coverage and collateral risk.",
                                 color = colors.onSurfaceVariant)
                             OutlinedButton(onClick = { onAlerts(!state.alertsEnabled) }) { Text(if (state.alertsEnabled) "Turn off alerts" else "Turn on alerts") }
                         }

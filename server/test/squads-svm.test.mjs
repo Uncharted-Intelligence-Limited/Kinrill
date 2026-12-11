@@ -10,7 +10,7 @@ import { AccountLayout, AccountState, createTransferCheckedInstruction, MintLayo
 import { PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import * as squads from '@sqds/multisig'
 import {
-  addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, executeVaultAction, getUsdcAccount, getVault,
+  addAdministrator, approveProposal, buildLimitChange, changeApprovalThreshold, declineProposal, executeVaultAction, getUsdcAccount, getVault,
   payWithAllowance, proposeVaultAction, readFamily, removeAdministrator, revokeLimits, usdcTransfer,
 } from '../chain/squads.ts'
 import { connection } from '../chain/transactions.ts'
@@ -333,9 +333,14 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     seedFamily(runtime)
     stubChainView(caseTest, runtime)
     const limitDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.spendingLimitDiscriminator))
+    const proposalDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.proposalDiscriminator))
     const accounts = [limit]
-    caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
-      config.filters[0].memcmp.bytes === limitDiscriminator ? accounts.map((pubkey) => ({ pubkey, account: accountInfo(runtime, pubkey) })) : [])
+    const proposalAccounts = []
+    caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) => {
+      const discriminator = config.filters[0].memcmp.bytes
+      const keys = discriminator === limitDiscriminator ? accounts : discriminator === proposalDiscriminator ? proposalAccounts : []
+      return keys.map((pubkey) => ({ pubkey, account: accountInfo(runtime, pubkey) }))
+    })
     let finalizedHeight = 1
     const finalizedSlot = () => finalizedHeight + 20
     caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys, config) => {
@@ -502,6 +507,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const holder = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
       const inboxKeys = generateKeyPairSync('ed25519')
       const inboxAdmin = new PublicKey(inboxKeys.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
+      putAccount(runtime, inboxAdmin, SystemProgram.programId, undefined, 250_000_000n)
       seedAllowance(runtime, { holder })
       const [joint] = squads.accounts.Multisig.fromArgs({
         createKey: familyKey, configAuthority: PublicKey.default, threshold: 2, timeLock: 0, transactionIndex: 0,
@@ -617,6 +623,7 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.ok(runtime.simulateTransaction(unsigned(proposed)) instanceof FailedTransactionMetadata)
       const created = succeeds(runtime.simulateTransaction(unsigned(handedOff)))
       persistFixtureState(runtime, created, family, transactionAddress, proposalAddress)
+      proposalAccounts.push(proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'voting', proposal: proposalAddress.toBase58() })
       assert.deepEqual((await readApprovalInbox(inboxAccess)).requests, [])
       assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds, [])
@@ -627,6 +634,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       assert.equal(renewedCompeting.trackedRequestId, competing.trackedRequestId)
       finalizedHeight = 201
       await assert.rejects(withdrawApproval(withdrawal(first)), /Could not rule out an earlier payment proposal/)
+      const rejection = await declineProposal(inboxAdmin, family, index, 'reject')
+      persistFixtureState(runtime, succeeds(simulate(runtime, inboxAdmin, rejection.instructions)), proposalAddress)
+      const awaitingVote = (await readFamily(family)).proposals.find(({ index: current }) => current === String(index))
+      assert.equal(awaitingVote.status, 'Active')
+      assert.deepEqual(awaitingVote.approved, [other.toBase58()])
+      assert.deepEqual(awaitingVote.rejected, [inboxAdmin.toBase58()])
       const vote = await approveProposal(owner, family, index)
       persistFixtureState(runtime, succeeds(simulate(runtime, owner, vote.instructions)), proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'approved', proposal: proposalAddress.toBase58() })

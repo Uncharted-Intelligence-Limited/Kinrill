@@ -122,6 +122,7 @@ data class FamilyProposal(
     val cancelled: Set<String> = emptySet(),
     val address: String? = null,
     val reviewHash: String? = null,
+    val rejected: Set<String> = emptySet(),
 )
 
 data class SavingsEarnings(
