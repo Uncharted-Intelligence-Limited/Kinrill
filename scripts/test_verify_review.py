@@ -2,7 +2,7 @@ import unittest
 from urllib.parse import urlencode
 
 from verify_review import (
-    PACKAGE, PATHS, PROBE_WALLET, VerificationError, check_device, check_services, inspect_manifest, public_host,
+    PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_services, inspect_manifest, public_host,
 )
 
 
@@ -10,6 +10,7 @@ API = "https://api.kinrill.example"
 IDENTITY = "https://wallet.kinrill.example"
 SIGNER = ":".join(["AB"] * 32)
 NOW = 1_800_000_000_000
+KAMINO_POSITIONS = API + "/api/kamino/positions?" + urlencode({"family": PROBE_WALLET})
 
 
 def manifest(link_host="wallet.kinrill.example", application_flags=""):
@@ -38,6 +39,11 @@ class ReviewChecksTest(unittest.TestCase):
             API + "/health": {"service": "kinrill", "network": "devnet"},
             API + "/api/wallet?" + urlencode({"address": PROBE_WALLET}): {
                 "cluster": "solana:devnet", "address": PROBE_WALLET, "solLamports": "1", "usdc": "0", "usdcFrozen": False,
+            },
+            KAMINO_POSITIONS: {
+                "market": "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr", "chainTime": NOW // 1000,
+                "vaultLiquidity": "15000000", "supplyApy": 0.03, "borrowApy": 0.062,
+                "oraclePrices": {"SOL": 110, "USDC": 0.9999},
             },
             API + "/api/quotes": {
                 "source": "CoinGecko", "stale": False,
@@ -76,6 +82,24 @@ class ReviewChecksTest(unittest.TestCase):
         result = self.check(self.services())
         self.assertEqual(result["asset_links"], "verified")
         self.assertEqual(result["quotes"], ["SKR", "SOL", "USDC"])
+        self.assertEqual(result["kamino"]["vaultLiquidity"], "15000000")
+
+    def test_reports_other_checks_when_wallet_rpc_and_kamino_oracles_fail(self):
+        sources = self.services()
+        sources[KAMINO_POSITIONS]["oraclePrices"] = None
+        apk = {**inspect_manifest(manifest()), "signers": [SIGNER]}
+
+        def read(url, _):
+            if url.startswith(API + "/api/wallet?"):
+                raise VerificationError("The wallet request returned HTTP 422.")
+            return sources[url]
+
+        with self.assertRaises(DeploymentVerificationError) as result:
+            check_services(apk, read=read, now=NOW)
+        self.assertEqual(set(result.exception.failures), {"wallets", "kamino"})
+        self.assertIn("oracle prices", result.exception.failures["kamino"])
+        self.assertEqual(result.exception.verified["asset_links"], "verified")
+        self.assertEqual(result.exception.verified["sol_history_days"], 30)
 
     def test_rejects_a_wrong_certificate_or_stale_market_data(self):
         sources = self.services()

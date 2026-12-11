@@ -31,6 +31,13 @@ class VerificationError(Exception):
     pass
 
 
+class DeploymentVerificationError(VerificationError):
+    def __init__(self, verified, failures):
+        super().__init__("; ".join(f"{check}: {error}" for check, error in failures.items()))
+        self.verified = verified
+        self.failures = failures
+
+
 def require(condition, message):
     if not condition:
         raise VerificationError(message)
@@ -113,6 +120,8 @@ def read_https(url, media_type):
         raise VerificationError(f"{url} returned HTTP {error.code}.") from error
     except URLError as error:
         raise VerificationError(f"{url} is unreachable over trusted HTTPS ({error.reason}).") from error
+    except TimeoutError as error:
+        raise VerificationError(f"{url} did not respond before the timeout.") from error
     if media_type == "application/json":
         try:
             return json.loads(body)
@@ -121,39 +130,59 @@ def read_https(url, media_type):
     return body
 
 
-def check_services(apk, wallets=(), read=read_https, now=None):
-    api = apk["api"]
-    identity = urlsplit(apk["identity"])
-    origin = f"{identity.scheme}://{identity.netloc}"
-    now = int(time.time() * 1000) if now is None else now
-
-    def api_object(path):
-        document = read(api + path, "application/json")
-        require(isinstance(document, dict), f"{path} must return a JSON object.")
-        return document
-
+def check_health(api_object):
     health = api_object("/health")
     require(health.get("service") == "kinrill" and health.get("network") == "devnet",
             "The backend is not reporting Kinrill Devnet.")
+    return "verified"
 
-    addresses = wallets or (PROBE_WALLET,)
+
+def check_wallets(api_object, wallets):
     balances = []
-    for address in addresses:
+    for address in wallets or (PROBE_WALLET,):
         funds = api_object("/api/wallet?" + urlencode({"address": address}))
         require(funds.get("address") == address and funds.get("cluster") == "solana:devnet" and
                 all(re.fullmatch(r"\d{1,20}", str(funds.get(asset))) for asset in ("solLamports", "usdc")) and
                 isinstance(funds.get("usdcFrozen"), bool), "The wallet endpoint did not confirm Devnet balances.")
         if wallets:
             balances.append({field: funds[field] for field in ("address", "solLamports", "usdc", "usdcFrozen")})
+    return balances
 
+
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def check_kamino(api_object, now):
+    positions = api_object("/api/kamino/positions?" + urlencode({"family": PROBE_WALLET}))
+    market, chain_time = positions.get("market"), positions.get("chainTime")
+    require(isinstance(market, str) and WALLET.fullmatch(market) and type(chain_time) is int and
+            now - 300_000 <= chain_time * 1000 <= now + 60_000,
+            "The Kamino Devnet market could not be read at a current ledger time.")
+    rates = [positions.get(field) for field in ("supplyApy", "borrowApy")]
+    require(all(finite_number(rate) and rate >= 0 for rate in rates), "The Kamino savings and borrowing rates are unavailable.")
+    liquidity = positions.get("vaultLiquidity")
+    require(isinstance(liquidity, str) and re.fullmatch(r"\d{1,20}", liquidity) and int(liquidity) > 0,
+            "The Kamino Devnet reserve has no available USDC liquidity for the borrowing demo.")
+    prices = positions.get("oraclePrices")
+    require(isinstance(prices, dict) and all(finite_number(prices.get(asset)) and prices[asset] > 0 for asset in ("SOL", "USDC")),
+            "Kamino has no usable Devnet oracle prices for the borrowing demo.")
+    return {field: positions[field] for field in ("market", "chainTime", "supplyApy", "borrowApy", "vaultLiquidity")}
+
+
+def check_quotes(api_object, now):
     quotes = api_object("/api/quotes")
     require(quotes.get("source") == "CoinGecko" and quotes.get("stale") is False and isinstance(quotes.get("quotes"), list),
             "CoinGecko spot prices are unavailable or stale.")
     assets = {quote["asset"] for quote in quotes["quotes"]
               if isinstance(quote, dict) and isinstance(quote.get("asset"), str) and
-              type(quote.get("usd")) in (int, float) and math.isfinite(quote["usd"]) and quote["usd"] > 0 and
+              finite_number(quote.get("usd")) and quote["usd"] > 0 and
               type(quote.get("updatedAt")) is int and now - 300_000 <= quote["updatedAt"] <= now + 60_000}
     require({"SOL", "SKR", "USDC"} <= assets, "The backend needs current SOL, SKR and USDC prices.")
+    return sorted(assets)
+
+
+def check_sol_history(api_object, now):
     history = api_object("/api/market/sol-history")
     samples = history.get("samples")
     drawdown = history.get("drawdown")
@@ -162,8 +191,12 @@ def check_services(apk, wallets=(), read=read_https, now=None):
             type(history.get("asOf")) is int and now - 6 * 3_600_000 <= history["asOf"] <= now + 60_000 and
             isinstance(drawdown.get("peak"), dict) and isinstance(drawdown.get("trough"), dict) and
             drawdown["peak"] in samples and drawdown["trough"] in samples and
-            type(drawdown.get("fraction")) in (int, float) and 0 <= drawdown["fraction"] < 1,
+            finite_number(drawdown.get("fraction")) and 0 <= drawdown["fraction"] < 1,
             "CoinGecko SOL price history or its drawdown data is unavailable.")
+    return history["days"]
+
+
+def check_reserve_liquidity(api_object, now):
     liquidity = api_object("/api/market/reserve-liquidity").get("markets")
     require(isinstance(liquidity, list), "Reserve liquidity did not return a market list.")
     reserve_assets = {market["asset"] for market in liquidity if isinstance(market, dict) and
@@ -171,7 +204,12 @@ def check_services(apk, wallets=(), read=read_https, now=None):
                       "pool" in market and market.get("stale") is False and type(market.get("fetchedAt")) is int and
                       now - 300_000 <= market["fetchedAt"] <= now + 60_000}
     require(reserve_assets == {"SOL", "SKR"}, "SOL and SKR reserve liquidity checks are unavailable or stale.")
+    return sorted(reserve_assets)
 
+
+def check_app_links(apk, read):
+    identity = urlsplit(apk["identity"])
+    origin = f"{identity.scheme}://{identity.netloc}"
     statements = read(origin + "/.well-known/assetlinks.json", "application/json")
     require(isinstance(statements, list), "Digital Asset Links must be a JSON list.")
     linked = set()
@@ -189,8 +227,35 @@ def check_services(apk, wallets=(), read=read_https, now=None):
     for path in PATHS:
         html = read(origin + path, "text/html")
         require(b'id="open-app"' in html, f"The browser fallback at {path} is missing.")
-    return {"api": "verified", "asset_links": "verified", "quotes": sorted(assets), "sol_history_days": 30,
-            "reserve_liquidity": sorted(reserve_assets), "wallets": balances}
+    return "verified"
+
+
+def check_services(apk, wallets=(), read=read_https, now=None):
+    now = int(time.time() * 1000) if now is None else now
+
+    def api_object(path):
+        document = read(apk["api"] + path, "application/json")
+        require(isinstance(document, dict), f"{path} must return a JSON object.")
+        return document
+
+    checks = {
+        "api": partial(check_health, api_object),
+        "asset_links": partial(check_app_links, apk, read),
+        "wallets": partial(check_wallets, api_object, wallets),
+        "kamino": partial(check_kamino, api_object, now),
+        "quotes": partial(check_quotes, api_object, now),
+        "sol_history_days": partial(check_sol_history, api_object, now),
+        "reserve_liquidity": partial(check_reserve_liquidity, api_object, now),
+    }
+    verified, failures = {}, {}
+    for name, check in checks.items():
+        try:
+            verified[name] = check()
+        except VerificationError as error:
+            failures[name] = str(error)
+    if failures:
+        raise DeploymentVerificationError(verified, failures)
+    return verified
 
 
 def adb_shell(sdk, serial, *command):
@@ -237,13 +302,25 @@ def main():
         if not args.apk_only:
             require(public_host(apk["api"]) and public_host(apk["identity"]), "The APK still points to a local or placeholder host.")
             require(urlsplit(apk["identity"]).port in (None, 443), "Android App Links needs the HTTPS identity on port 443.")
-        services = {"status": "skipped; APK inspection only"} if args.apk_only else check_services(apk, args.wallet)
+        failures = {}
+        services = {"status": "skipped; APK inspection only"}
+        if not args.apk_only:
+            try:
+                services = check_services(apk, args.wallet)
+            except DeploymentVerificationError as error:
+                services = error.verified
+                failures.update(error.failures)
         report = {"apk": apk, "deployment": services}
         if args.adb_serial:
-            report["device_app_links"] = check_device(apk, partial(adb_shell, args.sdk_dir, args.adb_serial))
+            try:
+                report["device_app_links"] = check_device(apk, partial(adb_shell, args.sdk_dir, args.adb_serial))
+            except (VerificationError, subprocess.SubprocessError) as error:
+                failures["device_app_links"] = str(error)
         report["device_acceptance"] = "separate wallet connect and sign test"
+        if failures:
+            report["check_errors"] = failures
         print(json.dumps(report, indent=2))
-        return 0
+        return 1 if failures else 0
     except (VerificationError, ValueError, OSError, ET.ParseError, ArithmeticError, subprocess.SubprocessError) as error:
         print(f"Review verification failed: {error}", file=sys.stderr)
         return 1
