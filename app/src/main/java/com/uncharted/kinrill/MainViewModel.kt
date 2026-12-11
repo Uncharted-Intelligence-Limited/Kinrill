@@ -327,7 +327,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     proposals = if (admin) data.getJSONArray("proposals").objects().map { proposal ->
                         FamilyProposal(proposal.getString("index"), proposal.getString("status"),
                             proposal.getJSONArray("approved").strings().toSet(), proposal.getString("description"),
-                            proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty())
+                            proposal.optJSONArray("cancelled")?.strings()?.toSet().orEmpty(),
+                            address = proposal.optString("address").takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{32,44}").matches(it) },
+                            reviewHash = proposal.optString("reviewHash").takeIf { Regex("[a-f0-9]{64}").matches(it) })
                     } else emptyList(),
                 )
             }
@@ -517,7 +519,12 @@ class MainViewModel(application: Application, private val savedState: SavedState
                     else -> null
                 }
                 if (operation != null) payload.put("operation", operation)
+                val reviewedHash = if (action == FamilyAction.Approve || action == FamilyAction.Execute) {
+                    val hash = state.proposals.firstOrNull { it.index == actionFields["index"] }?.reviewHash
+                    requireNotNull(hash?.takeIf { it == actionFields["reviewHash"] }) { "Refresh and review the Squads proposal again." }
+                } else null
                 val prepared = api.prepare(payload)
+                check(reviewedHash == null || prepared.optString("reviewHash") == reviewedHash) { "The reviewed Squads proposal changed." }
                 check(prepared.getString("cluster") == Devnet && prepared.getString("feePayer") == wallet &&
                     prepared.getString("action") == action.code) { "The API returned a different transaction request." }
                 val destinationFamily = prepared.getString("family")

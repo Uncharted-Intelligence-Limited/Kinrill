@@ -114,11 +114,11 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.equal(proposal.cluster, 'solana:devnet')
     assert.equal(proposal.proposalIndex, String(++index))
     sim.adoptSimulation()
-    if (description) {
-      const pending = (await getFamily(action.family)).proposals.find(({ index }) => index === proposal.proposalIndex)
-      assert.ok(pending?.description.includes(description), pending?.description)
-    }
-    await prepareReview({ kind: 'execute', index: proposal.proposalIndex })
+    const pending = (await getFamily(action.family)).proposals.find(({ index }) => index === proposal.proposalIndex)
+    if (description) assert.ok(pending?.description.includes(description), pending?.description)
+    assert.match(pending?.reviewHash ?? '', /^[a-f0-9]{64}$/, pending?.description)
+    const execution = await prepareReview({ kind: 'execute', index: proposal.proposalIndex, reviewHash: pending.reviewHash })
+    assert.equal(execution.reviewHash, pending.reviewHash)
     sim.adoptSimulation()
   }
   const execute = (operation, amount, description) => submitProposal({ kind: 'kamino', operation, amount: String(amount) }, description)

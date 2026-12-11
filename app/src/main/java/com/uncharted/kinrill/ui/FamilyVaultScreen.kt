@@ -368,27 +368,34 @@ fun FamilyVaultScreen(
                     )
                 }
                 if (state.admin) state.proposals.forEach { proposal ->
+                    val openUri = LocalUriHandler.current
                     Panel {
                         Text("Proposal #${proposal.index}", style = MaterialTheme.typography.titleMedium)
                         Text(proposal.description, color = colors.onSurfaceVariant)
+                        if (proposal.reviewHash == null) Text("Full review is unavailable in Kinrill. Inspect the proposal in Explorer.",
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         Text(if (proposal.status == "Approved") "Approved by ${proposal.approved.size}"
                             else "${proposal.approved.size} of ${state.approvalThreshold} approvals")
                         if (proposal.cancelled.isNotEmpty()) Text("${proposal.cancelled.size} of ${state.approvalThreshold} cancellation votes")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val fields = mapOf("index" to proposal.index)
+                            val reviewed = proposal.reviewHash?.let { fields + ("reviewHash" to it) }
                             if (proposal.status == "Approved") {
-                                FilledTonalButton(onClick = { onPrepare(FamilyAction.Execute, fields) }, enabled = !state.isLoading) {
-                                    Text("Review execution")
-                                }
+                                if (reviewed != null) FilledTonalButton(onClick = { onPrepare(FamilyAction.Execute, reviewed) },
+                                    enabled = !state.isLoading) { Text("Review execution") }
                                 if (state.address !in proposal.cancelled) OutlinedButton(onClick = { onPrepare(FamilyAction.Cancel, fields) }, enabled = !state.isLoading) {
                                     Text("Review cancellation")
                                 }
                             } else {
-                                if (state.address !in proposal.approved) FilledTonalButton(onClick = { onPrepare(FamilyAction.Approve, fields) }, enabled = !state.isLoading) {
-                                    Text("Review approval")
-                                }
+                                if (reviewed != null && state.address !in proposal.approved) FilledTonalButton(
+                                    onClick = { onPrepare(FamilyAction.Approve, reviewed) }, enabled = !state.isLoading) { Text("Review approval") }
                                 OutlinedButton(onClick = { onPrepare(FamilyAction.Reject, fields) }, enabled = !state.isLoading) {
                                     Text("Review rejection")
+                                }
+                            }
+                            proposal.address?.let { address ->
+                                TextButton(onClick = { openUri.openUri("https://explorer.solana.com/address/$address?cluster=devnet") }) {
+                                    Text("Open proposal")
                                 }
                             }
                         }

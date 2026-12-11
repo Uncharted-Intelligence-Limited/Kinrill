@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { getBase58Decoder } from '@solana/kit'
 import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID, unpackAccount } from '@solana/spl-token'
 import * as squads from '@sqds/multisig'
@@ -17,6 +18,13 @@ const fullPosition = (1n << 64n) - 1n
 const kaminoActions: Record<string, 'deposit' | 'withdraw' | 'borrow' | 'repay'> = {
   d8e0bf1bcc9766af: 'deposit', eb34779895c51407: 'withdraw', a1808ff5abc7c206: 'borrow', '74aed54cb435d290': 'repay',
 }
+const kaminoSetup = new Map(Object.entries({
+  refresh_reserve: 'Refresh Kamino reserve', refresh_obligation: 'Refresh Kamino position',
+  init_user_metadata: 'Initialize Kamino wallet metadata', init_obligation: 'Initialize Kamino position',
+  init_obligation_farms_for_reserve: 'Initialize Kamino farm account',
+  refresh_obligation_farms_for_reserve: 'Refresh Kamino farm account',
+}).map(([name, label]) => [createHash('sha256').update(`global:${name}`).digest('hex').slice(0, 16), label]))
+const allowancePeriods = ['One-time', 'Every day', 'Every 7 days', 'Every 30 days']
 
 export function getVault(multisigPda: PublicKey, vault: VaultName) {
   return squads.getVaultPda({ multisigPda, index: vaultIndexes[vault] })[0]
@@ -68,7 +76,7 @@ export async function readFamily(multisigPda: PublicKey) {
   const [squad, assets, limits] = await Promise.all([
     loadSquad(multisigPda), readVaultBalances(multisigPda), readLimits(multisigPda),
   ])
-  const proposals = await readProposals(multisigPda, BigInt(squad.staleTransactionIndex.toString()))
+  const proposals = await readProposals(multisigPda, BigInt(squad.staleTransactionIndex.toString()), limits)
   const administrators = administratorMembers(squad).map(({ key }) => key.toBase58())
   return { ...assets, limits, proposals, administrators, threshold: squad.threshold }
 }
@@ -86,7 +94,7 @@ async function activeProposals(multisigPda: PublicKey, staleIndex: bigint) {
     .sort((first, second) => Number(BigInt(second.transactionIndex.toString()) - BigInt(first.transactionIndex.toString())))
 }
 
-async function readProposals(multisigPda: PublicKey, staleIndex: bigint) {
+async function readProposals(multisigPda: PublicKey, staleIndex: bigint, limits: SpendingLimit[]) {
   const pending = await activeProposals(multisigPda, staleIndex)
   const records: StoredProposal[] = []
   for (let offset = 0; offset < pending.length && records.length < 16; offset += 16) {
@@ -95,13 +103,21 @@ async function readProposals(multisigPda: PublicKey, staleIndex: bigint) {
       squads.getTransactionPda({ multisigPda, index: BigInt(proposal.transactionIndex.toString()) })[0]), 'confirmed')
     for (const [index, proposal] of batch.entries()) {
       const transaction = transactionAccounts[index]
-      const record: StoredProposal = { proposal }
+      const proposalIndex = BigInt(proposal.transactionIndex.toString())
+      const record: StoredProposal = { proposal, address: squads.getProposalPda({ multisigPda, transactionIndex: proposalIndex })[0].toBase58() }
       if (transaction?.owner.equals(squads.PROGRAM_ID)) {
-        if (hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
-          if (BigInt(proposal.transactionIndex.toString()) <= staleIndex) continue
-          record.config = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)[0]
-        } else if (hasDiscriminator(transaction.data, squads.generated.vaultTransactionDiscriminator)) {
-          record.vault = squads.accounts.VaultTransaction.fromAccountInfo(transaction)[0]
+        try {
+          if (hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
+            if (proposalIndex <= staleIndex) continue
+            const [config] = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)
+            if (config.multisig.equals(multisigPda) && BigInt(config.index.toString()) === proposalIndex) record.config = config
+          } else if (hasDiscriminator(transaction.data, squads.generated.vaultTransactionDiscriminator)) {
+            const [vault] = squads.accounts.VaultTransaction.fromAccountInfo(transaction)
+            if (vault.multisig.equals(multisigPda) && BigInt(vault.index.toString()) === proposalIndex) record.vault = vault
+          }
+          if (record.config || record.vault) record.reviewHash = proposalHash(transaction.data)
+        } catch {
+          // Leave malformed or unsupported records available for rejection or cancellation.
         }
       }
       records.push(record)
@@ -109,36 +125,61 @@ async function readProposals(multisigPda: PublicKey, staleIndex: bigint) {
     }
   }
   const receivers = await resolveUsdcReceivers(records.flatMap(({ vault }) => vault ? [vault.message] : []))
-  return records.map((record) => describeProposal(record, receivers))
+  return records.map((record) => describeProposal(record, receivers, limits))
 }
 
 type StoredProposal = {
   proposal: squads.generated.Proposal
+  address: string
+  reviewHash?: string
   config?: squads.generated.ConfigTransaction
   vault?: squads.generated.VaultTransaction
 }
 type VaultMessage = squads.generated.VaultTransaction['message']
 type VaultInstruction = VaultMessage['instructions'][number]
 
-function describeProposal({ proposal, config, vault }: StoredProposal, receivers: Map<string, PublicKey>) {
-  let description = 'Squads vault transaction'
+function describeProposal({ proposal, address, reviewHash, config, vault }: StoredProposal, receivers: Map<string, PublicKey>, limits: SpendingLimit[]) {
+  let description = 'Proposal details are unavailable.'
+  let complete = false
   if (config) {
-    description = config.actions.map((action) => {
-      switch (action.__kind) {
-        case 'AddMember': return `Add administrator ${action.newMember.key.toBase58()}`
-        case 'RemoveMember': return `Remove administrator ${action.oldMember.toBase58()}`
-        case 'ChangeThreshold': return `Set approval threshold to ${action.newThreshold}`
-        case 'AddSpendingLimit': return `Set spending allowance for ${action.members.map((member) => member.toBase58()).join(', ')}`
-        case 'RemoveSpendingLimit': return `Remove allowance ${action.spendingLimit.toBase58()}`
-        default: return action.__kind
-      }
-    }).join('\n')
+    description = config.actions.map((action) => describeConfigAction(action, limits)).join('\n')
+    complete = config.actions.length > 0
   } else if (vault) {
-    description = describeVaultAction(vault, receivers)
+    ({ description, complete } = describeVaultAction(vault, receivers))
   }
-  return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind,
+  return { index: proposal.transactionIndex.toString(), status: proposal.status.__kind, address, reviewHash: complete ? reviewHash : undefined,
     approved: proposal.approved.map((key) => key.toBase58()),
     cancelled: proposal.cancelled.map((key) => key.toBase58()), description }
+}
+
+function describeConfigAction(action: squads.generated.ConfigAction, limits: SpendingLimit[]): string {
+  switch (action.__kind) {
+    case 'AddMember': {
+      const permissions = Object.entries(squads.types.Permission)
+        .filter(([, permission]) => squads.types.Permissions.has(action.newMember.permissions, permission))
+        .map(([name]) => name.toLowerCase())
+      return `Add member ${action.newMember.key.toBase58()}\nPermissions: ${permissions.join(', ') || 'none'}`
+    }
+    case 'RemoveMember': return `Remove member ${action.oldMember.toBase58()}`
+    case 'ChangeThreshold': return `Set approval threshold to ${action.newThreshold}`
+    case 'SetTimeLock': return `Set execution delay to ${action.newTimeLock} seconds`
+    case 'SetRentCollector': return `Set rent collector to ${action.newRentCollector?.toBase58() ?? 'none'}`
+    case 'RemoveSpendingLimit': {
+      const address = action.spendingLimit.toBase58()
+      const affected = limits.filter((limit) => limit.address === address).map((limit) => limit.member)
+      return [`Remove allowance ${address}`, affected.length ? `Wallets losing access: ${affected.join(', ')}` : null].filter(Boolean).join('\n')
+    }
+    case 'AddSpendingLimit': {
+      const quantity = BigInt(action.amount.toString())
+      const amount = action.mint.equals(stableMint) ? `${decimalUnits(quantity, USDC_DECIMALS)} USDC` :
+        action.mint.equals(PublicKey.default) ? `${decimalUnits(quantity, 9)} SOL` : `${quantity} base units of ${action.mint.toBase58()}`
+      const vault = vaultLabels[action.vaultIndex] ?? `Vault ${action.vaultIndex}`
+      return [`Set spending allowance from ${vault}`, `${amount} · ${allowancePeriods[action.period]}`,
+        `Wallets: ${action.members.map((member) => member.toBase58()).join(', ')}`,
+        action.destinations.length ? `Approved recipients:\n${action.destinations.map((key) => key.toBase58()).join('\n')}` : 'Any recipient is allowed.',
+      ].join('\n')
+    }
+  }
 }
 
 function isTransferChecked(message: VaultMessage, ix: VaultInstruction) {
@@ -192,37 +233,63 @@ function hasEarningsMemo(vault: squads.generated.VaultTransaction) {
 function describeVaultAction(vault: squads.generated.VaultTransaction, receivers: Map<string, PublicKey>) {
   const familyAccounts = new Map((Object.keys(vaultIndexes) as VaultName[]).map((name) =>
     [getUsdcAccount(getVault(vault.multisig, name)).toBase58(), vaultLabels[vaultIndexes[name]]]))
-  const description = vault.message.instructions.flatMap((ix) => {
+  const instructions = vault.message.instructions.map((ix) => {
     const program = vault.message.accountKeys[ix.programIdIndex]
+    const accounts = Array.from(ix.accountIndexes, (index) => vault.message.accountKeys[index])
     const data = Buffer.from(ix.data)
+    if (!program || accounts.some((account) => !account)) return null
     if (isTransferChecked(vault.message, ix)) {
-      const destination = vault.message.accountKeys[ix.accountIndexes[2]]?.toBase58()
+      const destination = accounts[2]?.toBase58()
+      const mint = accounts[1]?.toBase58()
+      if (!mint || !destination) return null
       const amount = data.readBigUInt64LE(1)
-      const tokenAccount = destination ? `token account ${destination}` : 'external lookup account'
+      const tokenAccount = `token account ${destination}`
       if (isUsdcTransfer(vault.message, ix)) {
-        const recipient = destination ? familyAccounts.get(destination) ?? receivers.get(destination)?.toBase58() : undefined
-        return [`Transfer ${decimalUnits(amount, USDC_DECIMALS)} USDC to ${recipient ?? tokenAccount}`]
+        const recipient = familyAccounts.get(destination) ?? receivers.get(destination)?.toBase58()
+        return `Transfer ${decimalUnits(amount, USDC_DECIMALS)} USDC to ${recipient ?? tokenAccount}`
       }
-      return [`Transfer ${amount} token base units to ${tokenAccount}`]
+      return `Transfer ${amount} base units of ${mint} to ${tokenAccount}`
     }
-    if (program?.equals(SystemProgram.programId) && data.length === 12 && data.readUInt32LE(0) === 2) {
-      const source = vault.message.accountKeys[ix.accountIndexes[0]]
-      const recipient = vault.message.accountKeys[ix.accountIndexes[1]]
+    if (program.equals(SystemProgram.programId) && data.length === 12 && data.readUInt32LE(0) === 2) {
+      const [source, recipient] = accounts
+      if (!source || !recipient) return null
       const sol = decimalUnits(data.readBigUInt64LE(4), 9)
-      if (source && recipient?.equals(getAssociatedTokenAddressSync(NATIVE_MINT, source, true))) {
-        return [`Fund wrapped SOL account ${recipient.toBase58()} with ${sol} SOL`]
+      if (recipient.equals(getAssociatedTokenAddressSync(NATIVE_MINT, source, true))) {
+        return `Fund wrapped SOL account ${recipient.toBase58()} with ${sol} SOL`
       }
-      return [`Transfer ${sol} SOL to ${recipient?.toBase58() ?? 'external lookup account'}`]
+      return `Transfer ${sol} SOL to ${recipient.toBase58()}`
     }
-    const action = kaminoActions[data.subarray(0, 8).toString('hex')]
-    if (!program?.equals(kaminoProgram) || !action || data.length !== 16) return []
-    const mint = vault.message.accountKeys[ix.accountIndexes[action === 'repay' ? 4 : 5]]
-    const amount = data.readBigUInt64LE(8)
-    return describeKaminoAmount(action, amount, mint)
+    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID) && (data.length === 0 || (data.length === 1 && (data[0] === 0 || data[0] === 1)))) {
+      const [payer, account, owner, mint, system, token] = accounts
+      if (!payer || !account || !owner || !mint || !system?.equals(SystemProgram.programId) || !token?.equals(TOKEN_PROGRAM_ID) ||
+          !getAssociatedTokenAddressSync(mint, owner, true).equals(account)) return null
+      const asset = mint.equals(stableMint) ? 'USDC' : mint.equals(NATIVE_MINT) ? 'wrapped SOL' : mint.toBase58()
+      return `Set up ${asset} token account for ${owner.toBase58()} if needed · rent paid by ${payer.toBase58()}`
+    }
+    if (program.equals(TOKEN_PROGRAM_ID) && data.length === 1) {
+      if (data[0] === 17 && accounts.length === 1) return `Sync wrapped SOL account ${accounts[0].toBase58()}`
+      if (data[0] === 9 && accounts.length >= 3) return `Close token account ${accounts[0].toBase58()} and send its SOL to ${accounts[1].toBase58()}`
+    }
+    if (program.equals(MEMO_PROGRAM)) return 'Include a transaction memo'
+    if (program.equals(kaminoProgram)) {
+      const tag = data.subarray(0, 8).toString('hex')
+      const action = kaminoActions[tag]
+      if (action && data.length === 16) {
+        return describeKaminoAmount(action, data.readBigUInt64LE(8), accounts[action === 'repay' ? 4 : 5])[0] ?? null
+      }
+      return kaminoSetup.get(tag) ?? null
+    }
+    return null
   })
   const vaultLabel = vaultLabels[vault.vaultIndex] ?? `Vault ${vault.vaultIndex}`
-  return [hasEarningsMemo(vault) ? 'Move redeemed earnings to family spending' : null,
-    `${vaultLabel} · ${vault.creator.toBase58()}`, ...description].filter(Boolean).join('\n')
+  const usesLookups = vault.message.addressTableLookups.length > 0
+  const description = [hasEarningsMemo(vault) ? 'Move redeemed earnings to family spending' : null,
+    `${vaultLabel} · ${vault.creator.toBase58()}`,
+    usesLookups ? 'This proposal uses an address lookup table.' : null,
+    ...instructions.map((line, index) => line ?? `Instruction ${index + 1} on ${
+      vault.message.accountKeys[vault.message.instructions[index].programIdIndex]?.toBase58() ?? 'a lookup table program'}`),
+  ].filter(Boolean).join('\n')
+  return { description, complete: !usesLookups && instructions.length > 0 && instructions.every((line) => line !== null) }
 }
 
 function describeKaminoAmount(action: (typeof kaminoActions)[string], amount: bigint, mint: PublicKey | undefined) {
@@ -517,7 +584,7 @@ export async function proposeVaultAction(
 
 export async function executeVaultAction(
   payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint,
-  validateYieldShare: (amount: bigint) => Promise<void>,
+  validateYieldShare: (amount: bigint) => Promise<void>, reviewHash?: string,
 ): Promise<TransactionPlan> {
   const [proposalAddress] = squads.getProposalPda({ multisigPda, transactionIndex })
   const [transactionAddress] = squads.getTransactionPda({ multisigPda, index: transactionIndex })
@@ -528,6 +595,7 @@ export async function executeVaultAction(
   if (proposal.status.__kind !== 'Approved' || !transaction?.owner.equals(squads.PROGRAM_ID)) {
     throw new Error('The proposal has not been approved by the required administrators.')
   }
+  if (reviewHash !== undefined) verifyProposalHash(transaction, reviewHash)
   if (hasDiscriminator(transaction.data, squads.generated.configTransactionDiscriminator)) {
     const [config] = squads.accounts.ConfigTransaction.fromAccountInfo(transaction)
     const spendingLimits = config.actions.flatMap((action) => {
@@ -560,9 +628,24 @@ export async function executeVaultAction(
   return { payer, instructions: [instruction], lookupTables: lookupTableAccounts }
 }
 
-export async function approveProposal(payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint): Promise<TransactionPlan> {
+export async function approveProposal(payer: PublicKey, multisigPda: PublicKey, transactionIndex: bigint, reviewHash?: string): Promise<TransactionPlan> {
   requireAdministrator(await loadSquad(multisigPda), payer)
+  if (reviewHash !== undefined) {
+    const [address] = squads.getTransactionPda({ multisigPda, index: transactionIndex })
+    verifyProposalHash(await connection.getAccountInfo(address, 'confirmed'), reviewHash)
+  }
   return { payer, instructions: [squads.instructions.proposalApprove({ multisigPda, transactionIndex, member: payer })] }
+}
+
+function proposalHash(data: Buffer) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function verifyProposalHash(account: AccountInfo<Buffer> | null, reviewed: string) {
+  if (typeof reviewed !== 'string' || !/^[a-f0-9]{64}$/.test(reviewed) ||
+      !account?.owner.equals(squads.PROGRAM_ID) || proposalHash(account.data) !== reviewed) {
+    throw new Error('The reviewed proposal could not be verified. Refresh and review the proposal again.')
+  }
 }
 
 export async function declineProposal(

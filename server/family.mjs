@@ -126,6 +126,7 @@ async function prepareAction(action, trackedRequestId) {
   }
   let plan
   let proposalIndex
+  let reviewHash
   let withdrawalRate
   switch (action.kind) {
     case 'fund': {
@@ -199,7 +200,8 @@ async function prepareAction(action, trackedRequestId) {
       break
     }
     case 'approve': {
-      plan = await approveProposal(payer, multisig, units(action.index))
+      plan = await approveProposal(payer, multisig, units(action.index), action.reviewHash)
+      reviewHash = action.reviewHash
       break
     }
     case 'reject':
@@ -291,7 +293,8 @@ async function prepareAction(action, trackedRequestId) {
       break
     }
     case 'execute': {
-      plan = await executeVaultAction(payer, multisig, units(action.index), (amount) => validateYieldShare(multisig, amount))
+      plan = await executeVaultAction(payer, multisig, units(action.index), (amount) => validateYieldShare(multisig, amount), action.reviewHash)
+      reviewHash = action.reviewHash
       plan.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_100_000 }))
       break
     }
@@ -325,7 +328,7 @@ async function prepareAction(action, trackedRequestId) {
     default: throw new Error('Unknown Kinrill action.')
   }
   if (plan.deferredIndex) proposalIndex = String(plan.deferredIndex)
-  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, withdrawalRate, trackedRequestId }
+  return { ...await prepareTransaction(plan), family: multisig.toBase58(), action: action.kind, proposalIndex, withdrawalRate, trackedRequestId, reviewHash }
 }
 
 async function prepareAllowancePayment(action, payer, multisig) {

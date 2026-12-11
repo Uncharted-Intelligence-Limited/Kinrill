@@ -244,7 +244,9 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     joint.setClock(new Clock(0n, 0n, 0n, 0n, BigInt(now)))
     seedFamily(joint)
     stubChainView(caseTest, joint)
-    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) => accountInfo(joint, key)))
+    let unavailableTransaction
+    caseTest.mock.method(connection, 'getMultipleAccountsInfo', async (keys) => keys.map((key) =>
+      unavailableTransaction?.equals(key) ? null : accountInfo(joint, key)))
     const displayedProposals = []
     const proposalDiscriminator = getBase58Decoder().decode(Uint8Array.from(squads.generated.proposalDiscriminator))
     caseTest.mock.method(connection, 'getProgramAccounts', async (_program, config) =>
@@ -275,7 +277,24 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
     registerProposal(openPayment.plan, openPayment.transactionIndex)
     const verifiedPayment = (await readFamily(family)).proposals.find(({ index }) => index === String(openPayment.transactionIndex))
     assert.ok(verifiedPayment.description.includes(`Transfer 0.01 USDC to ${merchant.toBase58()}`))
+    assert.match(verifiedPayment.reviewHash, /^[0-9a-f]{64}$/)
+    await assert.rejects(approveProposal(other, family, openPayment.transactionIndex, 'f'.repeat(64)), /reviewed proposal could not be verified/)
     assert.equal(accountInfo(joint, merchantToken), null)
+
+    unavailableTransaction = squads.getTransactionPda({ multisigPda: family, index: openPayment.transactionIndex })[0]
+    const unavailable = (await readFamily(family)).proposals.find(({ index }) => index === String(openPayment.transactionIndex))
+    assert.equal(unavailable.description, 'Proposal details are unavailable.')
+    assert.equal(unavailable.reviewHash, undefined)
+    assert.equal(unavailable.address, verifiedPayment.address)
+    unavailableTransaction = undefined
+
+    const grant = await buildLimitChange({ payer: owner, multisigPda: family, member, destinations: [merchant], amount: 750_000n, period: 'Week' })
+    registerProposal(grant, grant.deferredIndex)
+    const coAdminReview = (await readFamily(family)).proposals.find(({ index }) => index === String(grant.deferredIndex))
+    assert.match(coAdminReview.reviewHash, /^[0-9a-f]{64}$/)
+    for (const detail of ['0.75 USDC · Every 7 days', member.toBase58(), merchant.toBase58()]) assert.ok(coAdminReview.description.includes(detail))
+    const reviewedVote = await approveProposal(other, family, openPayment.transactionIndex, verifiedPayment.reviewHash)
+    succeeds(simulate(joint, other, reviewedVote.instructions))
 
     const missingDestination = getUsdcAccount(other)
     const plainTransfer = createTransferCheckedInstruction(vaultToken, usdc, missingDestination, vault, 17n, USDC_DECIMALS)

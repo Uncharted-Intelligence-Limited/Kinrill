@@ -38,6 +38,7 @@ import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyAction
+import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.IncomingLink
@@ -111,6 +112,26 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(review = payment.copy(feePayerLamportChange = null)) }
         compose.onNodeWithText("Account rent and program fees may also apply.").assertIsDisplayed()
         compose.onNodeWithText("Sign with wallet").assertIsEnabled()
+    }
+
+    @Test
+    fun proposalApprovalUsesTheReviewedSnapshotAndRequiresCompleteDetails() {
+        val reviewHash = "a1".repeat(32)
+        val proposal = FamilyProposal("7", "Active", setOf("first-admin"),
+            "Set spending allowance from Spending vault\n0.75 USDC · Every 7 days", reviewHash = reviewHash)
+        state.value = state.value.copy(address = "second-admin", proposals = listOf(proposal), approvalThreshold = 2)
+        openScreen()
+        compose.onNodeWithText("0.75 USDC · Every 7 days", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Review approval").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(FamilyAction.Approve to mapOf("index" to "7", "reviewHash" to reviewHash), review)
+            state.value = state.value.copy(proposals = listOf(proposal.copy(reviewHash = null)))
+        }
+        compose.onNodeWithText("Review approval").assertDoesNotExist()
+        compose.onNodeWithText("Review rejection").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(proposals = listOf(proposal.copy(status = "Approved", reviewHash = null))) }
+        compose.onNodeWithText("Review execution").assertDoesNotExist()
+        compose.onNodeWithText("Review cancellation").performScrollTo().assertIsDisplayed()
     }
 
     @Test

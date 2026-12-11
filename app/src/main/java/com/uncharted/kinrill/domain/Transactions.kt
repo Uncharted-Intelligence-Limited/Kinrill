@@ -112,6 +112,8 @@ data class FamilyProposal(
     val approved: Set<String>,
     val description: String,
     val cancelled: Set<String> = emptySet(),
+    val address: String? = null,
+    val reviewHash: String? = null,
 )
 
 data class SavingsEarnings(
