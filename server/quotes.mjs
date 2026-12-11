@@ -27,7 +27,12 @@ function marketClient({ origin, fetcher = fetch, headers = {} }) {
       headers: { ...headers, Accept: 'application/json', 'User-Agent': 'Kinrill/0.1' },
       signal: AbortSignal.timeout(8_000),
     })
-    if (!result.ok) throw new Error(`${url.hostname} returned HTTP ${result.status}.`)
+    if (!result.ok) {
+      const error = await result.json().catch(() => null)
+      const code = error?.status?.error_code ?? error?.error_code
+      const details = Number.isInteger(code) ? ` (code ${code})` : ''
+      throw new Error(`${url.hostname} returned HTTP ${result.status}${details}.`)
+    }
     return result.json()
   }
 }

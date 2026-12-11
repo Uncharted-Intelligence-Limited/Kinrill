@@ -78,6 +78,13 @@ test('SOL history rejects a feed with a missing segment despite recent timestamp
   await assert.rejects(history, /incomplete SOL price history/)
 })
 
+test('CoinGecko errors include the numeric code without the upstream message', async () => {
+  const quotes = createQuoteService({ fetcher: async () => Response.json({
+    status: { error_code: 10010, error_message: 'Rejected credentials from the request' },
+  }, { status: 400 }) })
+  await assert.rejects(quotes, { message: 'api.coingecko.com returned HTTP 400 (code 10010).' })
+})
+
 test('reserve liquidity verifies exact USDC pairs and keeps each asset’s cache independent', async () => {
   const sol = 'So11111111111111111111111111111111111111112'
   const skr = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3'
