@@ -2,9 +2,11 @@ package com.uncharted.kinrill.ui
 
 import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -17,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
@@ -66,9 +69,18 @@ internal fun WalletDetails(state: WalletUiState, onCurrency: () -> Unit, onSwitc
                 if (funds == null) {
                     Text(if (state.walletFundsLoading) "Checking wallet balances…" else "Wallet balances unavailable.", color = muted)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Metric("SOL for fees", formatAmount(funds.solLamports, SolDecimals), Modifier.weight(1f))
-                        Metric("Circle test USDC", formatAmount(funds.usdc), Modifier.weight(1f))
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val gap = 8.dp
+                        val columnWidth = with(LocalDensity.current) {
+                            ((maxWidth.roundToPx() - gap.roundToPx()).coerceAtLeast(0) / 2).toDp()
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Metric("SOL for fees", formatAmount(funds.solLamports, SolDecimals), Modifier.widthIn(min = columnWidth))
+                            Metric("Circle test USDC", formatAmount(funds.usdc), Modifier.widthIn(min = columnWidth))
+                        }
                     }
                     if (funds.solLamports.signum() == 0) Text("Get test SOL before signing a transaction.", color = colors.error)
                     if (funds.usdcFrozen) Text("This USDC account is frozen.", color = colors.error)

@@ -48,13 +48,14 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1116,7 +1117,7 @@ private fun FamilyScaffold(
         val longestPageLabel = with(density) {
             pages.maxOf { measurer.measure(it.label, type.labelMedium, softWrap = false).size.width }.toDp()
         }
-        val useNavigationRail = maxWidth >= 840.dp && maxHeight >= 480.dp
+        val useNavigationRail = maxWidth >= 600.dp && maxHeight >= 480.dp
         val railWidth = if (useNavigationRail) maxOf(80.dp, longestPageLabel + 24.dp) else 0.dp
         // Full header insets, icon, gaps and tonal button padding.
         val compactHeader = headerTextWidth + (36 + 44 + 20 + 48).dp > maxWidth - railWidth
@@ -1189,7 +1190,10 @@ private fun FamilyScaffold(
         if (useNavigationSheet && showNavigation) {
             ModalBottomSheet(
                 onDismissRequest = { showNavigation = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetState = rememberBottomSheetState(
+                    initialValue = SheetValue.Hidden,
+                    enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+                ),
             ) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {

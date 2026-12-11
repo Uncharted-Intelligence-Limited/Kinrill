@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.then
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -118,6 +119,17 @@ class FamilyVaultScreenTest {
     }
 
     @Test
+    fun mediumTabletKeepsNavigationBesideTheContent() {
+        openScreen(DeviceConfigurationOverride.ForcedSize(DpSize(700.dp, 500.dp)))
+
+        val activity = compose.onNode(hasText("Activity") and hasClickAction()).assertIsDisplayed()
+        val appTitle = compose.onNodeWithText("Kinrill").assertIsDisplayed()
+        assertTrue(activity.getUnclippedBoundsInRoot().right < appTitle.getUnclippedBoundsInRoot().left)
+        activity.performClick().assertIsSelected()
+        compose.onNodeWithText("Receipts on Solana Devnet").assertIsDisplayed()
+    }
+
+    @Test
     fun transactionReviewShowsTheSimulatedWalletChangeSeparatelyFromTheNetworkFee() {
         val payment = TransactionReview(FamilyAction.Pay, "member", "family", "", 5_000.toBigInteger(),
             "Pay 1.00 USDC", 0, null, 1, feePayerLamportChange = (-2_044_280).toBigInteger())
@@ -134,6 +146,23 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(review = payment.copy(feePayerLamportChange = null)) }
         compose.onNodeWithText("Account rent and program fees may also apply.").assertIsDisplayed()
         compose.onNodeWithText("Sign with wallet").assertIsEnabled()
+    }
+
+    @Test
+    fun longPaymentReviewKeepsTheFeePayerAndBothActionsReachable() {
+        val member = "4yDrrpMKLd6FGErY3k4TB5m3JAk5FCBGJ3kptm4TAmnj"
+        val family = "82jJLZirPEqVoJBxC2iJmSQHaYmKjDws62afukYLd9Ez"
+        val recipient = "ETs955ed5AFCsBRmbQ8dKdTE9csdmBJkuJYxpqyc3rdh"
+        val payment = TransactionReview(FamilyAction.Pay, member, family, "", 5_000.toBigInteger(),
+            "Pay from allowance\nAmount: 2.50 USDC\nRecipient: $recipient", 0, null, 1)
+        state.value = WalletUiState(address = member, family = family, review = payment)
+        openScreen()
+
+        compose.onNodeWithText("Recipient: $recipient", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fee payer $member").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Network fee 0.000005 SOL").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Cancel").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Sign with wallet").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
@@ -1190,9 +1219,10 @@ class FamilyVaultScreenTest {
         openScreen()
         compose.onNodeWithText("Get test funds").performClick()
         compose.onNodeWithText(first).assertIsDisplayed()
-        compose.onNodeWithText("SOL for fees").assertExists()
+        val solLabel = compose.onNodeWithText("SOL for fees").assertExists()
         compose.onNodeWithText("0.00").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Circle test USDC").assertExists()
+        val usdcLabel = compose.onNodeWithText("Circle test USDC").assertExists()
+        assertEquals(solLabel.getUnclippedBoundsInRoot().top, usdcLabel.getUnclippedBoundsInRoot().top)
         compose.onNodeWithText("10.00").assertExists()
         compose.onNodeWithText("SOL faucet").assertExists()
         compose.onNodeWithText("USDC faucet").assertExists()
@@ -1209,6 +1239,21 @@ class FamilyVaultScreenTest {
             walletFundsLoading = false) }
         compose.onNodeWithText("0.05").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("0.00").assertExists()
+    }
+
+    @Test
+    fun narrowWalletAtLargeFontKeepsEachAmountOnOneLineWhenItFitsAlone() {
+        state.value = WalletUiState(address = "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr",
+            walletFunds = WalletFunds(12_345_670_000.toBigInteger(), 1_234_560_000.toBigInteger()))
+        openScreen(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 700.dp)) then DeviceConfigurationOverride.FontScale(2f))
+        compose.onNodeWithText("Wallet").performClick()
+
+        for (amount in listOf("12.34567", "1,234.56")) {
+            val layout = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(amount).performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layout)) }
+            assertEquals(amount, 1, layout.single().lineCount)
+        }
     }
 
     private fun openScreen(configuration: DeviceConfigurationOverride? = null) {
