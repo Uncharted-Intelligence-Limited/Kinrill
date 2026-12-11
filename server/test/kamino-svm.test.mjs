@@ -11,9 +11,10 @@ import * as squads from '@sqds/multisig'
 import { USDC_MINT } from '../chain/types.ts'
 import { startDevnetSimulation } from './support/devnet-svm.mjs'
 
+const klendProgram = 'KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD'
 const programs = [
   { programId: squads.PROGRAM_ID.toBase58(), path: process.env.KINRILL_SQUADS_PROGRAM },
-  { programId: 'KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD', path: process.env.KINRILL_KAMINO_PROGRAM },
+  { programId: klendProgram, path: process.env.KINRILL_KAMINO_PROGRAM },
   { programId: 'FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr', path: process.env.KINRILL_FARMS_PROGRAM },
 ]
 const owner = new PublicKey(new Uint8Array(32).fill(1))
@@ -87,7 +88,9 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     `${programId} SHA-256 ${createHash('sha256').update(await readFile(path)).digest('hex')}`,
   ))
   for (const digest of digests) t.diagnostic(digest)
-  const sim = await startDevnetSimulation(t, { programs, sourceUrl: process.env.KINRILL_DEVNET_RPC || 'https://api.devnet.solana.com' })
+  const sim = await startDevnetSimulation(t, {
+    programs, sourceUrl: process.env.KINRILL_DEVNET_RPC || 'https://api.devnet.solana.com', blockedProgramScans: [klendProgram],
+  })
   const previousRpc = process.env.SOLANA_RPC_URL
   process.env.SOLANA_RPC_URL = sim.url
   t.after(() => {

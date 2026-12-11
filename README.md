@@ -60,7 +60,7 @@ npm ci --prefix server
 npx --yes wrangler@4.170.0 deploy --config server/wrangler.jsonc
 ```
 
-Set `SOLANA_RPC_URL` to a Devnet endpoint that accepts traffic from Cloudflare and supports simulations and account history. Configure it and `COINGECKO_API_KEY` as Worker secrets. The CoinGecko plan defaults to `demo`. Set `COINGECKO_PLAN=pro` for a key served by the Pro API. Click **Deploy** after saving dashboard changes. The public Solana endpoint can block Cloudflare traffic, and unauthenticated market requests can exhaust a shared IP quota.
+Set `SOLANA_RPC_URL` to a Devnet endpoint that accepts traffic from Cloudflare. Squads allowances and proposals require `getProgramAccounts`, Activity requires `getSignaturesForAddress` and `getTransaction`, and transaction review requires `simulateTransaction`. Configure it and `COINGECKO_API_KEY` as Worker secrets. The CoinGecko plan defaults to `demo`. Set `COINGECKO_PLAN=pro` for a key served by the Pro API. Click **Deploy** after saving dashboard changes. The public Solana endpoint can block Cloudflare traffic, and unauthenticated market requests can exhaust a shared IP quota.
 
 ### Docker and HTTPS
 

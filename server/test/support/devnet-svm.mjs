@@ -9,7 +9,7 @@ const devnetGenesis = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG'
 const decoder = getTransactionDecoder()
 const base58 = getBase58Encoder()
 
-export async function startDevnetSimulation(t, { programs, sourceUrl }) {
+export async function startDevnetSimulation(t, { programs, sourceUrl, blockedProgramScans = [] }) {
   const { Clock, LiteSVM, FailedTransactionMetadata } = await import('litesvm')
   const runtime = new LiteSVM().withSigverify(false)
   for (const { programId, path } of programs) runtime.addProgramFromFile(address(programId), path)
@@ -104,6 +104,7 @@ export async function startDevnetSimulation(t, { programs, sourceUrl }) {
       }
       case 'getProgramAccounts': {
         const [program, options = {}] = params
+        if (blockedProgramScans.includes(program)) throw new Error('Program scans are disabled for this program.')
         const cacheKey = JSON.stringify([program, options.filters ?? []])
         if (!programLists.has(cacheKey)) {
           programLists.set(cacheKey, publicRead('getProgramAccounts', [program, {

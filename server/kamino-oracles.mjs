@@ -42,24 +42,18 @@ export function validatePythPrice(update, token, chainTime) {
 }
 
 /** KLend SDK 14.0.1 mixes exponent-scaled Pyth spot prices with raw confidence values. */
-export async function loadUsableOraclePrices(rpc, reserves, chainTime) {
-  const pythReserves = reserves.filter(({ state }) => isPythOnly(state.config.tokenInfo))
-  const addresses = pythReserves.map(({ state }) => state.config.tokenInfo.pythConfiguration.price)
-  const accounts = addresses.length
-    ? (await rpc.getMultipleAccounts(addresses, { commitment: 'confirmed', encoding: 'base64' }).send()).value
-    : []
-  const updates = new Map(pythReserves.map((reserve, index) => [reserve, accounts[index]]))
+export function applyUsableOraclePrices(oracleAccounts, reserves, chainTime) {
   return reserves.map((reserve) => {
     const token = reserve.state.config.tokenInfo
-    if (!updates.has(reserve)) {
+    if (!isPythOnly(token)) {
       const { price, timestamp } = reserve.tokenOraclePrice
       return token.blockPriceUsage === 0 && timestamp > 0n &&
         BigInt(chainTime) - timestamp <= BigInt(token.maxAgePriceSeconds.toString()) &&
         reserve.hasValidOraclePrice() ? price : null
     }
-    const account = updates.get(reserve)
+    const account = oracleAccounts.get(token.pythConfiguration.price)
     let update = null
-    if (account?.owner === pythReceiver && !account.executable) {
+    if (account?.programAddress === pythReceiver && !account.executable) {
       try {
         update = pythAccounts.priceUpdateV2.decode(Buffer.from(account.data[0], 'base64'))
       } catch {

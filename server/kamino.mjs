@@ -1,15 +1,18 @@
 import kamino from '@kamino-finance/klend-sdk'
-import { address, createNoopSigner, createSolanaRpc, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit'
-import { loadUsableOraclePrices } from './kamino-oracles.mjs'
+import { address, createNoopSigner, createSolanaRpc, fetchEncodedAccounts, getAddressEncoder, getProgramDerivedAddress } from '@solana/kit'
+import { applyUsableOraclePrices } from './kamino-oracles.mjs'
 import { loadSavingsEarnings } from './chain/savings.ts'
 
-const { KaminoAction, KaminoMarket, VanillaObligation, getCurrentLedgerInstant, PROGRAM_ID } = kamino
+const { KaminoAction, KaminoMarket, KaminoObligation, LendingMarket, Reserve, VanillaObligation, getAllOracleAccounts,
+  getSingleReserve, PROGRAM_ID } = kamino
 const SQUADS = address('SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf')
 const SOL = address('So11111111111111111111111111111111111111112')
 const USDC = address('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU')
 const MARKET = address(process.env.KAMINO_MARKET || '9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr')
 const SOL_RESERVE = address(process.env.KAMINO_SOL_RESERVE || '5jKCbPgqtJXbWfwi5zERhSmK16jrGuXdkicYekk1maVF')
 const USDC_RESERVE = address(process.env.KAMINO_USDC_RESERVE || '6DndsViDZXLSsQoq9JxCFijdr91Q3uAXoRsHRqjvxFE6')
+const CLOCK_SYSVAR = address('SysvarC1ock11111111111111111111111111111111')
+const SYSVAR_OWNER = address('Sysvar1111111111111111111111111111111111111')
 const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com')
 const obligationType = new VanillaObligation(PROGRAM_ID)
 const textEncoder = new TextEncoder()
@@ -35,16 +38,32 @@ async function vault(family, name) {
 }
 
 async function loadMarket() {
-  const [market, instant] = await Promise.all([
-    KaminoMarket.load(rpc, MARKET, 400, PROGRAM_ID, true),
-    getCurrentLedgerInstant(rpc, 'confirmed'),
-  ])
-  const usdc = market?.getReserveByAddress(USDC_RESERVE)
-  const sol = market?.getReserveByAddress(SOL_RESERVE)
-  if (!market || usdc?.getLiquidityMint() !== USDC || sol?.getLiquidityMint() !== SOL) {
+  // Read the configured reserves and the protocol clock from the same confirmed snapshot.
+  const [marketAccount, usdcAccount, solAccount, clockAccount] = await fetchEncodedAccounts(
+    rpc, [MARKET, USDC_RESERVE, SOL_RESERVE, CLOCK_SYSVAR], { commitment: 'confirmed' },
+  )
+  if (![marketAccount, usdcAccount, solAccount].every((account) => account.exists && account.programAddress === PROGRAM_ID) ||
+      !clockAccount.exists || clockAccount.programAddress !== SYSVAR_OWNER || clockAccount.data.length !== 40) {
     throw new Error('The configured Kamino Devnet market is unavailable.')
   }
-  const [usdcPrice, solPrice] = await loadUsableOraclePrices(rpc, [usdc, sol], instant.blockTime)
+  const clock = Buffer.from(clockAccount.data)
+  const instant = { slot: clock.readBigUInt64LE(0), blockTime: clock.readBigInt64LE(32) }
+  const state = LendingMarket.decode(Buffer.from(marketAccount.data))
+  const usdcState = Reserve.decode(Buffer.from(usdcAccount.data))
+  const solState = Reserve.decode(Buffer.from(solAccount.data))
+  if (usdcState.lendingMarket !== MARKET || usdcState.liquidity.mintPubkey !== USDC ||
+      solState.lendingMarket !== MARKET || solState.liquidity.mintPubkey !== SOL) {
+    throw new Error('The configured Kamino Devnet market is unavailable.')
+  }
+  const slotDurationMs = 400
+  const oracleAccounts = await getAllOracleAccounts(rpc, [usdcState, solState])
+  const [usdc, sol] = await Promise.all([
+    getSingleReserve(USDC_RESERVE, rpc, slotDurationMs, usdcState, oracleAccounts, state.reserveRewardsMaxAprBps, PROGRAM_ID),
+    getSingleReserve(SOL_RESERVE, rpc, slotDurationMs, solState, oracleAccounts, state.reserveRewardsMaxAprBps, PROGRAM_ID),
+  ])
+  const market = KaminoMarket.loadWithReserves(rpc, state, new Map([[USDC_RESERVE, usdc], [SOL_RESERVE, sol]]),
+    MARKET, slotDurationMs, PROGRAM_ID)
+  const [usdcPrice, solPrice] = applyUsableOraclePrices(oracleAccounts, [usdc, sol], instant.blockTime)
   const oraclePrices = usdcPrice !== null && solPrice !== null
     ? { SOL: solPrice.toNumber(), USDC: usdcPrice.toNumber() }
     : null
@@ -63,9 +82,8 @@ export async function getKaminoPositions(family) {
   const [{ market, instant, usdc, sol, oraclePrices }, savingsVault, creditVault] = await Promise.all([
     loadMarket(), vault(family, 'savings'), vault(family, 'credit'),
   ])
-  const [savings, credit] = await Promise.all([
-    market.getObligationByWallet(savingsVault, obligationType), market.getObligationByWallet(creditVault, obligationType),
-  ])
+  const obligationAddresses = await Promise.all([savingsVault, creditVault].map((owner) => obligationType.toPda(MARKET, owner)))
+  const [savings, credit] = await KaminoObligation.loadAll(market, obligationAddresses, instant)
   const stats = credit?.refreshedStats
   return {
     market: MARKET,
@@ -94,7 +112,7 @@ export async function buildKaminoAction(family, operation, rawAmount) {
   const [name, reserveAddress, method] = operationDetails[operation]
   const [{ market, instant, oraclePrices }, vaultAddress] = await Promise.all([loadMarket(), vault(family, name)])
   if (operation === 'borrow' && !oraclePrices) throw new Error('Kamino’s configured oracle prices are unavailable. Refresh the credit tab.')
-  const existing = await market.getObligationByWallet(vaultAddress, obligationType)
+  const existing = await KaminoObligation.load(market, await obligationType.toPda(MARKET, vaultAddress), instant)
   if (!existing && !['supply', 'collateralize'].includes(operation)) throw new Error('This vault has no Kamino position.')
   const payload = await KaminoAction[method]({
     kaminoMarket: market, amount: amount.toString(), reserveAddress, owner: createNoopSigner(vaultAddress),
