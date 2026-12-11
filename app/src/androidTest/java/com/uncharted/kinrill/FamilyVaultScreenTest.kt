@@ -86,6 +86,7 @@ class FamilyVaultScreenTest {
     private var budgetRequest: Pair<String, Long>? = null
     private var earningsSplitRequest: Pair<Int?, Long>? = null
     private var nextRequestPhase = PaymentRequestPhase.Waiting
+    private var withdrawnRequest: String? = null
     private var sharedRequest: String? = null
     private var inboxActions = 0
 
@@ -250,9 +251,30 @@ class FamilyVaultScreenTest {
         compose.onNodeWithText("Approved · awaiting payment").assertIsDisplayed()
         compose.onNodeWithText("Payment confirmed on Devnet").assertDoesNotExist()
         compose.onNodeWithText("Share original request").assertDoesNotExist()
+        compose.onNodeWithText("Withdraw request").assertDoesNotExist()
         compose.runOnIdle { nextRequestPhase = PaymentRequestPhase.Paid }
         compose.onNodeWithText("Refresh status").performClick()
         compose.onNodeWithText("Payment confirmed on Devnet").assertIsDisplayed()
+    }
+
+    @Test
+    fun memberConfirmsWithdrawalAndSeesTheRequestClosed() {
+        val request = SentPaymentRequest("request", PaymentApproval("family", "member",
+            "9VaMhQPqEjQSByvZfjYFP6iiJLZFKzXTE5MNK9bDg1dr", 12_500_000.toBigInteger(), sharedWithAdmins = true))
+        state.value = WalletUiState(address = "member", family = "family", sentPaymentRequests = listOf(request))
+        openScreen()
+        compose.onNodeWithText("Sent requests · 1").performScrollTo().performClick()
+        compose.onNodeWithText("12.50 USDC").performScrollTo().performClick()
+        compose.onNodeWithText("Withdraw request").performScrollTo().performClick()
+        compose.onNodeWithText("Withdraw payment request?").assertIsDisplayed()
+        compose.onNodeWithText("Keep request").performClick()
+        compose.runOnIdle { assertEquals(null, withdrawnRequest) }
+        compose.onNodeWithText("Withdraw request").performScrollTo().performClick()
+        compose.onNodeWithText("Sign withdrawal").performClick()
+        compose.runOnIdle { assertEquals(request.id, withdrawnRequest) }
+        compose.onNodeWithText("Request withdrawn").assertIsDisplayed()
+        compose.onNodeWithText("Share original request").assertDoesNotExist()
+        compose.onNodeWithText("Retry inbox delivery").assertDoesNotExist()
     }
 
     @Test
@@ -1193,6 +1215,13 @@ class FamilyVaultScreenTest {
                         state.value = state.value.copy(sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(nextRequestPhase, null)))
                     },
                     onShareSentPayment = { sharedRequest = it },
+                    onWithdrawSentPayment = { id ->
+                        withdrawnRequest = id
+                        state.value = state.value.copy(
+                            sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(PaymentRequestPhase.Withdrawn, null)),
+                            sentPaymentRequests = state.value.sentPaymentRequests.map { if (it.id == id) it.copy(withdrawn = true) else it },
+                        )
+                    },
                     onOpenPaymentInbox = { inboxActions++ },
                     onDismissApprovals = {}, onAlerts = {}, onReferenceCurrency = { state.value = state.value.copy(referenceCurrency = it) },
                     onAlertOpened = { state.value = state.value.copy(alertPage = null) },

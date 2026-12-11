@@ -889,7 +889,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
     }
 
     fun retryPaymentDelivery(id: String) {
-        val entry = _uiState.value.sentPaymentRequests.firstOrNull { it.id == id && it.approval.sharedWithAdmins && !it.inboxDelivered } ?: return
+        val entry = _uiState.value.sentPaymentRequests.firstOrNull {
+            it.id == id && it.approval.sharedWithAdmins && !it.inboxDelivered && !it.withdrawn
+        } ?: return
         viewModelScope.launch {
             perform {
                 deliverPaymentRequest(entry)
@@ -979,6 +981,10 @@ class MainViewModel(application: Application, private val savedState: SavedState
         val state = _uiState.value
         val entry = state.sentPaymentRequests.firstOrNull { it.id == id } ?: return
         sentPaymentLookup?.cancel()
+        if (entry.withdrawn) {
+            _uiState.update { it.copy(sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(PaymentRequestPhase.Withdrawn, null))) }
+            return
+        }
         _uiState.update { it.copy(sentPaymentCheck = SentPaymentCheck(id)) }
         sentPaymentLookup = viewModelScope.launch {
             val status = try {
@@ -988,17 +994,52 @@ class MainViewModel(application: Application, private val savedState: SavedState
             } catch (_: Exception) {
                 PaymentRequestStatus(PaymentRequestPhase.Unavailable, null)
             }
+            if (status.phase == PaymentRequestPhase.Withdrawn) sentPayments.save(entry.copy(withdrawn = true))
             _uiState.update {
                 if (it.address == state.address && it.family == state.family && it.sentPaymentCheck?.id == id) {
-                    it.copy(sentPaymentCheck = SentPaymentCheck(id, status))
+                    it.copy(sentPaymentCheck = SentPaymentCheck(id, status), sentPaymentRequests =
+                        if (status.phase == PaymentRequestPhase.Withdrawn) sentPayments.list(entry.approval.requester, entry.approval.family)
+                        else it.sentPaymentRequests)
                 } else it
+            }
+        }
+    }
+
+    fun withdrawSentPayment(host: ComponentActivity, id: String) {
+        val state = _uiState.value
+        val entry = state.sentPaymentRequests.firstOrNull { it.id == id && !it.withdrawn } ?: return
+        val request = entry.approval
+        if (state.address != request.requester || state.family != request.family || state.isLoading) return
+        host.lifecycleScope.launch {
+            perform(onFailure = { error ->
+                _uiState.update {
+                    val check = it.sentPaymentCheck
+                    if (it.address == request.requester && it.family == request.family && check?.id == id) {
+                        it.copy(sentPaymentCheck = check.copy(withdrawalError = error.message ?: "Could not withdraw this request."))
+                    } else it
+                }
+            }) {
+                sentPaymentLookup?.cancel()
+                _uiState.update {
+                    if (it.sentPaymentCheck?.id == id) it.copy(sentPaymentCheck = it.sentPaymentCheck.copy(withdrawalError = null)) else it
+                }
+                val message = request.withdrawalMessage()
+                val signed = seekerConnect.signMessages(host, listOf(request.requester), listOf(message)).single()
+                api.withdrawApproval(request, Base58.encodeToString(walletMessageSignature(message, signed)))
+                sentPayments.save(entry.copy(withdrawn = true))
+                _uiState.update {
+                    if (it.address != request.requester || it.family != request.family) it
+                    else it.copy(sentPaymentRequests = sentPayments.list(request.requester, request.family),
+                        sentPaymentCheck = SentPaymentCheck(id, PaymentRequestStatus(PaymentRequestPhase.Withdrawn, null)),
+                        message = "Payment request withdrawn.")
+                }
             }
         }
     }
 
     fun shareSentPayment(id: String) {
         val state = _uiState.value
-        val entry = state.sentPaymentRequests.firstOrNull { it.id == id } ?: return
+        val entry = state.sentPaymentRequests.firstOrNull { it.id == id && !it.withdrawn } ?: return
         if (entry.approval.expires <= System.currentTimeMillis() / 1000) {
             notice("This payment request has expired.")
             return

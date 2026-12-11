@@ -187,6 +187,14 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
 
     internal suspend fun publishApproval(approval: PaymentApproval): String = request("/api/approval/publish", approval.toJson()).getString("id")
 
+    internal suspend fun withdrawApproval(approval: PaymentApproval, signature: String) {
+        val payload = JSONObject().put("approval", approval.toJson()).put("signature", signature)
+        val response = request("/api/approval/withdraw", payload)
+        require(response.getString("id") == approval.id() && response.getString("status") == PaymentRequestPhase.Withdrawn.code) {
+            "The API did not confirm the withdrawal of this request."
+        }
+    }
+
     internal suspend fun paymentInbox(access: InboxAccess): List<ReceivedPaymentRequest> {
         require(!access.notificationsOnly)
         val response = request("/api/approval/inbox", access.toJson())

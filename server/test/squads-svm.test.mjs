@@ -16,7 +16,7 @@ import {
 import { connection } from '../chain/transactions.ts'
 import { USDC_DECIMALS, USDC_MINT } from '../chain/types.ts'
 import { prepareFamilyAction } from '../family.mjs'
-import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox, readApprovalNotifications } from '../approval.mjs'
+import { approvalStatus, findPaymentReceipt, publishApproval, readApprovalInbox, readApprovalNotifications, withdrawApproval } from '../approval.mjs'
 import { describeActivity } from '../chain/activity.ts'
 
 const programPath = process.env.KINRILL_SQUADS_PROGRAM
@@ -529,6 +529,13 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
         const message = [label, 'solana:devnet', ...Object.values(access), scope].join('\n')
         return { ...access, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), key)) }
       }
+      function withdrawal(approval) {
+        const id = createHash('sha256').update(['FamilyVault payment approval v1', 'solana:devnet', approval.family,
+          approval.requester, approval.recipient, approval.amount, approval.expires, approval.nonce].join('\n')).digest('hex')
+        const message = ['Kinrill withdraw payment request v1', 'solana:devnet', approval.family, approval.requester,
+          approval.recipient, approval.amount, id].join('\n')
+        return { approval, signature: getBase58Decoder().decode(sign(null, Buffer.from(message), privateKey)) }
+      }
       const payment = { kind: 'directPay', wallet: owner.toBase58(), family: request.family, recipient: request.recipient, amount: request.amount }
       const first = signedRequest('Kinrill payment approval v4')
       const second = signedRequest()
@@ -552,10 +559,19 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       await assert.rejects(readApprovalInbox(signedInbox(inboxAdmin, inboxKeys.privateKey, Math.floor(Date.now() / 1000) + 300, true)),
         /signature could not be verified/)
       assert.deepEqual(await approvalStatus(first), { status: 'waiting' })
+      const withdrawn = signedRequest('Kinrill payment approval v4')
+      const withdrawnId = (await publishApproval(withdrawn)).id
+      assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds.sort(), [published.id, withdrawnId].sort())
+      assert.deepEqual(await withdrawApproval(withdrawal(withdrawn)), { id: withdrawnId, status: 'withdrawn' })
+      assert.deepEqual((await readApprovalNotifications(alertAccess)).requestIds, [published.id])
+      await assert.rejects(publishApproval(withdrawn), /member withdrew/)
+      await assert.rejects(prepareFamilyAction({ ...payment, approval: withdrawn }), /member withdrew/)
       const proposed = await prepareFamilyAction({ ...payment, approval: first, trackApproval: true })
       const competing = await prepareFamilyAction({ ...payment, approval: second, trackApproval: true })
       const older = await prepareFamilyAction({ ...payment, approval: legacy })
       await prepareFamilyAction({ ...payment, approval: unproven, trackApproval: true })
+      const withdrawAfterExpiry = signedRequest()
+      const withdrawable = await prepareFamilyAction({ ...payment, approval: withdrawAfterExpiry, trackApproval: true })
       assert.deepEqual(findPaymentReceipt(proposed.trackedRequestId, request.family), {
         requester: request.requester, recipient: request.recipient, amount: request.amount, proposalIndex: proposed.proposalIndex,
       })
@@ -568,9 +584,12 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const takeover = { ...payment, wallet: other.toBase58(), approval: first }
       finalizedHeight = 100
       await assert.rejects(prepareFamilyAction(takeover), /already prepared/)
+      await assert.rejects(withdrawApproval(withdrawal(withdrawAfterExpiry)), /after that transaction expires/)
       finalizedHeight = 101
       blockhashValidityHeight = 200
       runtime.expireBlockhash()
+      assert.deepEqual(await withdrawApproval(withdrawal(withdrawAfterExpiry)), { id: withdrawable.trackedRequestId, status: 'withdrawn' })
+      assert.equal(findPaymentReceipt(withdrawable.trackedRequestId, request.family), null)
       const handedOff = await prepareFamilyAction(takeover)
       assert.equal(handedOff.feePayer, other.toBase58())
       assert.equal(handedOff.proposalIndex, proposed.proposalIndex)
@@ -593,6 +612,8 @@ test('deployed Squads V4 enforces family allowance rules in unsigned local simul
       const renewedCompeting = await prepareFamilyAction({ ...payment, approval: second })
       assert.equal(renewedCompeting.proposalIndex, String(index + 1n))
       assert.equal(renewedCompeting.trackedRequestId, competing.trackedRequestId)
+      finalizedHeight = 201
+      await assert.rejects(withdrawApproval(withdrawal(first)), /Could not rule out an earlier payment proposal/)
       const vote = await approveProposal(owner, family, index)
       persistFixtureState(runtime, succeeds(simulate(runtime, owner, vote.instructions)), proposalAddress)
       assert.deepEqual(await approvalStatus(first), { status: 'approved', proposal: proposalAddress.toBase58() })

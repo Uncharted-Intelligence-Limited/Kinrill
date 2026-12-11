@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { PublicKey } from '@solana/web3.js'
-import { loadSquad, readLimits, readRequestedPayment, requireAdministrator } from './chain/squads.ts'
+import { loadSquad, readLimits, readRequestedPayment, requireAdministrator, requireUnsubmittedPaymentReservation } from './chain/squads.ts'
+import { connection } from './chain/transactions.ts'
 import { storage } from './storage.mjs'
 import { verifyWalletSignature } from './wallet-signatures.mjs'
 
@@ -9,7 +10,8 @@ export function initializeApprovalStorage() {
 }
 
 const resultRetention = 30 * 86_400
-const terminalStatuses = new Set(['paid', 'rejected', 'cancelled', 'stale'])
+const terminalStatuses = new Set(['paid', 'rejected', 'cancelled', 'stale', 'withdrawn'])
+const withdrawn = "json_extract(transaction_json, '$.outcome.status') = 'withdrawn'"
 
 function verifySignedApproval(payload) {
   const fields = ['family', 'requester', 'recipient', 'amount', 'expires', 'nonce', 'signature']
@@ -48,9 +50,20 @@ function verifySignedApproval(payload) {
 export async function verifyApproval(payload) {
   const request = verifySignedApproval(payload)
   requireUnexpired(request)
+  await requireActiveRequester(request)
+  requireNotWithdrawn(storage(), request.id)
+  return request
+}
+
+async function requireActiveRequester(request) {
   const limits = await readLimits(new PublicKey(request.family))
   if (!limits.some((limit) => limit.member === request.requester)) throw new Error('The sender no longer has an active family allowance.')
-  return request
+}
+
+function requireNotWithdrawn(db, id) {
+  if (db.prepare(`SELECT 1 FROM approval WHERE id = ? AND ${withdrawn}`).get(id)) {
+    throw new Error('The member withdrew this payment request.')
+  }
 }
 
 export async function publishApproval(payload) {
@@ -62,9 +75,56 @@ export async function publishApproval(payload) {
     receiptAttribution: true, sharedWithAdmins: true, ...(request.creditRequested ? { creditRequested: true } : {}) }
   const db = storage()
   db.prepare('DELETE FROM approval_inbox WHERE expires <= ?').run(Math.floor(Date.now() / 1000))
-  db.prepare('INSERT OR IGNORE INTO approval_inbox (id, family, requester, expires, signed_json) VALUES (?, ?, ?, ?, ?)')
-    .run(request.id, family, requester, expires, JSON.stringify(signed))
+  db.prepare(`INSERT OR IGNORE INTO approval_inbox (id, family, requester, expires, signed_json)
+    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM approval WHERE id = ? AND ${withdrawn})`)
+    .run(request.id, family, requester, expires, JSON.stringify(signed), request.id)
+  requireNotWithdrawn(db, request.id)
   return { id: request.id }
+}
+
+export async function withdrawApproval(payload) {
+  const request = verifySignedApproval(payload?.approval)
+  const { family, requester, recipient, amount, id } = request
+  const { signature } = payload
+  const message = ['Kinrill withdraw payment request v1', 'solana:devnet', family, requester, recipient, amount, id].join('\n')
+  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature) ||
+      !verifyWalletSignature(new PublicKey(requester), [message], signature)) {
+    throw new Error('Sign the withdrawal with the wallet that sent this request.')
+  }
+
+  const db = storage()
+  removeOldApprovalRecords(db)
+  const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
+  const insert = db.prepare('INSERT OR IGNORE INTO approval (id, expires, transaction_json) VALUES (?, ?, ?)')
+  const replace = db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
+  const outcome = { status: 'withdrawn' }
+  const record = JSON.stringify({ family, trackedRequestId: id, outcome })
+  const result = { id, ...outcome }
+
+  if (!select.get(id) && !db.prepare('SELECT 1 FROM approval_inbox WHERE id = ?').get(id)) {
+    requireUnexpired(request)
+    await requireActiveRequester(request)
+  }
+  // A withdrawal and a proposed payment compete for the same reservation row.
+  for (;;) {
+    const prior = select.get(id)
+    const previous = prior && JSON.parse(prior.transaction_json)
+    if (previous?.outcome?.status === 'withdrawn') return result
+    requireUnexpired(request)
+    if (!previous) {
+      if (insert.run(id, request.expires, record).changes) return result
+      continue
+    }
+    if (terminalStatuses.has(previous.outcome?.status)) throw new Error('This request already has a recorded proposal outcome.')
+    const finalized = await connection.getEpochInfo('finalized')
+    if (finalized.blockHeight <= previous.lastValidBlockHeight) {
+      throw new Error('An administrator prepared a payment. Try withdrawing after that transaction expires.')
+    }
+    const marker = previous.trackedRequestId === id ? id : undefined
+    await requireUnsubmittedPaymentReservation(new PublicKey(family), BigInt(previous.proposalIndex), marker, finalized.absoluteSlot)
+    requireUnexpired(request)
+    if (replace.run(record, id, prior.transaction_json).changes) return result
+  }
 }
 
 export class ApprovalAccessDenied extends Error {}
@@ -155,7 +215,7 @@ export async function reservePayment(approval, { wallet, build, finalizedLifetim
   const select = db.prepare('SELECT transaction_json FROM approval WHERE id = ?')
   const insert = db.prepare('INSERT OR IGNORE INTO approval (id, expires, transaction_json) VALUES (?, ?, ?)')
   const replace = db.prepare('UPDATE approval SET transaction_json = ? WHERE id = ? AND transaction_json = ?')
-  db.prepare('DELETE FROM approval WHERE expires <= ?').run(Math.floor(Date.now() / 1000) - resultRetention)
+  removeOldApprovalRecords(db)
   const withReceipt = (transaction, previous) => {
     if (transaction.trackedRequestId !== approval.id) return transaction
     const paymentReceipt = approval.receiptAttribution
@@ -172,9 +232,15 @@ export async function reservePayment(approval, { wallet, build, finalizedLifetim
   while (prior) {
     requireUnexpired(approval)
     const previous = JSON.parse(prior.transaction_json)
+    if (previous.outcome?.status === 'withdrawn') throw new Error('The member withdrew this payment request.')
     if (terminalStatuses.has(previous.outcome?.status)) throw new Error('This request already has a recorded proposal outcome.')
     const finalized = await finalizedLifetime()
     if (finalized.blockHeight <= previous.lastValidBlockHeight) {
+      const latest = select.get(approval.id)
+      if (latest?.transaction_json !== prior.transaction_json) {
+        prior = latest
+        continue
+      }
       if (previous.feePayer !== wallet) throw new Error('Another family administrator already prepared this request. Try again after that transaction expires.')
       requireUnexpired(approval)
       return previous
@@ -185,6 +251,10 @@ export async function reservePayment(approval, { wallet, build, finalizedLifetim
     prior = select.get(approval.id)
   }
   throw new Error('The payment request expired. Ask the sender to create a new request.')
+}
+
+function removeOldApprovalRecords(db) {
+  db.prepare('DELETE FROM approval WHERE expires <= ?').run(Math.floor(Date.now() / 1000) - resultRetention)
 }
 
 function requireUnexpired(approval) {

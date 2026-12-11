@@ -15,9 +15,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
 import com.uncharted.kinrill.domain.ReceivedPaymentRequest
@@ -80,7 +87,8 @@ internal fun SentPaymentRequestList(entries: List<SentPaymentRequest>, onOpen: (
             TextButton(onClick = { onOpen(entry.id) }, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth()) {
                     Text(usdc(request.amount))
-                    Text("To ${shorten(request.recipient)} · $expiry", style = MaterialTheme.typography.bodySmall)
+                    val detail = if (entry.withdrawn) "Withdrawn" else expiry
+                    Text("To ${shorten(request.recipient)} · $detail", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -91,17 +99,36 @@ internal fun SentPaymentRequestList(entries: List<SentPaymentRequest>, onOpen: (
 internal fun SentPaymentRequestDialog(
     entry: SentPaymentRequest,
     check: SentPaymentCheck?,
+    busy: Boolean,
     onRefresh: () -> Unit,
     onShare: () -> Unit,
     onRetryDelivery: () -> Unit,
+    onWithdraw: () -> Unit,
     onClose: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
     val approval = entry.approval
-    val status = check?.takeIf { it.id == entry.id }?.status
+    val current = check?.takeIf { it.id == entry.id }
+    val status = current?.status
+    val isWithdrawn = entry.withdrawn || status?.phase == PaymentRequestPhase.Withdrawn
     val expiry = remember(approval.expires) { requestExpiry(approval.expires) }
-    val canShare = approval.expires > System.currentTimeMillis() / 1000 &&
+    val active = !isWithdrawn && approval.expires > System.currentTimeMillis() / 1000
+    val canShare = active &&
         status?.phase in setOf(null, PaymentRequestPhase.Waiting, PaymentRequestPhase.Unavailable)
+    val canWithdraw = active && status?.phase == PaymentRequestPhase.Waiting
+    var confirmWithdrawal by rememberSaveable(entry.id) { mutableStateOf(false) }
+    if (confirmWithdrawal && canWithdraw) {
+        AlertDialog(
+            onDismissRequest = { confirmWithdrawal = false },
+            title = { Text("Withdraw payment request?") },
+            text = { Text("Your wallet signs a message to close this request in Kinrill. The family inbox and shared link will stop accepting it.") },
+            dismissButton = { TextButton(onClick = { confirmWithdrawal = false }) { Text("Keep request") } },
+            confirmButton = {
+                Button(onClick = { confirmWithdrawal = false; onWithdraw() }, enabled = !busy) { Text("Sign withdrawal") }
+            },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Your payment request") },
@@ -110,28 +137,34 @@ internal fun SentPaymentRequestDialog(
                 Metric("Amount requested", usdc(approval.amount))
                 Text("Recipient ${approval.recipient}", style = MaterialTheme.typography.bodySmall)
                 if (approval.creditRequested) Text("Credit requested", style = MaterialTheme.typography.labelMedium)
-                Text(status?.phase?.label ?: "Checking request status…", style = MaterialTheme.typography.titleSmall)
-                if (approval.sharedWithAdmins) {
+                Text(if (isWithdrawn) PaymentRequestPhase.Withdrawn.label else status?.phase?.label ?: "Checking request status…",
+                    style = MaterialTheme.typography.titleSmall)
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                current?.withdrawalError?.let {
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                }
+                if (approval.sharedWithAdmins && !isWithdrawn) {
                     Text(if (entry.inboxDelivered) "Delivered to the family inbox" else "Inbox delivery pending",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
-                Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
+                if (!isWithdrawn) Text("Share link expires $expiry", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     status?.proposal?.let { proposal ->
                         TextButton(onClick = { uri.openUri("https://explorer.solana.com/address/$proposal?cluster=devnet") }) {
                             Text("Open proposal")
                         }
                     }
-                    TextButton(onClick = onRefresh, enabled = status != null) { Text("Refresh status") }
+                    if (!isWithdrawn) TextButton(onClick = onRefresh, enabled = status != null && !busy) { Text("Refresh status") }
                     if (approval.sharedWithAdmins && !entry.inboxDelivered && canShare) {
-                        TextButton(onClick = onRetryDelivery) { Text("Retry inbox delivery") }
+                        TextButton(onClick = onRetryDelivery, enabled = !busy) { Text("Retry inbox delivery") }
                     }
+                    if (canWithdraw) TextButton(onClick = { confirmWithdrawal = true }, enabled = !busy) { Text("Withdraw request") }
                 }
             }
         },
         dismissButton = if (canShare) ({ TextButton(onClick = onClose) { Text("Close") } }) else null,
         confirmButton = {
-            if (canShare) Button(onClick = onShare) { Text("Share original request") }
+            if (canShare) Button(onClick = onShare, enabled = !busy) { Text("Share original request") }
             else TextButton(onClick = onClose) { Text("Close") }
         },
     )

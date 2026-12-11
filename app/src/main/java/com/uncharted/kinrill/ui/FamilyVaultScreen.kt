@@ -150,6 +150,7 @@ fun FamilyVaultScreen(
     onRequestApproval: (Map<String, String>) -> Unit,
     onCheckSentPayment: (String) -> Unit = {},
     onRetryPaymentDelivery: (String) -> Unit = {},
+    onWithdrawSentPayment: (String) -> Unit = {},
     onShareSentPayment: (String) -> Unit = {},
     onOpenPaymentInbox: () -> Unit = {},
     onRefreshPaymentInbox: () -> Unit = {},
@@ -863,10 +864,11 @@ fun FamilyVaultScreen(
     selectedSentRequest?.let { entry ->
         LaunchedEffect(entry.id) { onCheckSentPayment(entry.id) }
         SentPaymentRequestDialog(
-            entry, state.sentPaymentCheck,
+            entry, state.sentPaymentCheck, state.isLoading,
             onRefresh = { onCheckSentPayment(entry.id) },
             onShare = { selectedSentRequestId = null; onShareSentPayment(entry.id) },
             onRetryDelivery = { onRetryPaymentDelivery(entry.id) },
+            onWithdraw = { onWithdrawSentPayment(entry.id) },
             onClose = { selectedSentRequestId = null },
         )
     }

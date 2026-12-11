@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { getBase58Decoder } from '@solana/kit'
 import * as squads from '@sqds/multisig'
 import { PublicKey } from '@solana/web3.js'
-import { reservePayment, verifyApproval } from '../approval.mjs'
+import { approvalStatus, reservePayment, verifyApproval, withdrawApproval } from '../approval.mjs'
 import { connection } from '../chain/transactions.ts'
 import { USDC_MINT } from '../chain/types.ts'
+
+const approvalDirectory = await mkdtemp(join(tmpdir(), 'kinrill-approval-test-'))
+process.env.KINRILL_APPROVAL_DB = join(approvalDirectory, 'approvals.sqlite')
+after(() => rm(approvalDirectory, { recursive: true, force: true }))
 
 test('old and new approval signatures reserve the same payment and bind its amount', async (t) => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -55,9 +59,43 @@ test('old and new approval signatures reserve the same payment and bind its amou
   await assert.rejects(verifyApproval({ ...request, signature: creditSignature }), /signature could not be verified/)
 })
 
+test('a member withdrawal wins against an in-flight proposal preparation', async (t) => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const requester = new PublicKey(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))
+  const family = new PublicKey('7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF')
+  const recipient = PublicKey.default.toBase58()
+  const terms = { family: family.toBase58(), requester: requester.toBase58(), recipient, amount: '100000',
+    expires: String(Math.floor(Date.now() / 1000) + 3600), nonce: randomUUID() }
+  const signatureFor = (message) => getBase58Decoder().decode(sign(null, Buffer.from(message.join('\n')), privateKey))
+  const approval = { ...terms, signature: signatureFor(['Kinrill payment approval v2', 'solana:devnet', ...Object.values(terms)]) }
+  const createKey = PublicKey.default
+  const [pubkey, bump] = squads.getSpendingLimitPda({ multisigPda: family, createKey })
+  const [data] = squads.accounts.SpendingLimit.fromArgs({ multisig: family, createKey, vaultIndex: 0, mint: new PublicKey(USDC_MINT),
+    amount: 100000, remainingAmount: 100000, lastReset: 0, period: squads.generated.Period.OneTime, bump, members: [requester],
+    destinations: [PublicKey.default] }).serialize()
+  t.mock.method(connection, 'getProgramAccounts', async () => [{ pubkey, account: { data } }])
+  const request = await verifyApproval(approval)
+  const signature = signatureFor(['Kinrill withdraw payment request v1', 'solana:devnet', request.family, request.requester,
+    request.recipient, request.amount, request.id])
+  const wait = Promise.withResolvers()
+  const preparation = reservePayment(request, {
+    wallet: 'administrator', build: () => wait.promise,
+    finalizedLifetime: async () => { throw new Error('No transaction should be released after withdrawal.') },
+  })
+  try {
+    await assert.rejects(withdrawApproval({ approval, signature: approval.signature }), /wallet that sent this request/)
+    const outcome = { id: request.id, status: 'withdrawn' }
+    assert.deepEqual(await withdrawApproval({ approval, signature }), outcome)
+    assert.deepEqual(await withdrawApproval({ approval, signature }), outcome)
+  } finally {
+    wait.resolve({ transaction: 'unsigned', proposalIndex: '1', feePayer: 'administrator', lastValidBlockHeight: 100 })
+    await assert.rejects(preparation, /member withdrew/)
+  }
+  assert.deepEqual(await approvalStatus(approval), { status: 'withdrawn' })
+  await assert.rejects(verifyApproval(approval), /member withdrew/)
+})
+
 test('concurrent reviews of a signed request retain a single transaction', async () => {
-  const folder = await mkdtemp(join(tmpdir(), 'familyvault-approval-test-'))
-  process.env.FAMILYVAULT_APPROVAL_DB = join(folder, 'approvals.sqlite')
   const request = { id: 'same-approval', expires: Math.floor(Date.now() / 1000) + 3600 }
   const options = {
     wallet: 'administrator',

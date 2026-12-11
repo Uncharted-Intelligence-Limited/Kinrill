@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
                     onRequestApproval = { model.requestApproval(this, it) },
                     onCheckSentPayment = model::checkSentPayment,
                     onRetryPaymentDelivery = model::retryPaymentDelivery,
+                    onWithdrawSentPayment = { model.withdrawSentPayment(this, it) },
                     onShareSentPayment = model::shareSentPayment,
                     onOpenPaymentInbox = { model.openPaymentInbox(this) },
                     onRefreshPaymentInbox = model::refreshCurrentPaymentInbox,

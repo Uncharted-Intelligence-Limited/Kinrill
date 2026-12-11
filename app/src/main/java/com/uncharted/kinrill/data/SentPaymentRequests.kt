@@ -10,7 +10,11 @@ internal class SentPaymentRequests(private val preferences: SharedPreferences) {
         require(requestId.matches(entry.id)) { "The payment request identifier is invalid." }
         val approval = entry.approval
         val key = prefix(approval.requester, approval.family) + entry.id
-        preferences.edit().putString(key, approval.toJson().put("inboxDelivered", entry.inboxDelivered).toString()).apply()
+        val previous = preferences.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val value = approval.toJson()
+            .put("inboxDelivered", entry.inboxDelivered || previous?.optBoolean("inboxDelivered") == true)
+            .put("withdrawn", entry.withdrawn || previous?.optBoolean("withdrawn") == true)
+        preferences.edit().putString(key, value.toString()).apply()
     }
 
     fun list(wallet: String, family: String): List<SentPaymentRequest> {
@@ -23,7 +27,7 @@ internal class SentPaymentRequests(private val preferences: SharedPreferences) {
                 val payload = JSONObject(value)
                 val approval = PaymentApproval.fromJson(payload)
                 require(approval.requester == wallet && approval.family == family)
-                SentPaymentRequest(id, approval, payload.optBoolean("inboxDelivered"))
+                SentPaymentRequest(id, approval, payload.optBoolean("inboxDelivered"), payload.optBoolean("withdrawn"))
             }.getOrNull()
         }.sortedByDescending { it.approval.expires }
     }

@@ -43,6 +43,10 @@ data class PaymentApproval(
         .digest((listOf("FamilyVault payment approval v1") + terms()).joinToString("\n").encodeToByteArray())
         .joinToString("") { "%02x".format(it) }
 
+    internal fun withdrawalMessage(): ByteArray = listOf(
+        "Kinrill withdraw payment request v1", Devnet, family, requester, recipient, amount.toString(), id(),
+    ).joinToString("\n").encodeToByteArray()
+
     fun toJson(): JSONObject = JSONObject()
         .put("family", family).put("requester", requester).put("recipient", recipient)
         .put("amount", amount.toString()).put("expires", expires.toString()).put("nonce", nonce).put("signature", signature)
@@ -76,7 +80,9 @@ data class PaymentApproval(
 
 data class ReceivedPaymentRequest(val id: String, val approval: PaymentApproval)
 
-data class SentPaymentRequest(val id: String, val approval: PaymentApproval, val inboxDelivered: Boolean = false)
+data class SentPaymentRequest(
+    val id: String, val approval: PaymentApproval, val inboxDelivered: Boolean = false, val withdrawn: Boolean = false,
+)
 
 internal data class InboxAccess(
     val family: String, val wallet: String, val expires: Long = System.currentTimeMillis() / 1000 + 3_600, val signature: String = "",
@@ -107,6 +113,7 @@ enum class PaymentRequestPhase(val code: String, val label: String) {
     Paid("paid", "Payment confirmed on Devnet"),
     Rejected("rejected", "Rejected by administrators"),
     Cancelled("cancelled", "Proposal cancelled"),
+    Withdrawn("withdrawn", "Request withdrawn"),
     Stale("stale", "Proposal became stale after a family rule change"),
     Expired("expired", "Request expired"),
     Unavailable("unavailable", "Request status is unavailable"),
@@ -114,7 +121,7 @@ enum class PaymentRequestPhase(val code: String, val label: String) {
 
 data class PaymentRequestStatus(val phase: PaymentRequestPhase, val proposal: String?)
 
-data class SentPaymentCheck(val id: String, val status: PaymentRequestStatus? = null)
+data class SentPaymentCheck(val id: String, val status: PaymentRequestStatus? = null, val withdrawalError: String? = null)
 
 private const val Ed25519SignatureSize = 64
 
