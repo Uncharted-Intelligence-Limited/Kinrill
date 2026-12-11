@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getBase58Decoder } from '@solana/kit'
 import * as squads from '@sqds/multisig'
-import { TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { PublicKey } from '@solana/web3.js'
+import { NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
+import { PublicKey, SystemProgram } from '@solana/web3.js'
 import { describeActivity, loadActivity } from '../chain/activity.ts'
 import { reservePayment } from '../approval.mjs'
 import { getUsdcAccount, getVault, payWithAllowance } from '../chain/squads.ts'
@@ -157,6 +157,51 @@ test('classifies a Kamino borrow executed inside the Squads proposal for the cre
 
   instruction.accounts[5] = publicKey(7)
   assert.deepEqual(describeActivity(parsed, family), { title: 'Credit vault funded', amount: 250_000n })
+})
+
+test('reads credited SOL from the matching Kamino CPI and keeps incomplete collateral receipts without an amount', () => {
+  const programId = new PublicKey('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD')
+  const wrapped = getAssociatedTokenAddressSync(NATIVE_MINT, creditVault, true)
+  const supply = publicKey(8)
+  const authority = publicKey(9)
+  const accounts = [creditVault, publicKey(2), publicKey(3), authority, publicKey(4), NATIVE_MINT,
+    publicKey(5), publicKey(6), supply, wrapped, programId, TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID]
+  const operation = { programId, accounts, stackHeight: 2,
+    data: encode.decode(Buffer.from('eb34779895c51407ffffffffffffffff', 'hex')) }
+  const execution = { programId: squads.PROGRAM_ID, accounts: [family],
+    data: encode.decode(Uint8Array.from(squads.generated.vaultTransactionExecuteInstructionDiscriminator)) }
+  const transfer = { programId: TOKEN_PROGRAM_ID, stackHeight: 3, parsed: { type: 'transferChecked', info: {
+    source: supply.toBase58(), destination: wrapped.toBase58(), authority: authority.toBase58(), mint: NATIVE_MINT.toBase58(),
+    tokenAmount: { amount: '15001234', decimals: 9 },
+  } } }
+  const input = { instructions: [execution], accounts: [], before: [], after: [] }
+  const parsed = transaction({ ...input, inner: [operation, transfer] })
+  assert.deepEqual(describeActivity(parsed, family), { title: 'Released SOL collateral', amount: 15_001_234n, asset: 'SOL' })
+  for (const inner of [[operation], [operation, { ...transfer, stackHeight: 2 }], [operation, transfer, transfer]]) {
+    assert.deepEqual(describeActivity(transaction({ ...input, inner }), family), { title: 'Released SOL collateral' })
+  }
+  assert.deepEqual(describeActivity(transaction({ ...input, inner: [operation, transfer], error: {} }), family), { title: 'Released SOL collateral' })
+})
+
+test('records confirmed native SOL funding and withdrawals without including wrapped SOL account setup', () => {
+  const sender = publicKey(7)
+  const recipient = publicKey(8)
+  const transfer = (source, destination) => ({ programId: SystemProgram.programId, parsed: { type: 'transfer', info: {
+    source: source.toBase58(), destination: destination.toBase58(), lamports: 20_000_001,
+  } } })
+  const balances = { accounts: [sender, creditVault], before: [], after: [] }
+  const funding = transaction({ ...balances, instructions: [transfer(sender, creditVault)] })
+  funding.transaction.message.accountKeys[0].signer = true
+  assert.deepEqual(describeActivity(funding, family), { title: 'Credit vault funded', amount: 20_000_001n, asset: 'SOL' })
+
+  const execution = { programId: squads.PROGRAM_ID, accounts: [family],
+    data: encode.decode(Uint8Array.from(squads.generated.vaultTransactionExecuteInstructionDiscriminator)) }
+  const withdrawal = transaction({ ...balances, instructions: [execution], inner: [transfer(creditVault, recipient)] })
+  assert.deepEqual(describeActivity(withdrawal, family), { title: 'Credit vault SOL withdrawal', asset: 'SOL',
+    amount: -20_000_001n, recipient: recipient.toBase58() })
+  const wrapped = getAssociatedTokenAddressSync(NATIVE_MINT, creditVault, true)
+  const wrap = transaction({ ...balances, instructions: [execution], inner: [transfer(creditVault, wrapped)] })
+  assert.deepEqual(describeActivity(wrap, family), { title: 'Family account transaction' })
 })
 
 test('labels moves between any family vaults using the exact SPL transfer and balance changes', () => {

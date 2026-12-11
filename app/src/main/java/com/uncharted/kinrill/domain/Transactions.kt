@@ -79,6 +79,8 @@ internal fun TransactionReview.recoveryOperationKey(): String {
     return sha256(fields.joinToString("|") { it?.toString().orEmpty() }.encodeToByteArray())
 }
 
+enum class ReceiptAsset(val decimals: Int) { USDC(UsdcDecimals), SOL(SolDecimals) }
+
 data class FamilyReceipt(
     val signature: String?,
     val title: String,
@@ -92,12 +94,15 @@ data class FamilyReceipt(
     val submittedAtSeconds: Long? = null,
     val localId: String? = null,
     val allowances: List<String> = emptyList(),
+    val asset: ReceiptAsset = ReceiptAsset.USDC,
 ) {
     val id: String get() = signature ?: requireNotNull(localId)
+    fun amountText(): String? = amount?.let { "${formatAmount(it, asset.decimals)} ${asset.name}" }
     fun explorerUrl(): String? = signature?.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
         ?.let { "https://explorer.solana.com/tx/$it?cluster=devnet" }
 
     fun paymentShareText(): String? {
+        if (asset != ReceiptAsset.USDC) return null
         val debit = amount?.takeIf { it.signum() < 0 } ?: return null
         val destination = recipient?.takeIf { Regex("[1-9A-HJ-NP-Za-km-z]{32,44}").matches(it) } ?: return null
         val link = explorerUrl() ?: return null

@@ -51,6 +51,7 @@ import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyProposal
 import com.uncharted.kinrill.domain.FamilyReceipt
+import com.uncharted.kinrill.domain.ReceiptAsset
 import com.uncharted.kinrill.domain.IncomingLink
 import com.uncharted.kinrill.domain.InboxAccess
 import com.uncharted.kinrill.domain.MaxTokenAmount
@@ -381,7 +382,8 @@ class MainViewModel(application: Application, private val savedState: SavedState
                             entry.optString("allowance").takeIf { it.isNotEmpty() },
                             allowances = entry.optJSONArray("allowances")?.let { addresses ->
                                 List(addresses.length()) { addresses.getString(it) }
-                            }.orEmpty())
+                            }.orEmpty(),
+                            asset = if (entry.optString("asset") == "SOL") ReceiptAsset.SOL else ReceiptAsset.USDC)
                     }
                     updateFamily {
                         it.copy(receipts = if (admin) receipts else receipts.filter { receipt -> receipt.member == wallet || receipt.feePayer == wallet },

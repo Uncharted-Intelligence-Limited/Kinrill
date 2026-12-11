@@ -32,7 +32,8 @@ internal fun ReceiptDialog(receipt: FamilyReceipt, onDismiss: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val status = "${receipt.status} · Solana Devnet"
-                if (receipt.amount != null) Metric(status, usdc(receipt.amount))
+                val amount = receipt.amountText()
+                if (amount != null) Metric(status, amount)
                 else Text(status, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val allowances = receipt.allowances.ifEmpty { listOfNotNull(receipt.allowance) }
                 if (allowances.isNotEmpty()) {

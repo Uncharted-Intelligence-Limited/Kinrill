@@ -39,6 +39,7 @@ import com.uncharted.kinrill.domain.FamilyLink
 import com.uncharted.kinrill.domain.FamilyAlertPage
 import com.uncharted.kinrill.domain.FamilyAction
 import com.uncharted.kinrill.domain.FamilyProposal
+import com.uncharted.kinrill.domain.ReceiptAsset
 import com.uncharted.kinrill.domain.FamilyReceipt
 import com.uncharted.kinrill.domain.DevnetUsdcMint
 import com.uncharted.kinrill.domain.IncomingLink
@@ -132,6 +133,20 @@ class FamilyVaultScreenTest {
         compose.runOnIdle { state.value = state.value.copy(proposals = listOf(proposal.copy(status = "Approved", reviewHash = null))) }
         compose.onNodeWithText("Review execution").assertDoesNotExist()
         compose.onNodeWithText("Review cancellation").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun activityAndReceiptUseSolAndShowExactCollateralAmounts() {
+        val signature = "4".repeat(87)
+        val receipt = FamilyReceipt(signature, "Released SOL collateral", "Confirmed", 15_001_234.toBigInteger(), asset = ReceiptAsset.SOL)
+        state.value = state.value.copy(receipts = listOf(receipt))
+        openScreen()
+        compose.onNodeWithText("Activity", substring = false).performClick()
+        compose.onNodeWithText("Confirmed · 0.015001234 SOL").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Released SOL collateral").performScrollTo().performClick()
+        compose.onNodeWithText("0.015001234 SOL").assertIsDisplayed()
+        compose.onNodeWithText(signature).assertExists()
+        compose.onNodeWithText("Share receipt").assertDoesNotExist()
     }
 
     @Test

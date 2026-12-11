@@ -1056,7 +1056,7 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Un
         color = colors.surfaceContainer, shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Text(receipt.title, style = MaterialTheme.typography.titleMedium)
-            val detail = receipt.amount?.let(::usdc) ?: receipt.signature?.let(::shorten)
+            val detail = receipt.amountText() ?: receipt.signature?.let(::shorten)
             Text(listOfNotNull(receipt.status, detail).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (receipt.status in setOf("Failed", "Expired")) colors.error else colors.onSurface)

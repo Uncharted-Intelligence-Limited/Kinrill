@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { address, getBase58Decoder } from '@solana/kit'
+import { address, getBase58Decoder, getTransactionDecoder } from '@solana/kit'
 import { AccountLayout, AccountState, NATIVE_MINT, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from '@solana/spl-token'
-import { PublicKey, SystemProgram } from '@solana/web3.js'
+import { PublicKey, SystemProgram, VersionedTransaction } from '@solana/web3.js'
 import * as squads from '@sqds/multisig'
 import { USDC_MINT } from '../chain/types.ts'
 import { startDevnetSimulation } from './support/devnet-svm.mjs'
@@ -36,6 +36,39 @@ function putAccount(runtime, key, ownerProgram, data = Buffer.alloc(0), lamports
   })
 }
 
+function collateralReceipt(runtime, prepared, describeActivity) {
+  const wire = Buffer.from(prepared.transaction, 'base64')
+  const message = VersionedTransaction.deserialize(wire).message
+  const result = runtime.simulateTransaction(getTransactionDecoder().decode(wire))
+  assert.equal(typeof result.err, 'undefined', result.meta().logs().join('\n'))
+  const keys = message.staticAccountKeys
+  const base58 = getBase58Decoder()
+  function instruction(programIdIndex, indexes, bytes, stackHeight) {
+    const programId = keys[programIdIndex]
+    const accounts = Array.from(indexes, (index) => keys[index])
+    const data = Buffer.from(bytes)
+    if (programId.equals(TOKEN_PROGRAM_ID) && data[0] === 12 && data.length === 10) {
+      const [source, mint, destination, authority] = accounts.map((key) => key.toBase58())
+      return { programId, stackHeight, parsed: { type: 'transferChecked', info: { source, mint, destination, authority,
+        tokenAmount: { amount: String(data.readBigUInt64LE(1)), decimals: data[9] } } } }
+    }
+    if (programId.equals(TOKEN_PROGRAM_ID) && data[0] === 3 && data.length === 9) {
+      const [source, destination, authority] = accounts.map((key) => key.toBase58())
+      return { programId, stackHeight, parsed: { type: 'transfer', info: { source, destination, authority, amount: String(data.readBigUInt64LE(1)) } } }
+    }
+    return { programId, stackHeight, accounts, data: base58.decode(data) }
+  }
+  return describeActivity({
+    transaction: { message: { accountKeys: keys.map((pubkey) => ({ pubkey })), instructions: message.compiledInstructions.map((ix) =>
+      instruction(ix.programIdIndex, ix.accountKeyIndexes, ix.data, 1)) } },
+    meta: { err: null, innerInstructions: result.meta().innerInstructions().map((group, index) => ({ index,
+      instructions: group.map((inner) => {
+        const ix = inner.instruction()
+        return instruction(ix.programIdIndex(), ix.accounts(), ix.data(), inner.stackHeight())
+      }) })) },
+  }, family)
+}
+
 function putUsdcAccount(runtime, key, ownerVault, balance) {
   const data = Buffer.alloc(AccountLayout.span)
   AccountLayout.encode({
@@ -61,8 +94,8 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     if (previousRpc === undefined) delete process.env.SOLANA_RPC_URL
     else process.env.SOLANA_RPC_URL = previousRpc
   })
-  const [{ getFamily, prepareFamilyAction }, { getKaminoPositions }, { getUsdcAccount, getVault }] = await Promise.all([
-    import('../family.mjs'), import('../kamino.mjs'), import('../chain/squads.ts'),
+  const [{ getFamily, prepareFamilyAction }, { getKaminoPositions }, { getUsdcAccount, getVault }, { describeActivity }] = await Promise.all([
+    import('../family.mjs'), import('../kamino.mjs'), import('../chain/squads.ts'), import('../chain/activity.ts'),
   ])
 
   const spending = getVault(family, 'spending')
@@ -119,7 +152,9 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     assert.match(pending?.reviewHash ?? '', /^[a-f0-9]{64}$/, pending?.description)
     const execution = await prepareReview({ kind: 'execute', index: proposal.proposalIndex, reviewHash: pending.reviewHash })
     assert.equal(execution.reviewHash, pending.reviewHash)
+    const receipt = ['collateralize', 'release'].includes(fields.operation) ? collateralReceipt(sim.runtime, execution, describeActivity) : undefined
     sim.adoptSimulation()
+    return receipt
   }
   const execute = (operation, amount, description) => submitProposal({ kind: 'kamino', operation, amount: String(amount) }, description)
 
@@ -172,7 +207,10 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
     const collateral = 20_000_000n
     const borrow = 50_000n
     const startingSol = account(credit).lamports
-    await execute('collateralize', collateral, 'Post 0.02 SOL as Kamino collateral')
+    const posted = await execute('collateralize', collateral, 'Post 0.02 SOL as Kamino collateral')
+    assert.equal(posted.title, 'Placed SOL as collateral')
+    assert.equal(posted.asset, 'SOL')
+    assert.ok(posted.amount >= -collateral && posted.amount <= -collateral + 2n)
     const secured = await positions()
     assert.ok(BigInt(secured.collateral) >= collateral - 2n, `Unexpected SOL collateral ${secured.collateral}`)
     assert.ok(secured.oraclePrices && BigInt(secured.maxBorrow ?? 0) >= borrow, 'Devnet market needs fresh prices and available borrowing capacity.')
@@ -219,19 +257,25 @@ test('deployed Kamino programs accept savings and credit operations through a Ki
 
     const solBeforeRelease = account(credit).lamports
     const ataRent = account(creditWsol).lamports
-    await execute('release', 5_000_000n)
+    const partialReceipt = await execute('release', 5_000_000n)
     const partial = await positions()
     const remaining = BigInt(partial.collateral)
     assert.ok(remaining >= 14_999_998n && remaining <= 15_000_002n)
     assert.ok(account(credit).lamports >= solBeforeRelease + ataRent + 4_999_998n)
+    assert.deepEqual(partialReceipt, { title: 'Released SOL collateral', asset: 'SOL', amount: account(credit).lamports - solBeforeRelease - ataRent })
     assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
 
     const solBeforeFullRelease = account(credit).lamports
-    await execute('release', all, 'Withdraw all SOL collateral from Kamino')
+    const fullReceipt = await execute('release', all, 'Withdraw all SOL collateral from Kamino')
     const released = await positions()
     assert.equal(released.collateral, '0')
     assert.equal(released.debt, '0')
     assert.ok(account(credit).lamports >= solBeforeFullRelease + remaining - 2n)
+    assert.equal(fullReceipt.title, 'Released SOL collateral')
+    assert.equal(fullReceipt.asset, 'SOL')
+    assert.ok(fullReceipt.amount >= remaining - 2n && fullReceipt.amount <= remaining + 2n)
+    // Closing the full position can also return account rent to Credit.
+    assert.ok(fullReceipt.amount <= account(credit).lamports - solBeforeFullRelease)
     assert.ok(!account(creditWsol).exists || account(creditWsol).lamports === 0n)
   })
 

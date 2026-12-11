@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import kamino from '@kamino-finance/klend-sdk'
 import { getBase58Encoder } from '@solana/kit'
-import { NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { generated, getProposalPda, getSpendingLimitPda, getTransactionPda, PROGRAM_ID as SQUADS_PROGRAM } from '@sqds/multisig'
-import { PublicKey } from '@solana/web3.js'
+import { PublicKey, SystemProgram } from '@solana/web3.js'
 import type { ParsedInstruction, ParsedTransactionWithMeta, PartiallyDecodedInstruction } from '@solana/web3.js'
 import { findPaymentReceipt } from '../approval.mjs'
 import { getUsdcAccount, getVault, vaultIndexes } from './squads.ts'
@@ -14,6 +14,7 @@ export type ActivityItem = {
   signature: string
   timestamp: number | null
   amount?: bigint
+  asset?: 'SOL'
   title: string
   failed: boolean
   member?: string
@@ -30,12 +31,13 @@ const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDis
 const configExecute = Buffer.from(generated.configTransactionExecuteInstructionDiscriminator)
 const configAccount = Buffer.from(generated.configTransactionDiscriminator)
 const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
-type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'member' | 'recipient' | 'allowance' | 'allowances'>
+type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'asset' | 'member' | 'recipient' | 'allowance' | 'allowances'>
+const nativeMint = NATIVE_MINT.toBase58()
 const lendingActions = new Map(Object.entries({
-  deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: NATIVE_MINT.toBase58() },
-  withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: NATIVE_MINT.toBase58() },
-  borrow_obligation_liquidity_v2: { mintIndex: 5, savings: null, credit: 'Borrowed USDC', creditMint: USDC_MINT },
-  repay_obligation_liquidity_v2: { mintIndex: 4, savings: null, credit: 'Repaid USDC', creditMint: USDC_MINT },
+  deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: nativeMint, direction: 'deposit' },
+  withdraw_obligation_collateral_and_redeem_reserve_collateral_v2: { mintIndex: 5, savings: 'Redeemed USDC savings', credit: 'Released SOL collateral', creditMint: nativeMint, direction: 'release' },
+  borrow_obligation_liquidity_v2: { mintIndex: 5, savings: null, credit: 'Borrowed USDC', creditMint: USDC_MINT, direction: null },
+  repay_obligation_liquidity_v2: { mintIndex: 4, savings: null, credit: 'Repaid USDC', creditMint: USDC_MINT, direction: null },
 }).map(([name, titles]) => [createHash('sha256').update(`global:${name}`).digest('hex').slice(0, 16), titles]))
 
 function vaultAccounts(multisig: PublicKey) {
@@ -137,7 +139,10 @@ export function describeActivity(
     if (liquidityMint === USDC_MINT && first?.equals(vaults.savings) && action.savings) {
       actions.push({ title: action.savings, amount: savings || undefined })
     } else if (liquidityMint === action.creditMint && first?.equals(vaults.credit)) {
-      actions.push({ title: action.credit, amount: liquidityMint === USDC_MINT ? credit || undefined : undefined })
+      if (action.direction) {
+        const amount = confirmedCollateralAmount(transaction, multisig, vaults.credit, instruction, action.direction === 'deposit')
+        actions.push({ title: action.credit, ...(amount === undefined ? {} : { amount, asset: 'SOL' }) })
+      } else actions.push({ title: action.credit, amount: credit || undefined })
     }
   }
   if (actions.length === 1) return actions[0]
@@ -173,7 +178,85 @@ export function describeActivity(
   if (spending !== 0n) return { title: spending < 0n ? 'Spending vault payment' : 'Spending vault funded', amount: spending }
   if (savings > 0n) return { title: 'Savings vault funded', amount: savings }
   if (credit > 0n) return { title: 'Credit vault funded', amount: credit }
-  return describeConfiguration(transaction, multisig, configurations) ?? { title: 'Family account transaction' }
+  return describeSolTransfer(transaction, multisig, vaults) ?? describeConfiguration(transaction, multisig, configurations) ?? { title: 'Family account transaction' }
+}
+
+type ActivityInstruction = ParsedInstruction | PartiallyDecodedInstruction
+
+function instructionDepth(instruction: ActivityInstruction) {
+  return 'stackHeight' in instruction && typeof instruction.stackHeight === 'number' ? instruction.stackHeight : undefined
+}
+
+function amountInBaseUnits(amount: unknown) {
+  if (typeof amount === 'number' && !Number.isSafeInteger(amount)) return undefined
+  if ((typeof amount !== 'number' && typeof amount !== 'string') || !/^[1-9]\d{0,19}$/.test(String(amount))) return undefined
+  const units = BigInt(amount)
+  return units <= (1n << 64n) - 1n ? units : undefined
+}
+
+function confirmedCollateralAmount(transaction: ParsedTransactionWithMeta, family: PublicKey, credit: PublicKey,
+  operation: PartiallyDecodedInstruction, deposit: boolean) {
+  if (transaction.meta?.err !== null || instructionDepth(operation) !== 2) return undefined
+  const accounts = operation.accounts
+  const wrappedSol = getAssociatedTokenAddressSync(NATIVE_MINT, credit, true)
+  const supply = accounts[deposit ? 6 : 8]
+  const authority = deposit ? credit : accounts[3]
+  if (!accounts[9]?.equals(wrappedSol) || !supply || !authority || !accounts[12]?.equals(TOKEN_PROGRAM_ID)) return undefined
+  const source = (deposit ? wrappedSol : supply).toBase58()
+  const destination = (deposit ? supply : wrappedSol).toBase58()
+  const group = executedVaultGroups(transaction, family).find(({ instructions }) => instructions.includes(operation))
+  if (!group) return undefined
+  const transfers: bigint[] = []
+  const next = group.instructions.indexOf(operation) + 1
+  for (const instruction of group.instructions.slice(next)) {
+    const depth = instructionDepth(instruction)
+    if (depth === undefined || depth <= 2) break
+    if (depth !== 3 || !instruction.programId.equals(TOKEN_PROGRAM_ID) || !('parsed' in instruction)) continue
+    const { type, info } = instruction.parsed
+    if (info?.source !== source || info?.destination !== destination || info?.authority !== authority.toBase58()) continue
+    const raw = type === 'transferChecked' && info.mint === nativeMint && info.tokenAmount?.decimals === 9 ? info.tokenAmount.amount
+      : type === 'transfer' ? info.amount : undefined
+    const amount = amountInBaseUnits(raw)
+    if (amount !== undefined) transfers.push(amount)
+  }
+  if (transfers.length !== 1) return undefined
+  return deposit ? -transfers[0] : transfers[0]
+}
+
+function systemTransfer(instruction: ActivityInstruction) {
+  if (!instruction.programId.equals(SystemProgram.programId) || !('parsed' in instruction)) return undefined
+  const { type, info } = instruction.parsed
+  if (type !== 'transfer' || typeof info?.source !== 'string' || typeof info?.destination !== 'string') return undefined
+  const amount = amountInBaseUnits(info.lamports)
+  return amount === undefined ? undefined : { source: info.source, destination: info.destination, amount }
+}
+
+function describeSolTransfer(transaction: ParsedTransactionWithMeta, family: PublicKey, vaults: ReturnType<typeof vaultAccounts>): ActivityDetails | undefined {
+  if (transaction.meta?.err !== null) return undefined
+  const familyVaults = new Map([
+    [vaults.spending.toBase58(), 'Spending'], [vaults.savings.toBase58(), 'Savings'], [vaults.credit.toBase58(), 'Credit'],
+  ])
+  const internal = new Set([family.toBase58(), ...familyVaults.keys(), ...[vaults.spending, vaults.savings, vaults.credit]
+    .map((vault) => getAssociatedTokenAddressSync(NATIVE_MINT, vault, true).toBase58())])
+  const message = transaction.transaction.message
+  const movements: ActivityDetails[] = []
+  for (const instruction of message.instructions) {
+    const transfer = systemTransfer(instruction)
+    const vault = transfer && familyVaults.get(transfer.destination)
+    if (transfer && vault && message.accountKeys.some(({ signer, pubkey }) => signer && pubkey.toBase58() === transfer.source)) {
+      movements.push({ title: `${vault} vault funded`, asset: 'SOL', amount: transfer.amount })
+    }
+  }
+  for (const { instructions } of executedVaultGroups(transaction, family)) {
+    for (const instruction of instructions) {
+      const transfer = systemTransfer(instruction)
+      const vault = transfer && familyVaults.get(transfer.source)
+      if (transfer && vault && !internal.has(transfer.destination)) {
+        movements.push({ title: `${vault} vault SOL withdrawal`, asset: 'SOL', amount: -transfer.amount, recipient: transfer.destination })
+      }
+    }
+  }
+  return movements.length === 1 ? movements[0] : undefined
 }
 
 function executedConfigurations(transaction: ParsedTransactionWithMeta | null, family: PublicKey) {
