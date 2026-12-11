@@ -38,6 +38,7 @@ import com.uncharted.kinrill.data.ReserveLiquidity
 import com.uncharted.kinrill.data.ReserveLiquidityMaxAgeMillis
 import com.uncharted.kinrill.data.WalletFunds
 import com.uncharted.kinrill.data.referenceCurrency
+import com.uncharted.kinrill.data.solanaAddress
 import com.uncharted.kinrill.data.SavedFamilies
 import com.uncharted.kinrill.data.SavedFamily
 import com.uncharted.kinrill.data.SubmittedTransaction

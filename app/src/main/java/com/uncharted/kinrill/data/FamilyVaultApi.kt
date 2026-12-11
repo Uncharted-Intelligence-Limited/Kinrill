@@ -21,7 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 
-private val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
+internal val solanaAddress = Regex("[1-9A-HJ-NP-Za-km-z]{32,44}")
 private val solanaSignature = Regex("[1-9A-HJ-NP-Za-km-z]{80,90}")
 private val paymentRequestId = Regex("[a-f0-9]{64}")
 
