@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
 
 from verify_review import (
-    PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_services, inspect_manifest,
-    public_host, read_https,
+    PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_local_device_api,
+    check_services, inspect_manifest, public_host, read_endpoint,
 )
 
 
@@ -88,6 +88,24 @@ class ReviewChecksTest(unittest.TestCase):
         self.assertEqual(result["quotes"], ["SKR", "SOL", "USDC"])
         self.assertEqual(result["kamino"]["vaultLiquidity"], "15000000")
 
+    def test_local_devnet_requires_the_debug_manifest_and_exact_reverse_mapping(self):
+        loopback = "http://127.0.0.1:47918"
+        debug = manifest(application_flags='android:debuggable="true" android:usesCleartextTraffic="true"')
+        xml = debug.replace(API, loopback)
+        self.assertEqual(inspect_manifest(xml, local_devnet=True)["api"], loopback)
+        for endpoint in ("http://127.0.0.1", "http://127.0.0.1:47918/private", "http://10.0.2.2:47918", API):
+            with self.subTest(endpoint=endpoint), self.assertRaisesRegex(VerificationError, "127.0.0.1:PORT"):
+                inspect_manifest(debug.replace(API, endpoint), local_devnet=True)
+        with self.assertRaisesRegex(VerificationError, "debug APK"):
+            inspect_manifest(manifest().replace(API, loopback), local_devnet=True)
+        reverse = "host-16 tcp:47918 tcp:47918\n"
+        health = 'HTTP/1.1 200 OK\r\n\r\n{"service":"kinrill","network":"devnet"}'
+        self.assertEqual(check_local_device_api(loopback, reverse, lambda *_: health)["health"], "verified")
+        with self.assertRaisesRegex(VerificationError, "Android could not reach"):
+            check_local_device_api(loopback, reverse, lambda *_: "")
+        with self.assertRaisesRegex(VerificationError, "adb reverse tcp:47918 tcp:47918"):
+            check_local_device_api(loopback, "host-16 tcp:47918 tcp:47919\n", lambda *_: health)
+
     def test_reports_other_checks_when_wallet_rpc_and_kamino_oracles_fail(self):
         sources = self.services()
         sources[KAMINO_POSITIONS]["oraclePrices"] = None
@@ -123,9 +141,9 @@ class ReviewChecksTest(unittest.TestCase):
         build_opener.return_value.open.return_value.__enter__.return_value = response
         url = IDENTITY + "/.well-known/assetlinks.json"
         with self.assertRaisesRegex(VerificationError, "exactly application/json"):
-            read_https(url, "application/json")
+            read_endpoint(url, "application/json")
         response.headers.replace_header("Content-Type", "application/json")
-        self.assertEqual(read_https(url, "application/json"), [])
+        self.assertEqual(read_endpoint(url, "application/json"), [])
 
     def test_checks_the_supplied_family_and_reports_an_incomplete_ledger(self):
         sources = self.services()

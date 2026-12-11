@@ -50,17 +50,30 @@ def https_endpoint(url, name):
     return parts
 
 
-def inspect_manifest(xml):
+def loopback_endpoint(url):
+    parts = urlsplit(url or "")
+    require(parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port is not None and
+            1 <= parts.port <= 65535 and parts.username is None and not parts.path and not parts.query and not parts.fragment,
+            "Build the debug APK with an API URL of http://127.0.0.1:PORT.")
+    return parts
+
+
+def inspect_manifest(xml, local_devnet=False):
     manifest = ET.fromstring(xml)
     require(manifest.get("package") == PACKAGE, f"The APK package must be {PACKAGE}.")
     app = manifest.find("application")
-    require(app is not None and all(app.get(ANDROID + flag) != "true" for flag in ("debuggable", "testOnly")),
-            "Use the non-debuggable, installable review APK.")
-    require(app.get(ANDROID + "usesCleartextTraffic") != "true", "The review APK must use normal HTTPS trust.")
+    require(app is not None and app.get(ANDROID + "testOnly") != "true", "Use an installable Kinrill APK.")
     metadata = {node.get(ANDROID + "name"): node.get(ANDROID + "value") for node in app.findall("meta-data")}
     api = metadata.get(PACKAGE + ".API_URL")
     identity = metadata.get(PACKAGE + ".IDENTITY_URL")
-    https_endpoint(api, "API URL")
+    if local_devnet:
+        require(app.get(ANDROID + "debuggable") == "true" and app.get(ANDROID + "usesCleartextTraffic") == "true",
+                "Use the debug APK with cleartext access to the local Devnet API.")
+        loopback_endpoint(api)
+    else:
+        require(app.get(ANDROID + "debuggable") != "true", "Use the non-debuggable, installable review APK.")
+        require(app.get(ANDROID + "usesCleartextTraffic") != "true", "The review APK must use normal HTTPS trust.")
+        https_endpoint(api, "API URL")
     identity_url = https_endpoint(identity, "wallet identity URL")
     link_filters = [
         item for item in app.findall("./activity/intent-filter")
@@ -76,7 +89,7 @@ def inspect_manifest(xml):
     return {"package": PACKAGE, "version": manifest.get(ANDROID + "versionName"), "api": api, "identity": identity}
 
 
-def inspect_apk(apk, sdk):
+def inspect_apk(apk, sdk, local_devnet=False):
     require(apk.is_file(), f"APK file not found at {apk}.")
     tool_names = ("apkanalyzer.bat", "apksigner.bat") if os.name == "nt" else ("apkanalyzer", "apksigner")
     analyzers = sorted(sdk.glob(f"cmdline-tools/*/bin/{tool_names[0]}"))
@@ -85,7 +98,7 @@ def inspect_apk(apk, sdk):
     require(analyzers and signers, "Install Android SDK Command-line Tools and Build-Tools, then set ANDROID_HOME.")
     analyzer = next((path for path in analyzers if path.parent.parent.name == "latest"), analyzers[-1])
     xml = subprocess.check_output([str(analyzer), "manifest", "print", str(apk)], text=True, timeout=30)
-    report = inspect_manifest(xml)
+    report = inspect_manifest(xml, local_devnet)
     signing = subprocess.check_output([str(signers[-1]), "verify", "--print-certs", str(apk)], text=True, timeout=30)
     fingerprints = re.findall(r"certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\b", signing)
     require(fingerprints, "Android Build-Tools verified the APK without reporting a SHA-256 signer.")
@@ -108,7 +121,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def read_https(url, media_type):
+def read_endpoint(url, media_type):
     try:
         request = Request(url, headers={"User-Agent": "Kinrill-Review/1.0", "Accept": media_type})
         with build_opener(NoRedirect()).open(request, timeout=15) as response:
@@ -122,7 +135,7 @@ def read_https(url, media_type):
     except HTTPError as error:
         raise VerificationError(f"{url} returned HTTP {error.code}.") from error
     except URLError as error:
-        raise VerificationError(f"{url} is unreachable over trusted HTTPS ({error.reason}).") from error
+        raise VerificationError(f"{url} is unreachable ({error.reason}).") from error
     except TimeoutError as error:
         raise VerificationError(f"{url} did not respond before the timeout.") from error
     if media_type == "application/json":
@@ -275,7 +288,7 @@ def check_app_links(apk, read):
     return "verified"
 
 
-def check_services(apk, wallets=(), read=read_https, now=None, family=None):
+def check_services(apk, wallets=(), read=read_endpoint, now=None, family=None):
     now = int(time.time() * 1000) if now is None else now
 
     def api_object(path):
@@ -310,10 +323,32 @@ def check_services(apk, wallets=(), read=read_https, now=None, family=None):
     return verified
 
 
-def adb_shell(sdk, serial, *command):
+def adb_command(sdk, serial, *command):
     adb = sdk / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
     require(adb.is_file(), "Install Android SDK Platform-Tools to check a connected device.")
-    return subprocess.check_output([str(adb), "-s", serial, "shell", shlex.join(command)], text=True, timeout=15)
+    return subprocess.check_output([str(adb), "-s", serial, *command], text=True, timeout=15)
+
+
+def adb_shell(sdk, serial, *command):
+    return adb_command(sdk, serial, "shell", shlex.join(command))
+
+
+def check_local_device_api(api, connections, shell):
+    port = loopback_endpoint(api).port
+    endpoint = f"tcp:{port}"
+    require(any(line.split()[-2:] == [endpoint, endpoint] for line in connections.splitlines()),
+            f"Forward the local API with adb reverse {endpoint} {endpoint} on the selected device.")
+    # Keep netcat's stdin open long enough to read the loopback response.
+    response = shell("sh", "-c", f"{{ printf 'GET /health HTTP/1.0\\r\\nHost: 127.0.0.1:{port}\\r\\n\\r\\n'; sleep 1; }} | "
+                     f"toybox nc -w 5 127.0.0.1 {port}")
+    headers, _, body = response.replace("\r\n", "\n").partition("\n\n")
+    require(re.match(r"HTTP/1\.[01] 200\b", headers), "Android could not reach the local Kinrill API through ADB reverse.")
+    try:
+        health = json.loads(body)
+    except ValueError as error:
+        raise VerificationError("Android received an invalid response from the local Kinrill API.") from error
+    require(isinstance(health, dict), "Android received an invalid response from the local Kinrill API.")
+    return {"reverse_port": endpoint, "health": check_health(lambda _: health)}
 
 
 def check_device(apk, shell):
@@ -343,6 +378,7 @@ def main():
     parser.add_argument("apk", type=Path)
     parser.add_argument("--sdk-dir", type=Path, default=os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
     parser.add_argument("--apk-only", action="store_true", help="Inspect the signed APK without checking its deployment.")
+    parser.add_argument("--local-devnet", action="store_true", help="Check a loopback debug APK and its ADB reverse connection.")
     parser.add_argument("--wallet", action="append", default=[], help="Also read this wallet's balances through the deployed API.")
     parser.add_argument("--family", help="Also check a deployed Devnet Squads family's approvals, allowance and history reads.")
     parser.add_argument("--adb-serial", help="Check the exact APK and its App Links on this connected Android 12+ device.")
@@ -353,9 +389,12 @@ def main():
         require(args.family is None or WALLET.fullmatch(args.family), "Use a valid Solana Squads family address.")
         require(not (args.apk_only and (args.wallet or args.family or args.adb_serial)),
                 "--wallet, --family and --adb-serial require deployment checks.")
-        apk = inspect_apk(args.apk, args.sdk_dir)
+        require(not args.local_devnet or args.apk_only or args.adb_serial,
+                "Use --adb-serial to verify the local API connection on the selected device.")
+        apk = inspect_apk(args.apk, args.sdk_dir, args.local_devnet)
         if not args.apk_only:
-            require(public_host(apk["api"]) and public_host(apk["identity"]), "The APK still points to a local or placeholder host.")
+            require((args.local_devnet or public_host(apk["api"])) and public_host(apk["identity"]),
+                    "The APK must contain a public wallet identity and a public review API or a local Devnet API.")
             require(urlsplit(apk["identity"]).port in (None, 443), "Android App Links needs the HTTPS identity on port 443.")
         failures = {}
         services = {"status": "skipped; APK inspection only"}
@@ -366,13 +405,22 @@ def main():
                 services = error.verified
                 failures.update(error.failures)
         report = {"apk": apk, "deployment": services}
+        if args.local_devnet:
+            report["network_mode"] = "local_devnet"
         if not args.apk_only and not args.family:
             report["family_acceptance"] = "untested (pass --family with a Devnet Squads address)"
         if args.adb_serial:
+            device_shell = partial(adb_shell, args.sdk_dir, args.adb_serial)
             try:
-                report["device_app_links"] = check_device(apk, partial(adb_shell, args.sdk_dir, args.adb_serial))
+                report["device_app_links"] = check_device(apk, device_shell)
             except (VerificationError, subprocess.SubprocessError) as error:
                 failures["device_app_links"] = str(error)
+            if args.local_devnet:
+                try:
+                    reverse = adb_command(args.sdk_dir, args.adb_serial, "reverse", "--list")
+                    report["device_local_api"] = check_local_device_api(apk["api"], reverse, device_shell)
+                except (VerificationError, subprocess.SubprocessError) as error:
+                    failures["device_local_api"] = str(error)
         report["device_acceptance"] = "separate wallet connect and sign test"
         if failures:
             report["check_errors"] = failures
