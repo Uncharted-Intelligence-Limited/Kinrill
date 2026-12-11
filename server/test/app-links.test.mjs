@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { createApiServer } from '../api.mjs'
 import { serveAppLink } from '../app-links.mjs'
+
+test('wallet identity statements use the exact media type required by Solana Mobile', async () => {
+  const fingerprint = Array(32).fill('AB').join(':')
+  const server = createApiServer(null, { KINRILL_APP_CERT_FINGERPRINTS: fingerprint })
+  const [route] = server.listeners('request')
+  let body
+  let headers
+  await route({ method: 'GET', url: '/.well-known/assetlinks.json' }, {
+    writeHead(code, values) {
+      assert.equal(code, 200)
+      headers = values
+    },
+    end(content) { body = content },
+  })
+  assert.equal(headers['Content-Type'], 'application/json')
+  assert.deepEqual(JSON.parse(body), [{ relation: ['delegate_permission/common.handle_all_urls'], target: {
+    namespace: 'android_app', package_name: 'com.uncharted.kinrill', sha256_cert_fingerprints: [fingerprint],
+  } }])
+})
 
 test('browser fallback opens the matching app route with the original fragment', () => {
   for (const kind of ['family', 'member', 'pay', 'approval']) {

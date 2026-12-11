@@ -38,9 +38,11 @@ export function createApiServer(walletIcon, env = process.env) {
     }
     if (request.method === 'GET' && serveAppLink(response, path)) return
     if (path === '/.well-known/assetlinks.json' && request.method === 'GET' && fingerprints.length) {
-      return json(response, 200, [{ relation: ['delegate_permission/common.handle_all_urls'], target: {
+      // Solana Mobile's verifier requires an exact application/json media type.
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' })
+      return response.end(JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'], target: {
         namespace: 'android_app', package_name: 'com.uncharted.kinrill', sha256_cert_fingerprints: fingerprints,
-      } }], 'public, max-age=300')
+      } }]))
     }
     if (path === '/api/quotes' && request.method === 'GET') {
       try {
