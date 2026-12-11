@@ -214,7 +214,7 @@ fun FamilyVaultScreen(
     val allowancesByMember = state.limits.groupBy { it.member }
     val familyName = state.savedFamilies.firstOrNull { it.address == state.family }?.name
     val activity = if (state.admin) state.receipts else state.address?.let { wallet ->
-        state.receipts.filter { it.member == wallet || it.feePayer == wallet }
+        state.receipts.filter { it.activityWallet == wallet || it.feePayer == wallet }
     }.orEmpty()
     val activityReceipts = (activity + state.submittedReceipts).distinctBy(FamilyReceipt::id).sortedWith(
         compareByDescending<FamilyReceipt> { it.status in setOf("Awaiting confirmation", "Checking wallet submission") }
@@ -410,9 +410,7 @@ fun FamilyVaultScreen(
                     Page.Home -> if (state.family != null && !state.admin) {
                         MemberHome(
                             limits = ownAllowances, chainTime = state.chainTime, loading = state.familyAccessLoading,
-                            payments = activity.filter {
-                                it.member == state.address && it.status == "Confirmed" && it.amount?.signum() != 1
-                            }.take(3),
+                            payments = activity.filter { it.member == state.address && it.status == "Confirmed" }.take(3),
                             sentRequestCount = state.sentPaymentRequests.size,
                             prices = state.priceSnapshot, currencyCode = state.referenceCurrency, onCurrency = { showReferenceCurrencies = true },
                             onScan = onScanCode, onRequest = { openAction(FamilyAction.Pay, request = true) },
@@ -602,10 +600,10 @@ fun FamilyVaultScreen(
                             SentPaymentRequestList(state.sentPaymentRequests) { selectedSentRequestId = it }
                         }
                         val members = if (state.admin) {
-                            (state.limits.map { it.member } + activity.mapNotNull { it.member }).distinct().sorted()
+                            (state.limits.map { it.member } + activity.mapNotNull { it.activityWallet }).distinct().sorted()
                         } else emptyList()
                         val memberFilter = activityMember?.takeIf { state.admin && it in members }
-                        val receipts = activityReceipts.filter { memberFilter == null || it.member == memberFilter }
+                        val receipts = activityReceipts.filter { memberFilter == null || it.activityWallet == memberFilter }
                         Panel {
                             if (members.isNotEmpty()) {
                                 Text("Filter by wallet", style = MaterialTheme.typography.titleSmall)
@@ -1086,7 +1084,7 @@ private fun ReceiptRow(receipt: FamilyReceipt, wallet: String?, onOpen: () -> Un
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (receipt.status in setOf("Failed", "Expired")) colors.error else colors.onSurface)
             val details = listOfNotNull(
-                receipt.member?.let { if (it == wallet) "Your wallet" else "Wallet ${shorten(it)}" },
+                receipt.activityWallet?.let { if (it == wallet) "Your wallet" else "Wallet ${shorten(it)}" },
                 receipt.recipient?.let { "To ${shorten(it)}" },
                 receipt.timestampSeconds?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it * 1_000)) },
             )

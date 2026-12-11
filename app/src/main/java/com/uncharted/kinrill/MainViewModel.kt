@@ -450,8 +450,9 @@ class MainViewModel(application: Application, private val savedState: SavedState
                 entry.optString("allowance").takeIf(String::isNotEmpty),
                 allowances = entry.optJSONArray("allowances")?.let { addresses -> List(addresses.length()) { addresses.getString(it) } }.orEmpty(),
                 asset = if (entry.optString("asset") == "SOL") ReceiptAsset.SOL else ReceiptAsset.USDC,
-                slot = entry.optLong("slot").takeIf { it > 0 })
-        }.filter { member == null || it.member == member || it.feePayer == member }
+                slot = entry.optLong("slot").takeIf { it > 0 },
+                contributor = entry.optString("contributor").takeIf(solanaAddress::matches))
+        }.filter { member == null || it.activityWallet == member || it.feePayer == member }
         return ActivityPage(receipts,
             response.optString("nextCursor").takeIf { !response.isNull("nextCursor") && Regex("[A-Za-z0-9_-]{1,1200}").matches(it) },
             response.optBoolean("detailsIncomplete") || entries.any { !it.optBoolean("detailsAvailable", true) })

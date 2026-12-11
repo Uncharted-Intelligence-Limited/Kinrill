@@ -96,8 +96,10 @@ data class FamilyReceipt(
     val allowances: List<String> = emptyList(),
     val asset: ReceiptAsset = ReceiptAsset.USDC,
     val slot: Long? = null,
+    val contributor: String? = null,
 ) {
     val id: String get() = signature ?: requireNotNull(localId)
+    val activityWallet: String? get() = member ?: contributor
     fun amountText(): String? = amount?.let { "${formatAmount(it, asset.decimals)} ${asset.name}" }
     fun explorerUrl(): String? = signature?.takeIf { status != "Expired" && Regex("[1-9A-HJ-NP-Za-km-z]{80,90}").matches(it) }
         ?.let { "https://explorer.solana.com/tx/$it?cluster=devnet" }

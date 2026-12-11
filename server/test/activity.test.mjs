@@ -241,7 +241,7 @@ test('only attributes a vault credit to a single signer with matching direct USD
       instructions: [deposit(member, target, 200_000), deposit(member, target, 300_000)],
     }
     const details = { title: `${title} vault funded`, amount: 500_000n }
-    assert.deepEqual(describeActivity(transaction(input), family), { ...details, member: member.toBase58() })
+    assert.deepEqual(describeActivity(transaction(input), family), { ...details, contributor: member.toBase58() })
 
     for (const overrides of [
       { signers: [payer] },
@@ -341,8 +341,8 @@ test('finds a member receipt in their wallet history and excludes unrelated wall
   const { activity, detailsIncomplete } = await loadActivity(family, member)
   assert.equal(search.mock.callCount(), 2)
   assert.equal(detailsIncomplete, true)
-  assert.deepEqual(activity.map(({ signature, member: payer, amount }) => [signature, payer, amount]),
-    [['member-receipt', member.toBase58(), -250_000n], ['member-funding', member.toBase58(), 100_000n]])
+  assert.deepEqual(activity.map(({ signature, member: spender, contributor, amount }) => [signature, spender, contributor, amount]),
+    [['member-receipt', member.toBase58(), undefined, -250_000n], ['member-funding', undefined, member.toBase58(), 100_000n]])
 })
 
 test('attributes an executed request only when the stored consent and exact CPI transfer match', async (t) => {

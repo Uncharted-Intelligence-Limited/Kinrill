@@ -216,7 +216,7 @@ class FamilyVaultScreenTest {
         state.value = state.value.copy(address = owner, limits = listOf(limit), receipts = listOf(
             FamilyReceipt("request-signature", "Approved payment request", "Confirmed", -5_000_000.toBigInteger(), member),
             FamilyReceipt("allowance-signature", "Allowance payment", "Confirmed", -2_000_000.toBigInteger(), former),
-            FamilyReceipt("contribution", "Credit vault funded", "Confirmed", 3_000_000.toBigInteger(), member),
+            FamilyReceipt("contribution", "Credit vault funded", "Confirmed", 3_000_000.toBigInteger(), contributor = member),
             FamilyReceipt("fund-signature", "Spending vault funded", "Confirmed", 20_000_000.toBigInteger(), feePayer = owner),
         ))
         openScreen()
@@ -831,7 +831,7 @@ class FamilyVaultScreenTest {
             receipts = listOf(
                 FamilyReceipt("one", "Your payment", "Confirmed", null, member = "wallet-a"),
                 FamilyReceipt("two", "Another member's payment", "Confirmed", null, member = "wallet-b"),
-                FamilyReceipt("three", "Your vault deposit", "Confirmed", 1_000_000.toBigInteger(), member = "wallet-a", feePayer = "sponsor"),
+                FamilyReceipt("three", "Your vault deposit", "Confirmed", 1_000_000.toBigInteger(), contributor = "wallet-a", feePayer = "sponsor"),
             ),
             submittedReceipts = listOf(FamilyReceipt("four", "Submitted payment", "Awaiting confirmation", null)),
         )

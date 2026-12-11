@@ -20,6 +20,7 @@ export type ActivityItem = {
   title: string
   failed: boolean
   member?: string
+  contributor?: string
   recipient?: string
   feePayer?: string
   allowance?: string
@@ -33,7 +34,7 @@ const vaultExecute = Buffer.from(generated.vaultTransactionExecuteInstructionDis
 const configExecute = Buffer.from(generated.configTransactionExecuteInstructionDiscriminator)
 const configAccount = Buffer.from(generated.configTransactionDiscriminator)
 const requestMemo = /^Kinrill request ([a-f0-9]{64})$/
-type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'asset' | 'member' | 'recipient' | 'allowance' | 'allowances'>
+type ActivityDetails = Pick<ActivityItem, 'title' | 'amount' | 'asset' | 'member' | 'contributor' | 'recipient' | 'allowance' | 'allowances'>
 const nativeMint = NATIVE_MINT.toBase58()
 const lendingActions = new Map(Object.entries({
   deposit_reserve_liquidity_and_obligation_collateral_v2: { mintIndex: 5, savings: 'Supplied USDC to savings', credit: 'Placed SOL as collateral', creditMint: nativeMint, direction: 'deposit' },
@@ -134,7 +135,7 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey, c
     const feePayer = accounts?.[0]?.pubkey.toBase58()
     if (personalWallet && !accounts?.some(({ pubkey }) => familyAddresses.has(pubkey.toBase58()))) continue
     const details = describeActivity(transaction ?? null, multisigPda, vaults, configurations)
-    if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet) continue
+    if (personalWallet && feePayer !== personalWallet && details.member !== personalWallet && details.contributor !== personalWallet) continue
     activity.push({ signature: entry.signature, slot: entry.slot, timestamp: entry.blockTime ?? null, failed: !!(entry.err ?? transaction?.meta?.err),
       feePayer, detailsAvailable: !!transaction, ...details })
     if (activity.length === activityPageSize) break
@@ -237,7 +238,7 @@ export function describeActivity(
     const contributor = contributions[0]?.wallet
     const exactContribution = contributor && contributions.every(({ wallet }) => wallet === contributor) &&
       contributions.reduce((total, { amount }) => total + amount, 0n) === fundedVault.delta
-    return { title: fundedVault.title, amount: fundedVault.delta, ...(exactContribution ? { member: contributor } : {}) }
+    return { title: fundedVault.title, amount: fundedVault.delta, ...(exactContribution ? { contributor } : {}) }
   }
   return describeSolTransfer(transaction, multisig, vaults) ?? describeConfiguration(transaction, multisig, configurations) ?? { title: 'Family account transaction' }
 }
