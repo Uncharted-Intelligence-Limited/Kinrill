@@ -1,13 +1,18 @@
 package com.uncharted.kinrill.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -25,8 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -47,8 +53,15 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EarningsPlanDialog(
-    supplied: BigInteger?, supplyApy: Double?, savedPercent: Int?, revision: Long?, busy: Boolean,
-    feedback: String?, onRefresh: () -> Unit, onSave: ((Int?, Long) -> Unit)?, onDismiss: () -> Unit,
+    supplied: BigInteger?,
+    supplyApy: Double?,
+    savedPercent: Int?,
+    revision: Long?,
+    busy: Boolean,
+    feedback: String?,
+    onRefresh: () -> Unit,
+    onSave: ((Int?, Long) -> Unit)?,
+    onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val amountFormat = remember {
@@ -79,126 +92,187 @@ internal fun EarningsPlanDialog(
         estimateEarningsPlan(balance, annualPercent, sharePercent)
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy || submittedRevision == null) onDismiss() },
-        title = { Text("Plan earnings sharing") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                plan.getOrNull()?.let { projected ->
-                    Panel {
-                        Metric("Avg. monthly for family", "${amountFormat.format(projected.monthlyShared)} USDC")
-                        Text("${amountFormat.format(projected.annualEarnings)} USDC estimated annually")
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Metric("Shared annually", "${amountFormat.format(projected.annualShared)} USDC", Modifier.weight(1f))
-                            Metric("Kept annually", "${amountFormat.format(projected.annualRetained)} USDC", Modifier.weight(1f))
+    KinrillModalSheet(
+        title = "Plan earnings sharing",
+        dismissable = !busy || submittedRevision == null,
+        onDismiss = { if (!busy || submittedRevision == null) onDismiss() },
+        headerTrailing = {
+            FilledTonalButton(onClick = onDismiss, enabled = !busy || submittedRevision == null) { Text("Done") }
+        },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            plan.getOrNull()?.let { projected ->
+                ExpressiveCard(cornerRadius = 24.dp) {
+                    Metric("Avg. monthly for family", "${amountFormat.format(projected.monthlyShared)} USDC")
+                    Text("${amountFormat.format(projected.annualEarnings)} USDC estimated annually", color = colors.onSurfaceVariant)
+                    Row(
+                        Modifier.fillMaxWidth().height(10.dp).clip(CircleShape),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (sharePercent > 0) {
+                            Box(Modifier.weight(sharePercent.toFloat()).fillMaxHeight().clip(CircleShape).background(colors.primary))
+                        }
+                        if (sharePercent < 100) {
+                            Box(Modifier.weight((100 - sharePercent).toFloat()).fillMaxHeight().clip(CircleShape).background(colors.secondaryContainer))
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExpressiveMetricTile("Shared annually", "${amountFormat.format(projected.annualShared)} USDC", Modifier.weight(1f))
+                        ExpressiveMetricTile("Kept annually", "${amountFormat.format(projected.annualRetained)} USDC", Modifier.weight(1f))
+                    }
                 }
-                OutlinedTextField(principal, { principal = it }, Modifier.fillMaxWidth(), label = { Text("Principal in USDC") },
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                OutlinedTextField(apy, { apy = it }, Modifier.fillMaxWidth(), label = { Text("Assumed APY (%)") },
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                Column {
-                    Text("Share $sharePercent% of earnings", style = MaterialTheme.typography.labelLarge)
-                    Slider(
-                        state = share,
-                        onValueChange = { share.value = it },
-                        modifier = Modifier.fillMaxWidth().semantics {
-                            contentDescription = "Earnings share"
-                            stateDescription = "$sharePercent percent"
-                        },
+            }
+            OutlinedTextField(
+                principal, { principal = it }, Modifier.fillMaxWidth(),
+                label = { Text("Principal in USDC") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+            OutlinedTextField(
+                apy, { apy = it }, Modifier.fillMaxWidth(),
+                label = { Text("Assumed APY (%)") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+            ExpressiveCard(cornerRadius = 22.dp) {
+                Text("Share $sharePercent% of earnings", style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    state = share,
+                    onValueChange = { share.value = it },
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = "Earnings share"
+                        stateDescription = "$sharePercent percent"
+                    },
+                )
+            }
+            if (principal.isNotBlank() && apy.isNotBlank()) {
+                plan.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+            }
+            TextButton(onClick = {
+                principal = "20000"
+                apy = "5"
+                share.value = 60f
+            }) { Text("Use example amounts") }
+            Text(
+                "Uses a fixed APY and principal for one year. Excludes fees and losses. Share actual earnings from redeemed USDC.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            if (onSave != null) {
+                Text(
+                    "Save the split for all family administrators. Anyone with the Devnet vault address can see it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                if (revision == null) {
+                    TextButton(onClick = onRefresh, enabled = !busy) { Text("Refresh shared split") }
+                } else if (draftRevision != revision) {
+                    Text(
+                        if (draftRevision == null) "The shared split is ready to load." else "The shared split changed while you were editing.",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                }
-                if (principal.isNotBlank() && apy.isNotBlank()) {
-                    plan.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
-                }
-                TextButton(onClick = {
-                    principal = "20000"
-                    apy = "5"
-                    share.value = 60f
-                }) { Text("Use example amounts") }
-                Text("Uses a fixed APY and principal for one year. Excludes fees and losses. Share actual earnings from redeemed USDC.",
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (onSave != null) {
-                    Text("Save the split for all family administrators. Anyone with the Devnet vault address can see it.",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    if (revision == null) {
-                        TextButton(onClick = onRefresh, enabled = !busy) { Text("Refresh shared split") }
-                    } else if (draftRevision != revision) {
-                        Text(if (draftRevision == null) "The shared split is ready to load." else "The shared split changed while you were editing.",
-                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = {
-                            draftRevision = revision
-                            share.value = savedPercent?.toFloat() ?: 60f
-                            submittedRevision = null
-                        }, enabled = !busy) { Text("Load current split") }
-                    } else {
-                        FilledTonalButton(onClick = {
+                    TextButton(onClick = {
+                        draftRevision = revision
+                        share.value = savedPercent?.toFloat() ?: 60f
+                        submittedRevision = null
+                    }, enabled = !busy) { Text("Load current split") }
+                } else {
+                    Button(
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        onClick = {
                             submittedRevision = revision
                             submittedPercent = sharePercent
                             onSave(sharePercent, revision)
-                        }, enabled = !busy) { Text(if (busy && submittedRevision != null) "Saving split…" else "Save split") }
-                        if (savedPercent != null) TextButton(onClick = {
+                        },
+                        enabled = !busy,
+                    ) { Text(if (busy && submittedRevision != null) "Saving split…" else "Save split") }
+                    if (savedPercent != null) {
+                        TextButton(onClick = {
                             submittedRevision = revision
                             submittedPercent = null
                             onSave(null, revision)
                         }, enabled = !busy) { Text("Clear saved split") }
-                        if (!busy && submittedRevision != null && feedback != null) {
-                            Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
-                        }
+                    }
+                    if (!busy && submittedRevision != null && feedback != null) {
+                        Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss, enabled = !busy || submittedRevision == null) { Text("Done") } },
-    )
+        }
+    }
 }
 
 @Composable
 internal fun EarningsShareDialog(
-    earnings: SavingsEarnings, sharePercent: Int?, onDismiss: () -> Unit, onReview: (String) -> Unit,
+    earnings: SavingsEarnings,
+    sharePercent: Int?,
+    onDismiss: () -> Unit,
+    onReview: (String) -> Unit,
 ) {
     val available = earnings.available ?: BigInteger.ZERO
     val suggestion = sharePercent?.let(earnings::suggestedShare)
     val prefilled = if (sharePercent == null) available else suggestion ?: BigInteger.ZERO
-    var amount by rememberSaveable { mutableStateOf(prefilled.takeIf { it.signum() > 0 }?.toBigDecimal(UsdcDecimals)?.stripTrailingZeros()?.toPlainString().orEmpty()) }
+    var amount by rememberSaveable {
+        mutableStateOf(prefilled.takeIf { it.signum() > 0 }?.toBigDecimal(UsdcDecimals)?.stripTrailingZeros()?.toPlainString().orEmpty())
+    }
     val requested = runCatching { parseAmount(amount, UsdcDecimals) }.getOrNull()
     val valid = earnings.complete && requested != null && requested <= available
     val colors = MaterialTheme.colorScheme
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Share redeemed earnings") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Metric("Available redeemed earnings", "${formatAmount(available)} USDC")
-                if (suggestion != null) {
-                    Text("Saved split · $sharePercent%", style = MaterialTheme.typography.labelLarge)
-                    Text("${formatAmount(suggestion)} USDC suggested after confirmed transfers.",
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                } else if (sharePercent != null) {
-                    Text("Suggested transfer unavailable.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                }
-                OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount in USDC") },
-                    singleLine = true, isError = amount.isNotBlank() && !valid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    supportingText = {
-                        Text(when {
-                            !earnings.complete -> "Refresh the savings history before sharing."
-                            requested != null && requested > available -> "This exceeds available redeemed earnings."
-                            amount.isNotBlank() && requested == null -> "Enter a positive USDC amount with up to six decimal places."
-                            else -> "Moves from Savings to Spending after approval."
-                        })
-                    },
+    KinrillModalSheet(
+        title = "Share redeemed earnings",
+        onDismiss = onDismiss,
+        headerTrailing = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ExpressiveMetricTile("Available redeemed earnings", "${formatAmount(available)} USDC", Modifier.fillMaxWidth())
+            if (suggestion != null) {
+                ExpressivePill("Saved split · $sharePercent%", colors.secondaryContainer, colors.onSecondaryContainer)
+                Text(
+                    "${formatAmount(suggestion)} USDC suggested after confirmed transfers.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
                 )
-                if (valid && requested != null) {
-                    Text("${formatAmount(available - requested)} USDC of redeemed earnings will stay in Savings.",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
+            } else if (sharePercent != null) {
+                Text("Suggested transfer unavailable.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        confirmButton = { Button(onClick = { onReview(amount.trim()) }, enabled = valid) { Text("Review") } },
-    )
+            OutlinedTextField(
+                amount, { amount = it }, Modifier.fillMaxWidth(),
+                label = { Text("Amount in USDC") },
+                singleLine = true,
+                isError = amount.isNotBlank() && !valid,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                supportingText = {
+                    Text(when {
+                        !earnings.complete -> "Refresh the savings history before sharing."
+                        requested != null && requested > available -> "This exceeds available redeemed earnings."
+                        amount.isNotBlank() && requested == null -> "Enter a positive USDC amount with up to six decimal places."
+                        else -> "Moves from Savings to Spending after approval."
+                    })
+                },
+            )
+            if (valid) {
+                Text(
+                    "${formatAmount(available - requested)} USDC of redeemed earnings will stay in Savings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        Button(
+            onClick = { onReview(amount.trim()) },
+            enabled = valid,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text("Review") }
+    }
 }

@@ -3,12 +3,14 @@ package com.uncharted.kinrill.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -51,15 +53,17 @@ internal fun CreditPositionRisk(market: JSONObject?) {
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = if (risk == LiquidationRisk.BelowWarning) colors.surfaceContainerHigh else colors.errorContainer,
-        contentColor = if (risk == LiquidationRisk.BelowWarning) colors.onSurface else colors.onErrorContainer,
+        shape = RoundedCornerShape(20.dp),
+        color = if (risk == LiquidationRisk.BelowWarning) colors.secondaryContainer else colors.errorContainer,
+        contentColor = if (risk == LiquidationRisk.BelowWarning) colors.onSecondaryContainer else colors.onErrorContainer,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(risk.label, style = MaterialTheme.typography.titleSmall)
-            Text("Kamino LTV ${percent(ltv.toDouble())} · Liquidation threshold ${percent(threshold.toDouble())}",
-                style = MaterialTheme.typography.bodyMedium)
-            market?.optLong("chainTime")?.takeIf { it > 0 }?.let { timestamp ->
+            Text(
+                "Kamino LTV ${percent(ltv.toDouble())} · Liquidation threshold ${percent(threshold.toDouble())}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            market.optLong("chainTime").takeIf { it > 0 }?.let { timestamp ->
                 val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestamp * 1_000))
                 Text("Devnet oracle snapshot · $date", style = MaterialTheme.typography.bodySmall)
             }
@@ -97,65 +101,96 @@ internal fun CreditPlanDialog(state: WalletUiState, onDismiss: () -> Unit) {
     val usd = remember { referenceMoneyFormatter(DefaultReferenceCurrency) }
     val usdPrice = remember { referenceMoneyFormatter(DefaultReferenceCurrency, tokenPrice = true) }
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Plan SOL-backed borrowing") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (example) "Example market inputs" else "Kamino Devnet settings · CoinGecko USDC price",
-                    style = MaterialTheme.typography.titleSmall)
-                if (!example && quotes?.stale == true) {
-                    Text("Using saved CoinGecko prices.", color = colors.onSurfaceVariant)
-                }
-                if (threshold != null && borrowFactor != null && usdcPrice != null) {
-                    Text("Liquidation threshold ${percent(threshold.toDouble())} · Borrow factor ${borrowFactor.stripTrailingZeros().toPlainString()}×",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Text("USDC price ${usdPrice.format(usdcPrice)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-                if (!example) CoinGeckoAttribution()
-                CreditPlanField("SOL collateral", collateral) { collateral = it }
-                CreditPlanField("Total USDC debt", debt) { debt = it }
-                CreditPlanField("SOL price (USD)", solPrice) { solPrice = it }
-                if (estimate != null) Panel {
-                    Metric("Estimated collateral value", usd.format(estimate.collateralUsd))
-                    Metric("Risk-adjusted LTV", percent(estimate.adjustedLtv.toDouble()))
-                    Metric("Estimated liquidation buffer", usd.format(estimate.liquidationBufferUsd))
-                    estimate.estimatedLiquidationSolUsd?.let {
-                        Metric("Estimated liquidation price", "${usdPrice.format(it)} per SOL")
+
+    KinrillModalSheet(
+        title = "Plan SOL-backed borrowing",
+        subtitle = if (example) "Example market inputs" else "Kamino Devnet settings · CoinGecko USDC price",
+        onDismiss = onDismiss,
+        headerTrailing = { FilledTonalButton(onClick = onDismiss) { Text("Done") } },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!example && quotes?.stale == true) {
+                Text("Using saved CoinGecko prices.", color = colors.onSurfaceVariant)
+            }
+            if (threshold != null && borrowFactor != null && usdcPrice != null) {
+                Text(
+                    "Liquidation threshold ${percent(threshold.toDouble())} · Borrow factor ${borrowFactor.stripTrailingZeros().toPlainString()}×",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Text("USDC price ${usdPrice.format(usdcPrice)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            if (!example) CoinGeckoAttribution()
+            CreditPlanField("SOL collateral", collateral) { collateral = it }
+            CreditPlanField("Total USDC debt", debt) { debt = it }
+            CreditPlanField("SOL price (USD)", solPrice) { solPrice = it }
+            if (estimate != null) {
+                ExpressiveCard(cornerRadius = 24.dp) {
+                    if (threshold != null) {
+                        CreditHealthGauge(ltv = estimate.adjustedLtv.toFloat(), liquidationThreshold = threshold.toFloat())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExpressiveMetricTile("Estimated collateral value", usd.format(estimate.collateralUsd), Modifier.weight(1f))
+                        ExpressiveMetricTile("Risk-adjusted LTV", percent(estimate.adjustedLtv.toDouble()), Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExpressiveMetricTile("Estimated liquidation buffer", usd.format(estimate.liquidationBufferUsd), Modifier.weight(1f))
+                        estimate.estimatedLiquidationSolUsd?.let {
+                            ExpressiveMetricTile("Estimated liquidation price", "${usdPrice.format(it)} per SOL", Modifier.weight(1f))
+                        }
                     }
                     val risk = liquidationRisk(estimate.adjustedLtv, threshold)
                     risk?.let {
-                        Text(it.label, color = if (it == LiquidationRisk.BelowWarning) colors.onSurfaceVariant else colors.error)
+                        ExpressivePill(
+                            text = it.label,
+                            containerColor = if (it == LiquidationRisk.BelowWarning) colors.secondaryContainer else colors.errorContainer,
+                            contentColor = if (it == LiquidationRisk.BelowWarning) colors.onSecondaryContainer else colors.onErrorContainer,
+                        )
                     }
-                } else {
-                    Text(if (example || marketInputs) "Enter a positive collateral amount and SOL price, and a nonnegative USDC debt."
-                        else "Market inputs are unavailable. Load the example or refresh the market.",
-                        color = colors.onSurfaceVariant)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            } else {
+                Text(
+                    if (example || marketInputs) "Enter a positive collateral amount and SOL price, and a nonnegative USDC debt."
+                    else "Market inputs are unavailable. Load the example or refresh the market.",
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    example = true
+                    collateral = "20"
+                    debt = "400"
+                    solPrice = "100"
+                }) { Text("Load example") }
+                if (marketInputs) {
                     TextButton(onClick = {
-                        example = true
-                        collateral = "20"
-                        debt = "400"
-                        solPrice = "100"
-                    }) { Text("Load example") }
-                    if (marketInputs) TextButton(onClick = {
                         example = false
                         solPrice = marketSolPrice.orEmpty()
                     }) { Text("Use market inputs") }
                 }
-                Text("This scenario holds debt and rates fixed. Kamino uses its Devnet oracles and current position to determine borrowing and liquidation.",
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+            Text(
+                "This scenario holds debt and rates fixed. Kamino uses its Devnet oracles and current position to determine borrowing and liquidation.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
 private fun CreditPlanField(label: String, value: String, onChange: (String) -> Unit) {
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    OutlinedTextField(
+        value, onChange,
+        Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        singleLine = true,
+        shape = RoundedCornerShape(18.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    )
 }
 
 private fun BigDecimal.input() = stripTrailingZeros().toPlainString()

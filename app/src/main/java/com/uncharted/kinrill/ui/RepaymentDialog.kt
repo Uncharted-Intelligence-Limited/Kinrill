@@ -5,10 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -28,8 +29,12 @@ import java.math.BigInteger
 
 @Composable
 internal fun RepaymentDialog(
-    debt: BigInteger?, credit: BigInteger?, onRefresh: () -> Unit, onFund: () -> Unit,
-    onDismiss: () -> Unit, onReview: (String) -> Unit,
+    debt: BigInteger?,
+    credit: BigInteger?,
+    onRefresh: () -> Unit,
+    onFund: () -> Unit,
+    onDismiss: () -> Unit,
+    onReview: (String) -> Unit,
 ) {
     var amount by rememberSaveable { mutableStateOf("") }
     var fullDebt by rememberSaveable { mutableStateOf(false) }
@@ -43,46 +48,57 @@ internal fun RepaymentDialog(
     val canReview = requested != null && debt?.signum() != 0 && !missingFunds && (!fullDebt || canPayFull)
     val displayedAmount = if (fullDebt) outstanding?.toBigDecimal(UsdcDecimals)?.stripTrailingZeros()?.toPlainString().orEmpty() else amount
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Repay USDC") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Panel {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric("Kamino debt", debt?.let(::usdc) ?: "—", Modifier.weight(1f))
-                        Metric("Available in Credit", credit?.let(::usdc) ?: "—", Modifier.weight(1f))
-                    }
-                    if (gap != null && gap.signum() > 0) {
-                        Text("${usdc(gap)} more needed to repay the full debt.", color = colors.onSurfaceVariant)
-                    }
+    KinrillModalSheet(
+        title = "Repay USDC",
+        onDismiss = onDismiss,
+        headerTrailing = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ExpressiveCard(cornerRadius = 24.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExpressiveMetricTile("Kamino debt", debt?.let(::usdc) ?: "—", Modifier.weight(1f))
+                    ExpressiveMetricTile("Available in Credit", credit?.let(::usdc) ?: "—", Modifier.weight(1f))
                 }
-                OutlinedTextField(displayedAmount, { amount = it; fullDebt = false }, Modifier.fillMaxWidth(),
-                    label = { Text("Amount in USDC") }, singleLine = true, isError = missingFunds,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), supportingText = {
-                        Text(when {
-                            missingFunds -> "This amount exceeds the USDC in Credit."
-                            fullDebt -> "Estimated now. The full repayment includes interest accrued by execution."
-                            else -> "Credit funds this repayment after proposal approval."
-                        })
-                    },
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { fullDebt = true }, enabled = canPayFull) { Text("Use full debt") }
-                    if (gap != null && gap.signum() > 0) {
-                        credit?.takeIf { it.signum() > 0 }?.let { available ->
-                            TextButton(onClick = {
-                                amount = available.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()
-                                fullDebt = false
-                            }) { Text("Use available USDC") }
-                        }
-                        TextButton(onClick = onFund) { Text("Add USDC to Credit") }
-                    }
-                    TextButton(onClick = onRefresh) { Text("Refresh balances") }
+                if (gap != null && gap.signum() > 0) {
+                    Text("${usdc(gap)} more needed to repay the full debt.", color = colors.onSurfaceVariant)
                 }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        confirmButton = { Button(onClick = { onReview(if (fullDebt) "all" else amount.trim()) }, enabled = canReview) { Text("Review") } },
-    )
+            OutlinedTextField(
+                displayedAmount, { amount = it; fullDebt = false }, Modifier.fillMaxWidth(),
+                label = { Text("Amount in USDC") },
+                singleLine = true,
+                isError = missingFunds,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                supportingText = {
+                    Text(when {
+                        missingFunds -> "This amount exceeds the USDC in Credit."
+                        fullDebt -> "Estimated now. The full repayment includes interest accrued by execution."
+                        else -> "Credit funds this repayment after proposal approval."
+                    })
+                },
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { fullDebt = true }, enabled = canPayFull) { Text("Use full debt") }
+                if (gap != null && gap.signum() > 0) {
+                    credit?.takeIf { it.signum() > 0 }?.let { available ->
+                        TextButton(onClick = {
+                            amount = available.toBigDecimal(UsdcDecimals).stripTrailingZeros().toPlainString()
+                            fullDebt = false
+                        }) { Text("Use available USDC") }
+                    }
+                    TextButton(onClick = onFund) { Text("Add USDC to Credit") }
+                }
+                TextButton(onClick = onRefresh) { Text("Refresh balances") }
+            }
+        }
+        Button(
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            onClick = { onReview(if (fullDebt) "all" else amount.trim()) },
+            enabled = canReview,
+        ) { Text("Review") }
+    }
 }

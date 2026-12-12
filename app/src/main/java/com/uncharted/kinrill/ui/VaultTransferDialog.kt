@@ -3,10 +3,11 @@ package com.uncharted.kinrill.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -29,8 +30,12 @@ import java.math.BigInteger
 
 @Composable
 internal fun VaultTransferDialog(
-    source: String, balance: BigInteger?, fixedDestination: String?, initialAmount: String,
-    onDismiss: () -> Unit, onReview: (amount: String, destination: String) -> Unit,
+    source: String,
+    balance: BigInteger?,
+    fixedDestination: String?,
+    initialAmount: String,
+    onDismiss: () -> Unit,
+    onReview: (amount: String, destination: String) -> Unit,
 ) {
     val destinations = listOf("spending", "savings", "credit") - source
     var destination by rememberSaveable(source, fixedDestination) { mutableStateOf(fixedDestination ?: destinations.first()) }
@@ -43,35 +48,51 @@ internal fun VaultTransferDialog(
         else -> null
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Move USDC") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Metric("Available in ${source.replaceFirstChar(Char::uppercase)}", balance?.let(::usdc) ?: "—")
-                if (fixedDestination == null) {
-                    Text("To vault", style = MaterialTheme.typography.labelLarge)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        destinations.forEachIndexed { index, name ->
-                            SegmentedButton(selected = destination == name, onClick = { destination = name },
-                                shape = SegmentedButtonDefaults.itemShape(index, destinations.size)) {
-                                Text(name.replaceFirstChar(Char::uppercase))
-                            }
+    KinrillModalSheet(
+        title = "Move USDC",
+        onDismiss = onDismiss,
+        headerTrailing = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ExpressiveMetricTile("Available in ${source.replaceFirstChar(Char::uppercase)}", balance?.let(::usdc) ?: "—", Modifier.fillMaxWidth())
+            if (fixedDestination == null) {
+                Text("To vault", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    destinations.forEachIndexed { index, name ->
+                        SegmentedButton(
+                            selected = destination == name,
+                            onClick = { destination = name },
+                            shape = SegmentedButtonDefaults.itemShape(index, destinations.size),
+                        ) {
+                            Text(name.replaceFirstChar(Char::uppercase))
                         }
                     }
-                } else {
-                    Text("To ${fixedDestination.replaceFirstChar(Char::uppercase)}", style = MaterialTheme.typography.titleMedium)
                 }
-                OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), label = { Text("Amount in USDC") },
-                    singleLine = true, isError = amountError != null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    supportingText = amountError?.let { error -> { Text(error) } })
-                Text("Funds move when the approved proposal is executed.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("To ${fixedDestination.replaceFirstChar(Char::uppercase)}", style = MaterialTheme.typography.titleMedium)
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        confirmButton = {
-            Button(onClick = { onReview(amount.trim(), destination) }, enabled = requested != null && !exceedsBalance) { Text("Review") }
-        },
-    )
+            OutlinedTextField(
+                amount, { amount = it }, Modifier.fillMaxWidth(),
+                label = { Text("Amount in USDC") },
+                singleLine = true,
+                isError = amountError != null,
+                shape = RoundedCornerShape(18.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                supportingText = amountError?.let { error -> { Text(error) } },
+            )
+            Text(
+                "Funds move when the approved proposal is executed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            onClick = { onReview(amount.trim(), destination) },
+            enabled = requested != null && !exceedsBalance,
+        ) { Text("Review") }
+    }
 }

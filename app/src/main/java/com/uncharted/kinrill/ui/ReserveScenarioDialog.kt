@@ -6,10 +6,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.uncharted.kinrill.WalletUiState
@@ -97,86 +99,130 @@ internal fun ReserveScenarioDialog(state: WalletUiState, onRefreshLiquidity: () 
             "SKR" to skrPriceChange.value.roundToInt(),
         ))
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Reserve scenario") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Use mainnet prices to explore the purchasing power of Devnet and hypothetical balances.")
-                result.getOrNull()?.let { (portfolio, scenario) ->
-                    Panel {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Metric("At quoted prices", scenario.reference.netValue?.let(currency::format) ?: "—", Modifier.weight(1f))
-                            Metric("After price change", scenario.projected.netValue?.let(currency::format) ?: "—", Modifier.weight(1f))
+
+    KinrillModalSheet(
+        title = "Reserve scenario",
+        subtitle = "Use mainnet prices to explore purchasing power",
+        onDismiss = onDismiss,
+        headerTrailing = {
+            FilledTonalButton(onClick = onDismiss) { Text("Done") }
+        },
+    ) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            result.getOrNull()?.let { (portfolio, scenario) ->
+                val projectedLower = scenario.projected.netValue != null && scenario.reference.netValue != null &&
+                    scenario.projected.netValue < scenario.reference.netValue
+                ExpressiveCard(cornerRadius = 24.dp) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExpressiveMetricTile("At quoted prices", scenario.reference.netValue?.let(currency::format) ?: "—", Modifier.weight(1f))
+                        ExpressiveMetricTile(
+                            "After price change",
+                            scenario.projected.netValue?.let(currency::format) ?: "—",
+                            Modifier.weight(1f),
+                            valueColor = if (projectedLower) colors.error else colors.secondary,
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        scenario.projected.months?.let {
+                            ExpressivePill("${it.toPlainString()} months of reserve coverage")
                         }
-                        scenario.projected.months?.let { Text("${it.toPlainString()} months of reserve coverage") }
-                        Text("${formatAmount(portfolio.spendableUsdc)} USDC ready to spend")
-                        Text("${formatAmount(scenario.projected.spendingGap)} USDC funding gap", style = MaterialTheme.typography.labelLarge)
+                        ExpressivePill(
+                            "${formatAmount(portfolio.spendableUsdc)} USDC ready to spend",
+                            colors.surfaceContainer,
+                            colors.onSurface,
+                        )
+                        ExpressivePill(
+                            "${formatAmount(scenario.projected.spendingGap)} USDC funding gap",
+                            if (scenario.projected.spendingGap.signum() > 0) colors.errorContainer else colors.secondaryContainer,
+                            if (scenario.projected.spendingGap.signum() > 0) colors.onErrorContainer else colors.onSecondaryContainer,
+                        )
                     }
                 }
-                val scenario = result.getOrNull()?.second
+            }
+
+            Text(
+                "Use mainnet prices to explore the purchasing power of Devnet and hypothetical balances.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            val scenario = result.getOrNull()?.second
+            ExpressiveCard(cornerRadius = 24.dp) {
                 ShockSlider("SOL", solPriceChange, scenario?.projectedPrices?.get("SOL")?.let(priceFormat::format))
                 ShockSlider("SKR", skrPriceChange, scenario?.projectedPrices?.get("SKR")?.let(priceFormat::format))
-                if (scenario != null && scenario.conversions.isNotEmpty()) Panel {
+            }
+            if (scenario != null && scenario.conversions.isNotEmpty()) {
+                ExpressiveCard(cornerRadius = 24.dp) {
                     Text("Conversion estimate", style = MaterialTheme.typography.titleMedium)
-                    if (quote?.stale == true) Text("Uses saved quotes", style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
+                    if (quote?.stale == true) {
+                        Text("Uses saved quotes", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                     val gap = scenario.projected.spendingGap
                     scenario.conversions.forEach { (asset, estimate) ->
-                        Text(if (estimate.usdcValue >= gap) {
-                            val units = estimate.neededUnits.stripTrailingZeros().toPlainString()
-                            "$units $asset to cover the gap"
-                        } else "${usdc(estimate.usdcValue)} from available $asset")
+                        Text(
+                            if (estimate.usdcValue >= gap) {
+                                val units = estimate.neededUnits.stripTrailingZeros().toPlainString()
+                                "$units $asset to cover the gap"
+                            } else "${usdc(estimate.usdcValue)} from available $asset",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    if (scenario.conversions.values.none { it.usdcValue >= gap }) scenario.gapAfterConversion?.let { remaining ->
-                        Text(if (remaining.signum() > 0) "${usdc(remaining)} still unfunded" else "Combined reserves cover the gap at these prices.",
-                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (scenario.conversions.values.none { it.usdcValue >= gap }) {
+                        scenario.gapAfterConversion?.let { remaining ->
+                            Text(
+                                if (remaining.signum() > 0) "${usdc(remaining)} still unfunded"
+                                else "Combined reserves cover the gap at these prices.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { editing = !editing }) { Text(if (editing) "Hide amounts" else "Edit amounts") }
-                    TextButton(onClick = {
-                        sol = "5"
-                        liquidSol = "5"
-                        skr = "5000"
-                        totalUsdc = "100"
-                        spendableUsdc = "100"
-                        monthlyUsdc = "300"
-                        debt = "0"
-                        solPriceChange.value = 0f
-                        skrPriceChange.value = 0f
-                    }) { Text("Use example amounts") }
-                }
-                if (editing) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReserveField("SOL held", sol, { sol = it }, Modifier.weight(1f))
-                        ReserveField("Liquid SOL", liquidSol, { liquidSol = it }, Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReserveField("SKR held", skr, { skr = it }, Modifier.weight(1f))
-                        ReserveField("Total USDC", totalUsdc, { totalUsdc = it }, Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReserveField("Spendable USDC", spendableUsdc, { spendableUsdc = it }, Modifier.weight(1f))
-                        ReserveField("Monthly plan", monthlyUsdc, { monthlyUsdc = it }, Modifier.weight(1f))
-                    }
-                    ReserveField("USDC debt", debt, { debt = it }, Modifier.fillMaxWidth())
-                }
-                result.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
-                val status = when {
-                    quote == null || prices.isEmpty() || (scenario != null && scenario.projected.netValue == null) ->
-                        "Required $code reference prices unavailable"
-                    quote.stale -> "Saved mainnet prices · $code"
-                    else -> "Mainnet reference prices · $code"
-                }
-                Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                Text("Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                ReserveLiquidityPanel(state.reserveLiquidity, state.liquidityLoading, onRefreshLiquidity)
             }
-        },
-        dismissButton = { CoinGeckoAttribution() },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { editing = !editing }) { Text(if (editing) "Hide amounts" else "Edit amounts") }
+                TextButton(onClick = {
+                    sol = "5"
+                    liquidSol = "5"
+                    skr = "5000"
+                    totalUsdc = "100"
+                    spendableUsdc = "100"
+                    monthlyUsdc = "300"
+                    debt = "0"
+                    solPriceChange.value = 0f
+                    skrPriceChange.value = 0f
+                }) { Text("Use example amounts") }
+            }
+            if (editing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReserveField("SOL held", sol, { sol = it }, Modifier.weight(1f))
+                    ReserveField("Liquid SOL", liquidSol, { liquidSol = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReserveField("SKR held", skr, { skr = it }, Modifier.weight(1f))
+                    ReserveField("Total USDC", totalUsdc, { totalUsdc = it }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReserveField("Spendable USDC", spendableUsdc, { spendableUsdc = it }, Modifier.weight(1f))
+                    ReserveField("Monthly plan", monthlyUsdc, { monthlyUsdc = it }, Modifier.weight(1f))
+                }
+                ReserveField("USDC debt", debt, { debt = it }, Modifier.fillMaxWidth())
+            }
+            result.exceptionOrNull()?.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+            val status = when {
+                quote == null || prices.isEmpty() || (scenario != null && scenario.projected.netValue == null) ->
+                    "Required $code reference prices unavailable"
+                quote.stale -> "Saved mainnet prices · $code"
+                else -> "Mainnet reference prices · $code"
+            }
+            Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Text("Exchange fees and slippage are excluded.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            ReserveLiquidityPanel(state.reserveLiquidity, state.liquidityLoading, onRefreshLiquidity)
+            CoinGeckoAttribution()
+        }
+    }
 }
 
 @Composable
@@ -186,12 +232,15 @@ private fun ReserveLiquidityPanel(markets: Map<String, ReserveLiquidity>, loadin
     val uri = LocalUriHandler.current
     val dollars = remember { referenceMoneyFormatter(DefaultReferenceCurrency) }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
-    Panel {
+    ExpressiveCard(cornerRadius = 24.dp) {
         Text("Mainnet USDC pools", style = MaterialTheme.typography.titleMedium)
-        Text("Largest direct USDC pool by liquidity in each asset’s top pool results.",
-            style = MaterialTheme.typography.bodySmall, color = muted)
+        Text(
+            "Largest direct USDC pool by liquidity in each asset’s top pool results.",
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
         listOf("SOL", "SKR").forEachIndexed { index, asset ->
-            if (index != 0) HorizontalDivider()
+            if (index != 0) HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
             Text("$asset / USDC", style = MaterialTheme.typography.titleSmall)
             val market = markets[asset]
             val pool = market?.pool
@@ -213,8 +262,11 @@ private fun ReserveLiquidityPanel(markets: Map<String, ReserveLiquidity>, loadin
                 Text("$status · ${date.format(Date(market.fetchedAt))}", style = MaterialTheme.typography.labelSmall, color = muted)
             }
         }
-        Text("Liquidity values include both assets in a pool. Swap prices and fees depend on the trade.",
-            style = MaterialTheme.typography.bodySmall, color = muted)
+        Text(
+            "Liquidity values include both assets in a pool. Swap prices and fees depend on the trade.",
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             markets.values.map { it.source }.distinct().forEach { source ->
                 TextButton(onClick = { uri.openUri(source.website) }) { Text("Pool data by ${source.title}") }
@@ -227,10 +279,19 @@ private fun ReserveLiquidityPanel(markets: Map<String, ReserveLiquidity>, loadin
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShockSlider(asset: String, state: SliderState, projectedPrice: String?) {
-    Column {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val change = state.value.roundToInt()
         val signedChange = if (change > 0) "+$change%" else "$change%"
-        Text(listOfNotNull("$asset price $signedChange", projectedPrice).joinToString(" · "), style = MaterialTheme.typography.labelLarge)
+        Text(
+            listOfNotNull("$asset price $signedChange", projectedPrice).joinToString(" · "),
+            style = MaterialTheme.typography.labelLarge,
+            color = when {
+                change < 0 -> colors.error
+                change > 0 -> colors.secondary
+                else -> colors.onSurface
+            },
+        )
         Slider(
             state = state,
             onValueChange = { state.value = it },
@@ -242,6 +303,12 @@ private fun ShockSlider(asset: String, state: SliderState, projectedPrice: Strin
 
 @Composable
 private fun ReserveField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier) {
-    OutlinedTextField(value, onChange, modifier = modifier, label = { Text(label) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    OutlinedTextField(
+        value, onChange,
+        modifier = modifier,
+        label = { Text(label) },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    )
 }
