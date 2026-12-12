@@ -100,7 +100,7 @@ class FamilyAlertWorker(context: Context, params: WorkerParameters) : CoroutineW
         } ?: return Result.success()
         val subscription = AlertSubscription(family, wallet)
         return try {
-            val api = FamilyVaultApi()
+            val api = FamilyVaultApi(applicationContext)
             val snapshot = api.family(family)
             val members = snapshot.getJSONArray("administrators")
             if ((0 until members.length()).none { members.getString(it) == wallet }) {

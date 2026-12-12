@@ -9,6 +9,7 @@ import * as squads from '@sqds/multisig'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { BudgetPlanConflict, getBudgetPlan, saveBudgetPlan } from '../budget-plan.mjs'
 import { EarningsPlanConflict, getEarningsPlan, saveEarningsPlan } from '../earnings-plan.mjs'
+import { createApiServer } from '../api.mjs'
 import { connection } from '../chain/transactions.ts'
 
 test('shared budget and earnings updates require a current administrator and the signed base revision', async (t) => {
@@ -62,6 +63,15 @@ test('shared budget and earnings updates require a current administrator and the
   await assert.rejects(saveBudgetPlan(update(owner, '425500000', 0, now - 1)), /expired/)
   assert.deepEqual(await saveBudgetPlan(first), { amount: '425500000', revision: 1 })
   assert.deepEqual(await saveBudgetPlan(first), { amount: '425500000', revision: 1 })
+
+  // The public budget plan is stored off-chain. Reading it must not require an RPC.
+  const [route] = createApiServer(null, {}).listeners('request')
+  const planResponse = {}
+  await route({ method: 'GET', url: '/api/budget/plan?address=' + first.family }, {
+    writeHead(status) { planResponse.status = status },
+    end(data) { planResponse.data = JSON.parse(data) },
+  })
+  assert.deepEqual(planResponse, { status: 200, data: { plan: { amount: '425500000', revision: 1 } } })
 
   const concurrent = await Promise.allSettled([
     saveBudgetPlan(update(coAdmin, '500000000', 1)),

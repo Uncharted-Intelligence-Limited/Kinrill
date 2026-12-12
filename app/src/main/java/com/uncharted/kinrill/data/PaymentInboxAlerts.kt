@@ -121,7 +121,7 @@ class PaymentInboxAlertWorker(context: Context, params: WorkerParameters) : Coro
         val family = inputData.getString("family") ?: return Result.failure()
         val access = PaymentInboxAlerts.current(applicationContext, family) ?: return Result.success()
         return try {
-            PaymentInboxAlerts.update(applicationContext, access, FamilyVaultApi().pendingPaymentAlertIds(access))
+            PaymentInboxAlerts.update(applicationContext, access, FamilyVaultApi(applicationContext).pendingPaymentAlertIds(access))
             Result.success()
         } catch (error: CancellationException) {
             throw error

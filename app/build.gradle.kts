@@ -45,16 +45,54 @@ if (reviewSigning.values.any { it != null }) {
     require(reviewKeystore?.isFile == true) { "KINRILL_REVIEW_KEYSTORE must point to a keystore file." }
 }
 
+abstract class BundleDevnet : Exec() {
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
+}
+
+// Keep npm ci away from a developer's running API and its node_modules.
+val sdkDir = layout.buildDirectory.dir("kinrill/sdk")
+val installDevnet = tasks.register<Exec>("installDevnet") {
+    val manifests = listOf("package.json", "package-lock.json", ".npmrc").map { rootDir.resolve("server/$it") }
+    val destination = sdkDir.get().asFile
+    inputs.files(manifests)
+    outputs.dir(destination.resolve("node_modules"))
+    workingDir(destination)
+    doFirst {
+        destination.mkdirs()
+        manifests.forEach { it.copyTo(destination.resolve(it.name), overwrite = true) }
+    }
+    val npm = if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm"
+    commandLine(npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--include=dev")
+    if (gradle.startParameter.isOffline) args("--offline")
+}
+
+val stageDevnet = tasks.register<Sync>("stageDevnet") {
+    from(rootDir.resolve("server")) {
+        include("mobile/*.mjs", "chain/*.ts", "chain/*.mjs", "*.mjs")
+    }
+    into(sdkDir.map { it.dir("src") })
+}
+
+val bundleDevnet = tasks.register<BundleDevnet>("bundleDevnet") {
+    dependsOn(installDevnet)
+    inputs.files(stageDevnet)
+    inputs.files(rootDir.resolve("server/package-lock.json"), rootDir.resolve("server/package.json"))
+    workingDir(sdkDir)
+    assetsDir.set(layout.buildDirectory.dir("generated/kinrill/assets"))
+    commandLine("node", "src/mobile/build.mjs", assetsDir.file("devnet.js").get().asFile.absolutePath)
+}
+
 android {
     namespace = "com.uncharted.kinrill"
     compileSdk = 37
+    if (providers.gradleProperty("kinrillTestReview").orNull == "true") testBuildType = "review"
 
     defaultConfig {
         applicationId = "com.uncharted.kinrill"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         buildConfigField("String", "API_URL", configString(defaultApi.get()))
         buildConfigField("String", "IDENTITY_URL", configString(defaultIdentity.get()))
         manifestPlaceholders["kinrillLinkHost"] = defaultIdentity.get().host.lowercase()
@@ -90,6 +128,8 @@ android {
         }
         create("review") {
             initWith(getByName("release"))
+            proguardFiles("review-proguard-rules.pro")
+            testProguardFiles("test-proguard-rules.pro")
             matchingFallbacks += "release"
             signingConfig = reviewSigningConfig
         }
@@ -105,6 +145,9 @@ android {
 }
 
 androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(bundleDevnet, BundleDevnet::assetsDir)
+    }
     onVariants(selector().withBuildType("review")) { variant ->
         val api = kinrillApi.orElse("").map { endpoint(it, "kinrillApi", true) }
         val identity = kinrillIdentity.map { endpoint(it, "kinrillIdentity", true) }

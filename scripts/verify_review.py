@@ -288,7 +288,7 @@ def check_app_links(apk, read):
     return "verified"
 
 
-def check_services(apk, wallets=(), read=read_endpoint, now=None, family=None):
+def check_services(apk, wallets=(), read=read_endpoint, now=None, family=None, device_devnet=False):
     now = int(time.time() * 1000) if now is None else now
 
     def api_object(path):
@@ -305,6 +305,14 @@ def check_services(apk, wallets=(), read=read_endpoint, now=None, family=None):
         "sol_history_days": partial(check_sol_history, api_object, now),
         "reserve_liquidity": partial(check_reserve_liquidity, api_object, now),
     }
+    if device_devnet:
+        def shared_plan():
+            response = api_object("/api/budget/plan?" + urlencode({"address": PROBE_WALLET}))
+            require("plan" in response, "Shared budget plan endpoint unavailable.")
+            return "verified"
+        checks.pop("wallets")
+        checks.pop("kamino")
+        checks["shared_budget_plan"] = shared_plan
     if family:
         checks.update({
             "family": partial(check_family, api_object, family),
@@ -373,12 +381,30 @@ def check_device(apk, shell):
     return {"installed_apk": "verified", "app_links": list(PATHS)}
 
 
+def check_device_devnet(sdk, serial):
+    # am instrument exits 0 even if the app crashes. Require both tests and no skipped fixtures.
+    output = subprocess.check_output([
+        str(sdk / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")),
+        "-s", serial, "shell", "am", "instrument", "-w", "-e", "devnet", "true",
+        "-e", "class", PACKAGE + ".DeviceDevnetTest",
+        PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner",
+    ], text=True, timeout=180)
+    require("OK (2 tests)" in output and "DeviceDevnetTest:.." in output,
+            "Device Devnet checks failed. Install the matching review test APK. " + output[:480])
+    return {"rpc": "https://api.devnet.solana.com", "kinrill_api_during_chain_test": "offline.invalid",
+            "family": "82jJLZirPEqVoJBxC2iJmSQHaYmKjDws62afukYLd9Ez",
+            "verified": ["wallet", "family", "activity", "monthly_spending", "earnings", "positions",
+                         "finalized_payment_and_revocation", "revoked_payment_refused", "allowance_simulation",
+                         "blockhash_validity", "no_broadcast_method"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--sdk-dir", type=Path, default=os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"))
     parser.add_argument("--apk-only", action="store_true", help="Inspect the signed APK without checking its deployment.")
     parser.add_argument("--local-devnet", action="store_true", help="Check a loopback debug APK and its ADB reverse connection.")
+    parser.add_argument("--device-devnet", action="store_true", help="Run direct Devnet checks against the installed signed APK and its matching test APK.")
     parser.add_argument("--wallet", action="append", default=[], help="Also read this wallet's balances through the deployed API.")
     parser.add_argument("--family", help="Also check a deployed Devnet Squads family's approvals, allowance and history reads.")
     parser.add_argument("--adb-serial", help="Check the exact APK and its App Links on this connected Android 12+ device.")
@@ -391,6 +417,8 @@ def main():
                 "--wallet, --family and --adb-serial require deployment checks.")
         require(not args.local_devnet or args.apk_only or args.adb_serial,
                 "Use --adb-serial to verify the local API connection on the selected device.")
+        require(not args.device_devnet or (args.adb_serial and not args.local_devnet and not args.family and not args.wallet),
+                "Use --device-devnet with --adb-serial alone for the on-device fixture.")
         apk = inspect_apk(args.apk, args.sdk_dir, args.local_devnet)
         if not args.apk_only:
             require((args.local_devnet or public_host(apk["api"])) and public_host(apk["identity"]),
@@ -400,14 +428,14 @@ def main():
         services = {"status": "skipped; APK inspection only"}
         if not args.apk_only:
             try:
-                services = check_services(apk, args.wallet, family=args.family)
+                services = check_services(apk, args.wallet, family=args.family, device_devnet=args.device_devnet)
             except DeploymentVerificationError as error:
                 services = error.verified
                 failures.update(error.failures)
         report = {"apk": apk, "deployment": services}
         if args.local_devnet:
             report["network_mode"] = "local_devnet"
-        if not args.apk_only and not args.family:
+        if not args.apk_only and not args.family and not args.device_devnet:
             report["family_acceptance"] = "untested (pass --family with a Devnet Squads address)"
         if args.adb_serial:
             device_shell = partial(adb_shell, args.sdk_dir, args.adb_serial)
@@ -415,6 +443,12 @@ def main():
                 report["device_app_links"] = check_device(apk, device_shell)
             except (VerificationError, subprocess.SubprocessError) as error:
                 failures["device_app_links"] = str(error)
+            if args.device_devnet and "device_app_links" in report:
+                report["network_mode"] = "device_devnet"
+                try:
+                    report["device_devnet"] = check_device_devnet(args.sdk_dir, args.adb_serial)
+                except (VerificationError, subprocess.SubprocessError) as error:
+                    failures["device_devnet"] = str(error)
             if args.local_devnet:
                 try:
                     reverse = adb_command(args.sdk_dir, args.adb_serial, "reverse", "--list")

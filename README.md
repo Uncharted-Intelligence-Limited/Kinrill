@@ -20,11 +20,15 @@ V1 covers family spending with a single funding administrator and an independent
 - Verify that Squads rejects an over-limit payment and an unapproved recipient in simulation. Finalize the administrator's revocation and verify that a subsequent member payment is refused.
 - Verify that the Cloudflare deployment serves the Android App Links identity and fresh CoinGecko prices for SOL, SKR, and USDC. Publish the code and verify the GitHub build. Keep the signed test APK and the acceptance evidence with this release.
 
-Kamino transactions, two-administrator signing, and physical-device testing are scheduled for later releases. A standalone public reviewer build still needs a Cloudflare-compatible Devnet RPC for allowances and activity. The V1 transaction acceptance uses the local RPC setup.
+The original signed V1 transactions used a local API. In the 0.1.1 review APK, Android connects directly to `https://api.devnet.solana.com` for wallet balances, vaults, allowances, activity, spending, positions, transaction simulation and receipt checks. Reviewers can use these features without a local server, ADB forwarding or a Cloudflare RPC key. The [public Devnet endpoint](https://solana.com/developers/docs/references/clusters) has rate limits. The app limits concurrent calls and retries temporary failures with a shared cooldown.
+
+The APK bundles the project's Solana SDK code at build time. It runs in a private Android System WebView with no remote pages or wallet access. Android sends only allowlisted JSON-RPC reads and simulations over HTTPS. Mobile Wallet Adapter handles signing and submission. Use an up-to-date Android System WebView.
+
+Cloudflare serves wallet identity, App Links, market data and shared records. The app combines on-chain monthly spending with the saved plan from `GET /api/budget/plan`. Signed shared-plan changes, inbox authorization and payment requests with a reservation still need independent server-side checks against Devnet. These checks can fail if the Worker's RPC is throttled. Kamino transactions, two-administrator signing and physical-device acceptance remain outside V1.
 
 ## Run locally
 
-Start the API with Node.js 24. Both development and review modes use test assets on Devnet.
+Use Node.js 24 with npm on your PATH. Gradle installs the locked SDK dependencies in `app/build/kinrill/sdk` for Android builds. Start the local API for the default HTTP debug build. Both development and review modes use test assets on Devnet.
 
 ```sh
 npm ci --prefix server
@@ -112,7 +116,7 @@ npm ci --prefix server
 npx --yes wrangler@4.170.0 deploy --config server/wrangler.jsonc
 ```
 
-Set `SOLANA_RPC_URL` to a Devnet endpoint that accepts traffic from Cloudflare. Squads allowances and proposals require `getProgramAccounts`, Activity requires `getSignaturesForAddress` and `getTransaction`, and transaction review requires `simulateTransaction`. Configure it and `COINGECKO_API_KEY` as Worker secrets. The CoinGecko plan defaults to `demo`. Set `COINGECKO_PLAN=pro` for a key served by the Pro API. Click **Deploy** after saving dashboard changes. The public Solana endpoint can block Cloudflare traffic, and unauthenticated market requests can exhaust a shared IP quota.
+For server-side membership and payment request checks, set `SOLANA_RPC_URL` to a Devnet endpoint that accepts traffic from Cloudflare. This setting only affects the server. Configure it and `COINGECKO_API_KEY` as Worker secrets. The CoinGecko plan defaults to `demo`. Set `COINGECKO_PLAN=pro` for a key served by the Pro API. Click **Deploy** after saving dashboard changes. The public Solana endpoint can block Cloudflare traffic, and unauthenticated market requests can exhaust a shared IP quota.
 
 ### Docker and HTTPS
 
@@ -137,7 +141,20 @@ docker run -d --name kinrill-api --env-file .env -e HOST=0.0.0.0 -e PORT=47918 \
 
 ### Verify the deployed build
 
-After configuring HTTPS, run the release check against the exact APK you intend to share. It uses Python 3 and the Android SDK's Command-line Tools and Build-Tools.
+Run the device check against the exact APK intended for distribution. Use Python 3, Android SDK Command-line Tools and Build-Tools, and an isolated Android 12+ emulator. Install the matching instrumentation APK only on the test device. Instrumentation restarts Kinrill. Replace SERIAL with the emulator serial from `adb devices -l`.
+
+```sh
+./gradlew --no-configuration-cache -PkinrillTestReview=true \
+  -PkinrillApi=https://kinrill-api.uncharted-intelligence.workers.dev \
+  :app:assembleReview :app:assembleReviewAndroidTest
+adb -s SERIAL install -r app/build/outputs/apk/review/app-review.apk
+adb -s SERIAL install -r -t app/build/outputs/apk/androidTest/review/app-review-androidTest.apk
+python3 scripts/verify_review.py app/build/outputs/apk/review/app-review.apk --device-devnet --adb-serial SERIAL
+```
+
+Wait for Android to verify App Links before running the Python command. It compares the installed APK hash with the file, checks the certificate, four App Links, market data and shared plan endpoint, and runs the direct Devnet tests. The chain test uses an unreachable Kinrill API origin. It reads the V1 family's finalized payment and revocation, checks the refusal of another payment, and simulates a fresh allowance without signing or broadcasting.
+
+To separately audit server-proxied Devnet routes for a self-hosted API, omit `--device-devnet`.
 
 ```sh
 python3 scripts/verify_review.py app/build/outputs/apk/review/app-review.apk --sdk-dir "$ANDROID_HOME"
@@ -161,7 +178,7 @@ The funding administrator used the same APK to revoke that allowance. At finaliz
 
 ## How Solana Mobile is used
 
-Seeker Connect authorizes the external wallet through Mobile Wallet Adapter. Amounts use integer token units. The application displays the transaction intent, Devnet fee payer and network fee before opening the wallet for signing. If the Devnet simulation reports a different net SOL debit or a credit for the payer, the review shows it alongside the network fee. That balance change includes any account rent and SOL transfers in the simulation. The API prepares and simulates transactions with official Squads and Kamino SDKs. User keys remain in their wallet. The API checks the Devnet genesis hash before interacting with the programs.
+Seeker Connect authorizes the external wallet through Mobile Wallet Adapter. Amounts use integer token units. The application displays the transaction intent, Devnet fee payer and network fee before opening the wallet for signing. If the Devnet simulation reports a different net SOL debit or a credit for the payer, the review shows it alongside the network fee. That balance change includes any account rent and SOL transfers in the simulation. The device and the API share Squads and Kamino SDK code for transaction preparation, simulation and Devnet genesis checks. User keys remain in their wallet.
 
 Android decodes the prepared Solana message before displaying it and again before signing. It derives the program accounts locally using the Solana Mobile SDK and checks payment amounts, USDC mint, recipients, allowance settings, family vaults and Squads proposal identities. It verifies the Kamino action and obligation. For partial withdrawals, the API returns the reserve exchange rate from the snapshot it used to prepare the proposal. Android calculates the expected collateral shares from that rate and the requested amount and checks the result against the instruction. The amount received depends on the rate at execution.
 
@@ -225,7 +242,7 @@ The off-chain payment request flow has been exercised with two Fake Wallet accou
 
 Devnet returned usable Pyth quotes for the configured SOL/USDC market. An unsigned simulation of both Kamino reserve refresh instructions accepted the quotes. The API checks the feeds against the market’s price age, confidence, TWAP, and usage settings before it exposes borrowing capacity. The lending setup requires SOL in the Savings vault for account rent and SOL in the Credit vault for account rent and collateral.
 
-The full dual-wallet payment, deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance on Devnet. A signed payment request has one active prepared transaction at a time. After its blockhash expires at finalized commitment, a current administrator can take over when the API verifies that the earlier transaction never created a proposal for this request. If an unrelated Squads operation took the earlier index, the renewed transaction uses the next available index. Kinrill leaves the request blocked if the earlier proposal cannot be ruled out.
+The separate administrator-approved payment request, Kamino deposit and redemption, borrowing and repayment paths still require wallet-driven transaction acceptance on Devnet. A signed payment request has one active prepared transaction at a time. After its blockhash expires at finalized commitment, a current administrator can take over when the API verifies that the earlier transaction never created a proposal for this request. If an unrelated Squads operation took the earlier index, the renewed transaction uses the next available index. Kinrill leaves the request blocked if the earlier proposal cannot be ruled out.
 
 The optional chain tests execute the deployed Devnet Squads V4 program locally in LiteSVM. They use synthetic accounts and unsigned simulations. They cover the token and allowance debits, recipient restriction, day reset boundary, revocation, and two-administrator proposals. The payment preparation tests run the same program and verify that a rejected payment never reaches wallet signing.
 
@@ -274,7 +291,7 @@ SOL receipts show vault funding, withdrawals and collateral movements in SOL. Fo
 
 Open a payment in Activity or Recent payments to see its Devnet transaction signature. Kinrill displays and shares the full recipient wallet and amount when it can match a successful Squads payment to the exact USDC transfer. The shared receipt includes a Solana Explorer link. This lets the recipient verify the payment even when their checkout does not reconcile Squads payments automatically.
 
-When members sign a new payment request, the request explains that their wallet will appear in Kinrill’s public Devnet activity if the family pays. The API matches the signed request’s identifier to the executed Squads proposal, the Spending vault’s debit and the exact USDC transfer. The requester then sees the receipt in their own Activity, even if a different wallet paid the network fee. Request attribution depends on the retained approval reservation and complete RPC transaction details. Older requests without attribution consent appear as ordinary Spending vault payments.
+For signed extra-payment requests, the server can match the request identifier to a retained reservation, executed proposal and transfer. Device-only Activity has no access to that database. It shows the vault payment without attributing it to the requester. Ordinary allowance receipts use on-chain data to identify the member, allowance and recipient.
 
 Home totals confirmed USDC transfers from the Spending vault to external recipients for the current UTC calendar month. The budget excludes vault funding, transfers between the family's own vaults, and failed payments. The remaining funding gap subtracts both confirmed spending and the current liquid Spending balance from the plan. Kinrill shows spending as unavailable if the RPC cannot provide complete transaction details within its 500-signature window.
 

@@ -106,6 +106,14 @@ export function createApiServer(walletIcon, env = process.env) {
         return json(response, 422, { message: error instanceof Error ? error.message : 'The Devnet action failed.' })
       }
     }
+    if (path === '/api/budget/plan' && request.method === 'GET') {
+      const { getBudgetPlan } = await import('./budget-plan.mjs')
+      try {
+        return json(response, 200, { plan: getBudgetPlan(query.get('address')) })
+      } catch {
+        return json(response, 422, { message: 'The shared family budget is unavailable.' })
+      }
+    }
     if (path === '/api/budget/plan' && request.method === 'POST') {
       const { BudgetPlanConflict, saveBudgetPlan } = await import('./budget-plan.mjs')
       try {

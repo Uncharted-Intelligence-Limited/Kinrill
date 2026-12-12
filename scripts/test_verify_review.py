@@ -1,11 +1,12 @@
 import unittest
+from pathlib import Path
 from email.message import Message
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
 
 from verify_review import (
     PACKAGE, PATHS, PROBE_WALLET, DeploymentVerificationError, VerificationError, check_device, check_local_device_api,
-    check_services, inspect_manifest, public_host, read_endpoint,
+    check_services, check_device_devnet, inspect_manifest, public_host, read_endpoint,
 )
 
 
@@ -73,6 +74,15 @@ class ReviewChecksTest(unittest.TestCase):
         apk = {**inspect_manifest(manifest()), "signers": [SIGNER]}
         return check_services(apk, read=lambda url, _: sources[url], now=NOW, family=family)
 
+    @patch("verify_review.subprocess.check_output")
+    def test_direct_checks_reject_crashes_and_ignored_instrumentation(self, run):
+        for output in ("Process crashed.", "DeviceDevnetTest:I.\nOK (2 tests)", "FAILURES!!!"):
+            run.return_value = output
+            with self.assertRaises(VerificationError):
+                check_device_devnet(Path("/sdk"), "emulator-5554")
+        run.return_value = "DeviceDevnetTest:..\nOK (2 tests)"
+        self.assertIn("finalized_payment_and_revocation", check_device_devnet(Path("/sdk"), "emulator-5554")["verified"])
+
     def test_reads_apk_hosts_and_rejects_a_wrong_link_host_or_debug_build(self):
         self.assertEqual(inspect_manifest(manifest())["identity"], IDENTITY)
         with self.assertRaisesRegex(VerificationError, "App Links filter"):
@@ -87,6 +97,17 @@ class ReviewChecksTest(unittest.TestCase):
         self.assertEqual(result["asset_links"], "verified")
         self.assertEqual(result["quotes"], ["SKR", "SOL", "USDC"])
         self.assertEqual(result["kamino"]["vaultLiquidity"], "15000000")
+
+    def test_device_services_do_not_probe_server_rpc(self):
+        sources = self.services()
+        del sources[KAMINO_POSITIONS], sources[API + "/api/wallet?" + urlencode({"address": PROBE_WALLET})]
+        url = API + "/api/budget/plan?" + urlencode({"address": PROBE_WALLET})
+        sources[url] = {"plan": None}
+        apk = {**inspect_manifest(manifest()), "signers": [SIGNER]}
+        result = check_services(apk, read=lambda url, _: sources[url], now=NOW, device_devnet=True)
+        self.assertEqual(result["shared_budget_plan"], "verified")
+        self.assertNotIn("wallets", result)
+        self.assertNotIn("kamino", result)
 
     def test_local_devnet_requires_the_debug_manifest_and_exact_reverse_mapping(self):
         loopback = "http://127.0.0.1:47918"

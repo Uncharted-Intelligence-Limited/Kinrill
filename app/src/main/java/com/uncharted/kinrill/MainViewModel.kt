@@ -177,7 +177,7 @@ data class WalletUiState(
 class MainViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
     val dialogs = SeekerConnectDialogState()
     private val preferences = application.getSharedPreferences("familyvault", android.content.Context.MODE_PRIVATE)
-    private val api = FamilyVaultApi()
+    private val api = FamilyVaultApi(application)
     private var familyRefreshRequest: Job? = null
     private var olderActivityRequest: Job? = null
     private var settlementContributionsRequest: Job? = null

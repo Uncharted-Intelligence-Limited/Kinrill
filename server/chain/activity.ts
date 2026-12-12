@@ -61,7 +61,7 @@ function readActivityCursor(cursor: string | null, scope: string, count: number)
   if (cursor === null) return Array<ActivityPosition>(count).fill(null)
   try {
     if (!/^[A-Za-z0-9_-]{1,1200}$/.test(cursor)) throw new Error()
-    const { scope: savedScope, positions } = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    const { scope: savedScope, positions } = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'))
     if (savedScope === scope && Array.isArray(positions) && positions.length === count && positions.every((entry) =>
       entry === null || entry === endOfHistory || typeof entry === 'string' && /^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(entry))) return positions
   } catch {
@@ -152,7 +152,8 @@ export async function loadActivity(multisigPda: PublicKey, wallet?: PublicKey, c
     if (activity.length === activityPageSize) break
   }
   const next = consumed === entries.length ? checkpoint() : checkpoints[consumed]
-  const nextCursor = next.some((position) => position !== endOfHistory) ? Buffer.from(JSON.stringify({ scope, positions: next })).toString('base64url') : null
+  const nextCursor = next.some((position) => position !== endOfHistory) ? Buffer.from(JSON.stringify({ scope, positions: next })).toString('base64')
+    .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : null
   return { activity, nextCursor, detailsIncomplete: groups.some(({ unavailable }) => unavailable) || entries.some((_entry, index) => !transactions[index]) }
 }
 

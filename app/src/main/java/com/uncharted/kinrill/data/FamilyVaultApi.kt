@@ -1,5 +1,6 @@
 package com.uncharted.kinrill.data
 
+import android.content.Context
 import com.uncharted.kinrill.BuildConfig
 import com.uncharted.kinrill.domain.Devnet
 import com.uncharted.kinrill.domain.FamilyProposal
@@ -50,7 +51,9 @@ internal class PaymentInboxAccessDenied(message: String) : IllegalStateException
 data class MonthlySpending(val startsAt: Long, val spend: BigInteger)
 data class WalletFunds(val solLamports: BigInteger, val usdc: BigInteger, val usdcFrozen: Boolean = false)
 
-class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
+class FamilyVaultApi(private val context: Context, private val endpoint: String = BuildConfig.API_URL) {
+    private val direct = URI(endpoint).scheme == "https"
+
     suspend fun walletFunds(address: String): WalletFunds {
         val response = request("/api/wallet?address=${encode(address)}")
         require(response.getString("address") == address && response.getString("cluster") == Devnet) {
@@ -154,7 +157,8 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
         val startsAt = response.optLong("startsAt")
         val spend = response.optString("spend").toBigIntegerOrNull()?.takeIf { it.signum() >= 0 }
         val monthly = spend?.takeIf { startsAt > 0 }?.let { MonthlySpending(startsAt, it) }
-        return FamilyBudgetSnapshot(monthly, response.optJSONObject("plan")?.toSharedBudgetPlan())
+        val shared = if (direct) runCatching { request("/api/budget/plan?address=${encode(family)}") }.getOrNull() else response
+        return FamilyBudgetSnapshot(monthly, shared?.optJSONObject("plan")?.toSharedBudgetPlan())
     }
 
     internal suspend fun saveBudgetPlan(update: BudgetUpdate, signature: String): SharedBudgetPlan =
@@ -270,6 +274,7 @@ class FamilyVaultApi(private val endpoint: String = BuildConfig.API_URL) {
     private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 
     private suspend fun request(path: String, body: JSONObject? = null, readTimeoutMillis: Int = 14_000): JSONObject = withContext(Dispatchers.IO) {
+        if (direct && DeviceDevnet.handles(path, body)) return@withContext DeviceDevnet.request(context, path, body)
         val connection = URI(endpoint.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 8_000

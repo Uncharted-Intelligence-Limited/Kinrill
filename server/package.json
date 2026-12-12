@@ -14,6 +14,11 @@
     "decimal.js": "10.6.0"
   },
   "devDependencies": {
-    "litesvm": "1.6.4"
+    "@noble/hashes": "2.5.0",
+    "buffer": "6.0.3",
+    "esbuild": "0.28.2",
+    "events": "3.3.0",
+    "litesvm": "1.6.4",
+    "process": "0.11.10"
   }
 }
